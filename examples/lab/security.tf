@@ -3,22 +3,13 @@
 # The orchestrator opens iSCSI only after the guest switched to its unique IQN (G-01, G-25):
 #   drill    -> isolated + drill-iscsi
 #   recovery -> production SG
+# The isolated/drill SGs and the FSxN iSCSI/management rules for them live in modules/orchestrator.
 
 resource "aws_security_group" "fsxn" {
   name        = "${var.name_prefix}-fsxn"
   description = "FSxN endpoints"
   vpc_id      = aws_vpc.lab.id
   tags        = { Name = "${var.name_prefix}-fsxn" }
-}
-
-resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
-  for_each                     = { app = aws_security_group.app.id }
-  security_group_id            = aws_security_group.fsxn.id
-  referenced_security_group_id = each.value
-  ip_protocol                  = "tcp"
-  from_port                    = 3260
-  to_port                      = 3260
-  description                  = "iSCSI from ${each.key}"
 }
 
 resource "aws_vpc_security_group_egress_rule" "fsxn_all" {

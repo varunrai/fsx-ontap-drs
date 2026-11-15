@@ -20,7 +20,7 @@ output "dr_subnet_id" {
 
 output "isolated_security_group_id" {
   description = "Isolated SG (HTTPS only) to set as the DRS launch template default."
-  value       = aws_security_group.isolated.id
+  value       = module.orchestrator.isolated_security_group_id
 }
 
 output "prod_security_group_id" {
@@ -30,22 +30,22 @@ output "prod_security_group_id" {
 
 output "recovery_instance_profile" {
   description = "Instance profile for the DRS launch template."
-  value       = aws_iam_instance_profile.recovery.name
+  value       = module.orchestrator.recovery_instance_profile
 }
 
 output "orchestrator_function" {
   description = "Orchestrator Lambda name."
-  value       = aws_lambda_function.orchestrator.function_name
+  value       = module.orchestrator.orchestrator_function
 }
 
 output "automation_document" {
   description = "SSM Automation document that attaches the LUNs (started by the post-launch trigger)."
-  value       = aws_ssm_document.attach_luns.name
+  value       = module.orchestrator.attach_luns_document
 }
 
 output "post_launch_document" {
   description = "SSM Command document to register as the DRS post-launch action."
-  value       = aws_ssm_document.post_launch_trigger.name
+  value       = module.orchestrator.post_launch_document
 }
 
 output "lab_setup_document" {
@@ -70,17 +70,17 @@ output "lab_volumes" {
 
 output "param_prefix" {
   description = "SSM Parameter Store prefix for host records (<prefix>/host/<HOST>)."
-  value       = local.param_prefix
+  value       = module.orchestrator.param_prefix
 }
 
 output "alerts_topic_arn" {
   description = "SNS topic for fail-closed and drill alerts."
-  value       = aws_sns_topic.alerts.arn
+  value       = module.orchestrator.sns_topic_arn
 }
 
 output "drs_operator_policy_arn" {
   description = "Attach to identities that start DRS drills/recoveries."
-  value       = aws_iam_policy.drs_operator.arn
+  value       = module.orchestrator.drs_operator_policy_arn
 }
 
 output "prod_subnet_id" {
@@ -95,5 +95,5 @@ output "fsx_file_system_id" {
 
 output "drill_security_group_id" {
   description = "Drill iSCSI SG added by the orchestrator to drill instances (status page)."
-  value       = aws_security_group.drill_iscsi.id
+  value       = module.orchestrator.drill_security_group_id
 }
