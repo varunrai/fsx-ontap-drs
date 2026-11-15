@@ -1,0 +1,129 @@
+BeforeAll {
+    . (Join-Path $PSScriptRoot '..' 'FsxnDr.ps1')
+    function ConvertTo-B64($o) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Depth 6))) }
+}
+
+Describe 'ConvertFrom-FsxnPlan' {
+    BeforeEach {
+        $script:good = @{ schema = 2; mode = 'drill'; instanceId = 'i-0b'; iqn = 'iqn.1991-05.com.microsoft:drill-0b'
+            targets = @('10.0.1.10', '10.0.2.10'); disks = @(@{ serial = 'abc' }) }
+    }
+    It 'parses a valid plan' {
+        (ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good)).mode | Should -Be 'drill'
+    }
+    It 'rejects old schema, unknown modes and empty disks' {
+        $good.schema = 1
+        { ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good) } | Should -Throw '*schema*'
+        $good.schema = 2; $good.mode = 'noop'
+        { ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good) } | Should -Throw '*unsupported plan mode*'
+        $good.mode = 'drill'; $good.disks = @()
+        { ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good) } | Should -Throw '*no disks*'
+    }
+    It 'rejects IQNs and targets that could inject commands' {
+        $good.iqn = 'iqn.1991-05.com.microsoft:x; Remove-Item C:\'
+        { ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good) } | Should -Throw '*invalid IQN*'
+        $good.iqn = 'iqn.1991-05.com.microsoft:ok'; $good.targets = @('10.0.0.1; calc')
+        { ConvertFrom-FsxnPlan -PlanB64 (ConvertTo-B64 $good) } | Should -Throw '*invalid target*'
+    }
+}
+
+Describe 'Test-FsxnDiskSerial (G-10)' {
+    It 'matches on SerialNumber (case-sensitive)' {
+        Test-FsxnDiskSerial -Disk ([pscustomobject]@{ SerialNumber = ' 81Ehj+K2abcd '; UniqueId = '' }) -Serial '81Ehj+K2abcd' | Should -BeTrue
+        Test-FsxnDiskSerial -Disk ([pscustomobject]@{ SerialNumber = '81ehj+k2abcd'; UniqueId = '' }) -Serial '81Ehj+K2abcd' | Should -BeFalse
+    }
+    It 'falls back to the NAA id in UniqueId' {
+        $d = [pscustomobject]@{ SerialNumber = $null; UniqueId = '600A0980383145686A2B4B3261626365' }  # ...abce
+        Test-FsxnDiskSerial -Disk $d -Serial '81Ehj+K2abcd' | Should -BeFalse
+        $hex = -join ([Text.Encoding]::ASCII.GetBytes('81Ehj+K2abcd') | % { $_.ToString('X2') })
+        Test-FsxnDiskSerial -Disk ([pscustomobject]@{ SerialNumber = ''; UniqueId = "600A0980$hex" }) -Serial '81Ehj+K2abcd' | Should -BeTrue
+    }
+}
+
+Describe 'Get-FsxnLetterPlan (G-10)' {
+    It 'is a no-op when letters already match' {
+        $r = Get-FsxnLetterPlan -Current @([pscustomobject]@{ Label = 'DATA'; Letter = 'D' }) -Desired @{ DATA = 'D' }
+        $r.Remove.Count | Should -Be 0
+        $r.Assign.Count | Should -Be 0
+    }
+    It 'handles swapped letters by removing before assigning' {
+        $cur = @([pscustomobject]@{ Label = 'DATA'; Letter = 'E' }, [pscustomobject]@{ Label = 'LOGS'; Letter = 'D' })
+        $r = Get-FsxnLetterPlan -Current $cur -Desired @{ DATA = 'D'; LOGS = 'E' }
+        ($r.Remove | Sort-Object) -join ',' | Should -Be 'D,E'
+        ($r.Assign | % { "$($_.Label)=$($_.Letter)" }) -join ',' | Should -Be 'DATA=D,LOGS=E'
+    }
+    It 'assigns a letter to a volume that has none' {
+        $r = Get-FsxnLetterPlan -Current @([pscustomobject]@{ Label = 'DATA'; Letter = '' }) -Desired @{ DATA = 'd' }
+        $r.Remove.Count | Should -Be 0
+        $r.Assign[0].Letter | Should -Be 'D'
+    }
+    It 'refuses to steal a letter from a non-FSxN volume' {
+        { Get-FsxnLetterPlan -Current @([pscustomobject]@{ Label = 'DATA'; Letter = 'F' }) -Desired @{ DATA = 'D' } -UsedElsewhere @('D') } |
+            Should -Throw '*non-FSxN*'
+    }
+    It 'fails when the label is missing or ambiguous' {
+        { Get-FsxnLetterPlan -Current @() -Desired @{ DATA = 'D' } } | Should -Throw '*found 0*'
+        $dup = @([pscustomobject]@{ Label = 'DATA'; Letter = 'D' }, [pscustomobject]@{ Label = 'DATA'; Letter = 'E' })
+        { Get-FsxnLetterPlan -Current $dup -Desired @{ DATA = 'D' } } | Should -Throw '*found 2*'
+    }
+}
+
+Describe 'ConvertFrom-FsxnPersistentTargetList (L-14)' {
+    It 'parses iscsicli ListPersistentTargets output' {
+        $lines = @(
+            'Microsoft iSCSI Initiator Version 10.0 Build 20348', '',
+            'Total of 2 peristent targets',
+            '    Target Name           : iqn.1992-08.com.netapp:sn.abc:vs.4',
+            '    Address and Socket    : 10.50.10.209 3260',
+            '    Session Type          : Data',
+            '    Initiator Name        : ROOT\ISCSIPRT\0000_0',
+            '    Port Number           : <Any Port>',
+            '    Target Name           : iqn.1992-08.com.netapp:sn.abc:vs.4',
+            '    Address and Socket    : 10.50.11.98 3260',
+            '    Initiator Name        : ROOT\ISCSIPRT\0000_0',
+            '    Port Number           : 2',
+            'The operation completed successfully.')
+        $r = ConvertFrom-FsxnPersistentTargetList -Lines $lines
+        $r.Count | Should -Be 2
+        $r[0].Address | Should -Be '10.50.10.209'
+        $r[0].Socket | Should -Be '3260'
+        $r[0].InitiatorName | Should -Be 'ROOT\ISCSIPRT\0000_0'
+        $r[0].Port | Should -Be '*'
+        $r[1].Port | Should -Be '2'
+    }
+    It 'returns nothing when there are no persistent targets' {
+        @(ConvertFrom-FsxnPersistentTargetList -Lines @('Total of 0 peristent targets', 'The operation completed successfully.')).Count | Should -Be 0
+    }
+}
+
+Describe 'ConvertTo-FsxnDiskReport (status page)' {
+    It 'emits serial, size and lettered partitions per disk in disk order' {
+        $disks = @(
+            [pscustomobject]@{ Serial = 'lWB1g+a18zBC'; Number = 2; Size = 20GB; Partitions = @(
+                    [pscustomobject]@{ Letter = 'e'; Label = 'LOGS'; Size = 19GB; Free = 18GB }) },
+            [pscustomobject]@{ Serial = 'lWB1g+a18zBB'; Number = 1; Size = 50GB; Partitions = @(
+                    [pscustomobject]@{ Letter = $null; Label = ''; Size = 16MB; Free = 0 },
+                    [pscustomobject]@{ Letter = 'D'; Label = 'DATA'; Size = 49GB; Free = 9GB }) }
+        )
+        $json = ConvertTo-FsxnDiskReport -Disks $disks -Now ([datetime]'2026-11-15T04:00:00Z')
+        $json | Should -BeLike '{"t":"2026-11-15T04:00:00Z",*'
+        $r = $json | ConvertFrom-Json
+        $r.d.s | Should -Be @('lWB1g+a18zBB', 'lWB1g+a18zBC')
+        $r.d[0].p.Count | Should -Be 1
+        $r.d[0].p[0].l | Should -Be 'D'
+        $r.d[1].p[0].l | Should -Be 'E'
+        $r.d[0].p[0].f | Should -Be (9GB)
+    }
+
+    It 'keeps 22 disks under the 4 KB Standard parameter limit' {
+        $disks = 0..21 | ForEach-Object {
+            [pscustomobject]@{ Serial = "lWB1g+a18z$('{0:D2}' -f $_)"; Number = $_ + 1; Size = 300GB; Partitions = @(
+                    [pscustomobject]@{ Letter = [char](68 + $_); Label = "SHARE$('{0:D2}' -f $_)"; Size = 299GB; Free = 100GB }) }
+        }
+        (ConvertTo-FsxnDiskReport -Disks $disks).Length | Should -BeLessThan 4096
+    }
+
+    It 'handles a host with no data disks' {
+        (ConvertTo-FsxnDiskReport -Disks @() | ConvertFrom-Json).d.Count | Should -Be 0
+    }
+}

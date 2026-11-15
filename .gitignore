@@ -218,3 +218,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Terraform / build artifacts
+.terraform/
+.terraform.lock.hcl.bak
+*.tfstate*
+terraform.tfvars
+tfplan
+.build/
+scripts/.launch-action-id-*

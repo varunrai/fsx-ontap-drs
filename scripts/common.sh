@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Shared helpers. Source from other scripts: . "$(dirname "$0")/common.sh"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TF_DIR="${TF_DIR:-$SCRIPT_DIR/../terraform}"
+
+tf_out() { terraform -chdir="$TF_DIR" output -raw "$1"; }
+tf_out_json() { terraform -chdir="$TF_DIR" output -json "$1"; }
+
+REGION="${REGION:-$(tf_out region)}"
+export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+FN="$(tf_out orchestrator_function)"
+PREFIX="$(tf_out param_prefix)"
+
+log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+# invoke_lambda '<json payload>' -> prints response payload; fails on FunctionError
+invoke_lambda() {
+  local out; out="$(mktemp)"
+  local meta
+  meta="$(aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+    --cli-read-timeout 600 --payload "$1" "$out")"
+  if jq -e '.FunctionError' <<<"$meta" >/dev/null; then
+    cat "$out" >&2; rm -f "$out"; die "Lambda returned FunctionError"
+  fi
+  cat "$out"; rm -f "$out"
+}
+
+wait_ssm_online() {
+  local iid="$1" i
+  for i in $(seq 1 90); do
+    [[ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" \
+      --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" == "Online" ]] && return 0
+    sleep 10
+  done
+  die "$iid not online in SSM"
+}
+
+# run_doc <instance> <document> '<parameters json>' -> waits and prints stdout
+run_doc() {
+  local iid="$1" doc="$2" params="$3" cid status i
+  cid="$(aws ssm send-command --instance-ids "$iid" --document-name "$doc" --parameters "$params" \
+    --query Command.CommandId --output text)"
+  for i in $(seq 1 180); do
+    status="$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" \
+      --query Status --output text 2>/dev/null || echo Pending)"
+    case "$status" in
+      Success) break ;;
+      Failed|Cancelled|TimedOut) aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" \
+          --query '[StandardOutputContent,StandardErrorContent]' --output text >&2; log "ERROR: $doc $status"; return 1 ;;
+    esac
+    sleep 10
+  done
+  aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text
+}
+
+run_ps() { # run_ps <instance> '<powershell>'
+  run_doc "$1" AWS-RunPowerShellScript "$(jq -cn --arg c "$2" '{commands:[$c]}')"
+}
+
+boot_time() { run_ps "$1" '(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")' | tr -d '\r\n '; }
+
+reboot_and_wait() { # reboot via the EC2 API and wait until the instance is back with a new boot time
+  local iid="$1" before after i
+  before="$(boot_time "$iid")"
+  aws ec2 reboot-instances --instance-ids "$iid"
+  log "rebooting $iid (boot time $before)"
+  for i in $(seq 1 60); do
+    sleep 20
+    after="$(boot_time "$iid" 2>/dev/null || true)"
+    [[ -n "$after" && "$after" != "$before" ]] && { log "$iid back (boot time $after)"; return 0; }
+  done
+  die "$iid did not come back after reboot"
+}
+
+source_server_id() { # by hostname hint (case-insensitive, FQDN or short name), excluding disconnected servers
+  local host; host="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+  aws drs describe-source-servers --filters '{}' --output json | jq -r --arg h "$host" '
+    [.items[] | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
+      | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0].sourceServerID // empty'
+}

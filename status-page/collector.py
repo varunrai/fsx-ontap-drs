@@ -1,0 +1,572 @@
+"""Live status collector for the DRS x FSxN status page.
+
+Read-only. Uses the local AWS CLI (your credentials) for DRS, EC2, FSx, CloudWatch and SSM,
+and the orchestrator Lambda's GET-only `ontap_get` action for ONTAP (the SVM is only
+reachable from inside the VPC). Output schema: see README.md.
+"""
+
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+DRILL_PREFIX = "drl_"
+DRILL_MARKER = "drs-fsxn-drill"
+WORKFLOW_STEPS = ["WaitForSsmOnline", "Prepare", "GuestIdentity", "OpenNetwork",
+                  "GuestLogin", "VerifySessions", "GuestAttach", "Finalize"]
+LIVE_STATES = ("pending", "running")
+
+
+THROTTLED = re.compile(r"\(429\)|Throttl|Rate exceeded|TooManyRequests", re.I)
+
+
+class AwsCli:
+    """Runs the AWS CLI with credentials resolved once and shared by every call.
+
+    Each `aws` process would otherwise resolve credentials itself; with `aws login` / SSO that is
+    a token call per process, and a parallel refresh gets throttled (HTTP 429 on CreateOAuth2Token).
+    """
+
+    REFRESH_BEFORE = 300  # seconds before expiry
+
+    def __init__(self, region, run=subprocess.run, sleep=time.sleep):
+        self.region = region
+        self._run, self._sleep = run, sleep
+        self._lock = threading.Lock()
+        self._env, self._expires = None, 0.0
+
+    def _credentials_env(self):
+        with self._lock:
+            if self._env is None or time.time() > self._expires - self.REFRESH_BEFORE:
+                res = self._run(["aws", "configure", "export-credentials", "--format", "process"],
+                                capture_output=True, text=True, timeout=60)
+                if res.returncode:
+                    raise RuntimeError(f"aws credentials: {res.stderr.strip()[-300:]}")
+                c = json.loads(res.stdout)
+                env = {k: v for k, v in os.environ.items() if k not in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")}
+                env.update(AWS_ACCESS_KEY_ID=c["AccessKeyId"], AWS_SECRET_ACCESS_KEY=c["SecretAccessKey"])
+                if c.get("SessionToken"):
+                    env["AWS_SESSION_TOKEN"] = c["SessionToken"]
+                else:
+                    env.pop("AWS_SESSION_TOKEN", None)
+                exp = c.get("Expiration")
+                self._expires = (dt.datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp() if exp
+                                 else time.time() + 3600)
+                self._env = env
+            return self._env
+
+    def call(self, service, op, *args):
+        cmd = ["aws", service, op, "--region", self.region, "--output", "json", *args]
+        for attempt in range(4):
+            res = self._run(cmd, capture_output=True, text=True, timeout=90, env=self._credentials_env())
+            if not res.returncode:
+                return json.loads(res.stdout or "{}")
+            if attempt < 3 and THROTTLED.search(res.stderr or ""):
+                self._sleep(1.5 * 2 ** attempt)
+                continue
+            raise RuntimeError(f"aws {service} {op}: {res.stderr.strip()[-300:]}")
+
+    def invoke(self, function, payload):
+        with tempfile.NamedTemporaryFile(suffix=".json") as out:
+            meta = self.call("lambda", "invoke", "--function-name", function,
+                             "--cli-binary-format", "raw-in-base64-out",
+                             "--payload", json.dumps(payload), out.name)
+            with open(out.name) as fh:
+                body = json.loads(fh.read() or "null")
+        if meta.get("FunctionError"):
+            msg = body.get("errorMessage") if isinstance(body, dict) else body
+            raise RuntimeError(f"lambda {payload.get('action')}: {msg}")
+        return body
+
+
+# ------------------------------------------------------------------ fetch
+# Parallel `aws` processes each refresh SSO/login tokens; more than ~4 at once gets throttled (HTTP 429).
+MAX_WORKERS = 4
+
+
+def _ontap_batch(cli, cfg):
+    """All ONTAP reads in one GET-only Lambda invocation (the SVM is only reachable from the VPC)."""
+    svm = {"svm.name": cfg["svm"], "max_records": 1000}
+    reqs = {
+        "lifs": ("/network/ip/interfaces", {**svm, "services": "data_iscsi",
+                                            "fields": "name,ip.address,state,location.home_node.name,location.node.name"}),
+        "sessions": ("/protocols/san/iscsi/sessions", {**svm, "fields": "initiator,connections,igroups"}),
+        "volumes": ("/storage/volumes", {**svm, "is_svm_root": "false",
+                                         "fields": "name,space.size,space.used,clone,comment,qos.policy.name,metric,create_time"}),
+        "igroups": ("/protocols/san/igroups", {**svm, "fields": "name,initiators"}),
+        "luns": ("/storage/luns", {**svm, "fields": "name,serial_number,space.size,space.used,location.volume.name"}),
+        "lunMaps": ("/protocols/san/lun-maps", {**svm, "fields": "lun.name,igroup.name"}),
+    }
+    body = cli.invoke(cfg["function"], {"action": "ontap_get", "requests": [
+        {"path": path, "params": params} for path, params in reqs.values()]})
+    return {key: (res or {}).get("records", []) for key, res in zip(reqs, body or [])}
+
+
+def _metrics(cli, cfg, now):
+    dims = [{"Name": "FileSystemId", "Value": cfg["fsxId"]}]
+
+    def stat(qid, name, stat="Sum", extra=()):
+        return {"Id": qid, "ReturnData": False, "MetricStat": {
+            "Metric": {"Namespace": "AWS/FSx", "MetricName": name, "Dimensions": dims + list(extra)},
+            "Period": 300, "Stat": stat}}
+
+    queries = [
+        stat("rb", "DataReadBytes"), stat("wb", "DataWriteBytes"),
+        stat("ro", "DataReadOperations"), stat("wo", "DataWriteOperations"),
+        stat("rt", "DataReadOperationTime"), stat("wt", "DataWriteOperationTime"),
+        {"Id": "throughput", "Expression": "(rb+wb)/PERIOD(rb)/1048576"},
+        {"Id": "iops", "Expression": "(ro+wo)/PERIOD(ro)"},
+        {"Id": "latency", "Expression": "IF((ro+wo)>0,(rt+wt)/(ro+wo)*1000,0)"},
+    ]
+    used = stat("used", "StorageUsed", "Average",
+                [{"Name": "StorageTier", "Value": "SSD"}, {"Name": "DataType", "Value": "All"}])
+    used["ReturnData"] = True
+    queries.append(used)
+    res = cli.call("cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries),
+                   "--start-time", (now - dt.timedelta(hours=2)).isoformat(),
+                   "--end-time", now.isoformat(), "--scan-by", "TimestampAscending")
+    return {r["Id"]: r.get("Values", []) for r in res.get("MetricDataResults", [])}
+
+
+def _automations(cli, cfg, now):
+    since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    execs = cli.call("ssm", "describe-automation-executions", "--filters", json.dumps([
+        {"Key": "DocumentNamePrefix", "Values": [cfg["automationDoc"]]},
+        {"Key": "StartTimeAfter", "Values": [since]}]))["AutomationExecutionMetadataList"]
+    execs.sort(key=lambda e: e.get("ExecutionStartTime", ""), reverse=True)
+    return [cli.call("ssm", "get-automation-execution", "--automation-execution-id",
+                     e["AutomationExecutionId"])["AutomationExecution"] for e in execs[:10]]
+
+
+def fetch_raw(cli, cfg, now=None):
+    """Runs every read in parallel; a failing source becomes an entry in raw['errors']."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+    tasks = {
+        "hostParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
+                                       f"{cfg['paramPrefix']}/host", "--recursive")["Parameters"],
+        "diskReports": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
+                                        f"{cfg['paramPrefix']}/disks", "--recursive")["Parameters"],
+        "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
+        "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
+        "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
+        "fileSystem": lambda: cli.call("fsx", "describe-file-systems", "--file-system-ids",
+                                       cfg["fsxId"])["FileSystems"][0],
+        "metrics": lambda: _metrics(cli, cfg, now),
+        "automations": lambda: _automations(cli, cfg, now),
+        "ontap": lambda: _ontap_batch(cli, cfg),
+    }
+    raw, errors = {}, []
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {k: pool.submit(fn) for k, fn in tasks.items()}
+        for key, fut in futures.items():
+            try:
+                raw[key] = fut.result()
+            except Exception as e:  # noqa: BLE001 - one broken source must not blank the page
+                raw[key] = None
+                errors.append(f"{key}: {e}")
+    raw.update(raw.pop("ontap") or {})
+
+    ids = set()
+    for p in raw.get("hostParams") or []:
+        ids.add(_json(p.get("Value")).get("instanceId"))
+    for s in raw.get("sourceServers") or []:
+        ids.add(_source_instance_id(s))
+    for r in raw.get("recoveryInstances") or []:
+        ids.add(r.get("ec2InstanceID"))
+    ids = sorted(i for i in ids if i)
+    fs_subnets = (raw.get("fileSystem") or {}).get("SubnetIds", [])
+    second = {
+        "instances": lambda: [i for r in cli.call("ec2", "describe-instances", "--filters", json.dumps(
+            [{"Name": "instance-id", "Values": ids}]))["Reservations"] for i in r["Instances"]] if ids else [],
+        "ebs": lambda: cli.call("ec2", "describe-volumes", "--filters", json.dumps(
+            [{"Name": "attachment.instance-id", "Values": ids}]))["Volumes"] if ids else [],
+        "subnets": lambda: cli.call("ec2", "describe-subnets", "--subnet-ids", *fs_subnets)["Subnets"]
+        if fs_subnets else [],
+    }
+    with ThreadPoolExecutor(max_workers=min(3, MAX_WORKERS)) as pool:
+        futures = {k: pool.submit(fn) for k, fn in second.items()}
+        for key, fut in futures.items():
+            try:
+                raw[key] = fut.result()
+            except Exception as e:  # noqa: BLE001
+                raw[key] = None
+                errors.append(f"{key}: {e}")
+    raw["errors"] = errors
+    return raw
+
+
+# ------------------------------------------------------------------ helpers
+def _json(text):
+    try:
+        return json.loads(text or "{}")
+    except ValueError:
+        return {}
+
+
+def _source_instance_id(ss):
+    return ((ss.get("sourceProperties") or {}).get("identificationHints") or {}).get("awsInstanceID")
+
+
+def _hostname(ss):
+    hints = (ss.get("sourceProperties") or {}).get("identificationHints") or {}
+    return (hints.get("hostname") or "").split(".")[0].upper()
+
+
+def iso_duration_seconds(text):
+    """'P1DT2H3M4.5S' -> seconds (DRS lagDuration)."""
+    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?", text or "")
+    if not m:
+        return None
+    d, h, mi, s = m.groups()
+    return int(d or 0) * 86400 + int(h or 0) * 3600 + int(mi or 0) * 60 + float(s or 0)
+
+
+def parse_drill_comment(comment):
+    if not comment or DRILL_MARKER not in comment:
+        return None
+    return dict(re.findall(r"(\w+)=(\S+)", comment))
+
+
+def parse_disk_report(text):
+    """Guest disk report (FsxnDr.ps1 Get-FsxnDiskReport) -> (time, {serial: fs info})."""
+    rep = _json(text)
+    by_serial = {}
+    for d in rep.get("d") or []:
+        parts = [p for p in d.get("p") or [] if p.get("l")]
+        size = sum(p.get("b") or 0 for p in parts)
+        free = sum(p.get("f") or 0 for p in parts)
+        by_serial[d.get("s")] = {
+            "letter": ",".join(p["l"] for p in parts) or None,
+            "label": ",".join(p.get("lb") or "" for p in parts) or None,
+            "diskNumber": d.get("n"), "fsSizeGiB": _gib(size) if parts else None,
+            "fsUsedGiB": _gib(size - free) if parts else None,
+        }
+    return _iso(rep.get("t")), by_serial
+
+
+def _gib(b):
+    return round((b or 0) / 1024 ** 3, 1)
+
+
+def _iso(value):
+    """Epoch or ISO-8601 (any offset) -> UTC ISO-8601, so string comparison/sorting is valid."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat()
+    try:
+        parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc).isoformat()
+
+
+def _network(groups, sg_ids):
+    """Orchestrator SG model: isolated at launch, +drill-iscsi for drills, prod SGs on recovery."""
+    ids = {g["GroupId"] for g in groups}
+    names = " ".join(g.get("GroupName", "") for g in groups).lower()
+    if ids & set(sg_ids.get("drill", [])) or "drill" in names:
+        return "drill"
+    if ids & set(sg_ids.get("prod", [])) or "prod" in names:
+        return "prod"
+    if ids & set(sg_ids.get("isolated", [])) or "isolated" in names:
+        return "isolated"
+    return "prod" if ids else "unknown"
+
+
+def _workflow(execution):
+    if not execution:
+        return None
+    by_name = {s["StepName"]: s.get("StepStatus", "Pending") for s in execution.get("StepExecutions", [])}
+    overall = execution.get("AutomationExecutionStatus", "")
+    steps = []
+    for name in WORKFLOW_STEPS:
+        status = by_name.get(name) or ("Pending" if overall in ("InProgress", "Pending", "Waiting") else "Skipped")
+        steps.append({"name": name, "status": status})
+    # NotifyFailure/FailExecution exist in every execution (Pending) and only run on the failure path.
+    if by_name.get("NotifyFailure") not in (None, "Pending") or overall in ("Failed", "TimedOut", "Cancelled"):
+        steps.append({"name": "FailClosed", "status": "Failed"})
+    return {"executionId": execution.get("AutomationExecutionId"), "status": overall,
+            "started": _iso(execution.get("ExecutionStartTime")), "steps": steps}
+
+
+# ------------------------------------------------------------------ build
+def build_status(raw, cfg, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    errors = list(raw.get("errors") or [])
+    sg_ids = cfg.get("securityGroups") or {}
+
+    # ---- FSxN
+    fs = raw.get("fileSystem") or {}
+    subnet_az = {s["SubnetId"]: s["AvailabilityZone"] for s in raw.get("subnets") or []}
+    pref = fs.get("OntapConfiguration", {}).get("PreferredSubnetId")
+    azs = [subnet_az.get(pref)] + [subnet_az[s] for s in fs.get("SubnetIds", []) if s != pref and s in subnet_az]
+    azs = [a for a in azs if a] or cfg.get("azs") or []
+    # ONTAP /cluster/nodes returns nothing on FSxN (L-25): nodes are derived from the iSCSI LIFs.
+    # FSxN convention: node -01 lives in the preferred subnet, -02 in the standby subnet.
+    node_names = sorted({(l.get("location") or {}).get("home_node", {}).get("name")
+                         for l in raw.get("lifs") or []} - {None})
+    node_az = {n: (azs[i] if i < len(azs) else None) for i, n in enumerate(node_names)}
+    lifs = []
+    for l in raw.get("lifs") or []:
+        loc = l.get("location") or {}
+        home, cur = (loc.get("home_node") or {}).get("name"), (loc.get("node") or {}).get("name")
+        lifs.append({"ip": (l.get("ip") or {}).get("address"), "name": l.get("name"), "homeNode": home,
+                     "node": cur, "az": node_az.get(home), "state": l.get("state", "unknown"),
+                     "home": home == cur})
+    lifs.sort(key=lambda l: (l["homeNode"] or "", l["ip"] or ""))
+    # A node is down when all its home LIFs are down (seen in T-18b: each node's LIF went down during
+    # its upgrade); it is in takeover when it currently hosts a partner's LIF.
+    nodes = [{"name": n, "az": node_az.get(n),
+              "state": "up" if any(l["state"] == "up" for l in lifs if l["homeNode"] == n) else "down",
+              "takeover": "in_takeover" if any(l["node"] == n and not l["home"] for l in lifs) else None}
+             for n in node_names]
+
+    # ---- volumes
+    volumes = []
+    for v in raw.get("volumes") or []:
+        clone = v.get("clone") or {}
+        meta = parse_drill_comment(v.get("comment"))
+        metric = v.get("metric") or {}
+        is_clone = v["name"].startswith(DRILL_PREFIX) and clone.get("is_flexclone") and meta is not None
+        volumes.append({
+            "name": v["name"], "kind": "clone" if is_clone else "prod",
+            "parent": (clone.get("parent_volume") or {}).get("name") if is_clone else None,
+            "sizeGiB": _gib((v.get("space") or {}).get("size")), "usedGiB": _gib((v.get("space") or {}).get("used")),
+            "iops": (metric.get("iops") or {}).get("total"),
+            "latencyMs": round((metric.get("latency") or {}).get("total", 0) / 1000, 2) if metric else None,
+            "throughputMBps": round((metric.get("throughput") or {}).get("total", 0) / 1048576, 1) if metric else None,
+            "qos": (v.get("qos") or {}).get("policy", {}).get("name"),
+            "owner": (meta or {}).get("instance"), "host": (meta or {}).get("host"),
+            "createdAt": _iso(v.get("create_time")),
+            "expiresAt": _iso(int(meta["expires"])) if meta and meta.get("expires", "").isdigit() else None,
+        })
+
+    m = raw.get("metrics") or {}
+    used_bytes = (m.get("used") or [None])[-1]
+    fsxn = {
+        "id": fs.get("FileSystemId") or cfg.get("fsxId"),
+        "name": next((t["Value"] for t in fs.get("Tags", []) if t["Key"] == "Name"), None),
+        "svm": cfg.get("svm"), "deployment": (fs.get("OntapConfiguration") or {}).get("DeploymentType"),
+        "lifecycle": fs.get("Lifecycle"), "azs": azs, "nodes": nodes, "lifs": lifs,
+        "capacity": {"totalGiB": fs.get("StorageCapacity"),
+                     "usedGiB": _gib(used_bytes) if used_bytes is not None
+                     else round(sum(v["usedGiB"] for v in volumes), 1)},
+        "throughputCapMBps": (fs.get("OntapConfiguration") or {}).get("ThroughputCapacity"),
+        "metrics": {k: [round(x, 2) for x in m.get(k, [])] for k in ("throughput", "iops", "latency")},
+    }
+
+    # ---- ONTAP mapping helpers
+    sessions = raw.get("sessions") or []
+    igroups = raw.get("igroups") or []
+    igroup_iqns = {g["name"]: [i["name"] for i in g.get("initiators", []) or []] for g in igroups}
+    maps_by_igroup = {}
+    for mp in raw.get("lunMaps") or []:
+        maps_by_igroup.setdefault(mp["igroup"]["name"], []).append(mp["lun"]["name"])
+    vol_kind = {v["name"]: v["kind"] for v in volumes}
+    lun_info = {l["name"]: {"serial": l.get("serial_number"),
+                            "sizeGiB": _gib((l.get("space") or {}).get("size")),
+                            "usedGiB": _gib((l.get("space") or {}).get("used"))}
+                for l in raw.get("luns") or []}
+
+    # Guest disk reports (<prefix>/disks/<instance-id>): the only source of drive letters.
+    reports = {}
+    for p in raw.get("diskReports") or []:
+        reports[p["Name"].rsplit("/", 1)[-1]] = parse_disk_report(p.get("Value"))
+    latest_fs = {}  # serial -> fs info from the newest report (prod serials move between instances)
+    for t, by_serial in sorted(reports.values(), key=lambda r: r[0] or ""):
+        latest_fs.update(by_serial)
+
+    def luns_for_iqn(iqn, fs=None):
+        out = []
+        for g, iqns in igroup_iqns.items():
+            if iqn and iqn in iqns:
+                for lun in maps_by_igroup.get(g, []):
+                    vol = lun.split("/")[2] if lun.startswith("/vol/") else None
+                    info = lun_info.get(lun, {})
+                    out.append({"lun": lun, "volume": vol, "kind": vol_kind.get(vol, "prod"), "igroup": g,
+                                **info, **(fs or {}).get(info.get("serial"), {})})
+        return sorted(out, key=lambda l: (l.get("letter") or "~", l["lun"]))
+
+    igroups_by_lun = {}
+    for g, luns in maps_by_igroup.items():
+        for lun in luns:
+            igroups_by_lun.setdefault(lun, []).append(g)
+    for v in volumes:
+        v["luns"] = sorted(({"lun": path, "name": path.rsplit("/", 1)[-1], **info,
+                             "igroups": sorted(igroups_by_lun.get(path, [])),
+                             **latest_fs.get(info.get("serial"), {})}
+                            for path, info in lun_info.items() if path.startswith(f"/vol/{v['name']}/")),
+                           key=lambda l: l["lun"])
+
+    ec2 = {i["InstanceId"]: i for i in raw.get("instances") or []}
+    ebs_by_instance = {}
+    for vol in raw.get("ebs") or []:
+        for att in vol.get("Attachments", []):
+            ebs_by_instance.setdefault(att["InstanceId"], []).append(
+                {"id": vol["VolumeId"], "device": att.get("Device"), "sizeGiB": vol.get("Size"),
+                 "type": vol.get("VolumeType")})
+
+    def instance_view(iid, role, rec, production):
+        inst = ec2.get(iid) or {}
+        state = (inst.get("State") or {}).get("Name", "not-found")
+        ips = [n.get("PrivateIpAddress") for n in inst.get("NetworkInterfaces", []) if n.get("PrivateIpAddress")]
+        own = [s for s in sessions if any(((c.get("initiator_address") or {}).get("address")) in ips
+                                          for c in s.get("connections", []) or [])]
+        iqn = next(((s.get("initiator") or {}).get("name") for s in own), None)
+        if not iqn:
+            iqn = rec.get("iqn") if production else (
+                f"iqn.1991-05.com.microsoft:drill-{iid[2:]}" if role == "drill" else None)
+        spt = int(rec.get("sessionsPerTarget") or 2)  # same default as the orchestrator
+        paths = []
+        for lif in lifs:
+            n = sum(1 for s in own for c in s.get("connections", []) or []
+                    if ((c.get("interface") or {}).get("ip") or {}).get("address") == lif["ip"])
+            paths.append({"lif": lif["ip"], "sessions": n, "expected": spt,
+                          "state": "up" if n and lif["state"] == "up" else "down"})
+        attached = bool(own) or (production and state in LIVE_STATES)
+        report_at, fs = reports.get(iid, (None, {}))
+        luns = luns_for_iqn(iqn, fs) if (attached or role == "drill") else []
+        tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
+        return {
+            "role": role, "instanceId": iid, "name": tags.get("Name"), "state": state,
+            "az": (inst.get("Placement") or {}).get("AvailabilityZone"), "ips": ips, "iqn": iqn,
+            "network": _network(inst.get("SecurityGroups", []), sg_ids) if inst else "unknown",
+            "production": production,
+            # G-23: a non-production source/recovery is fenced when stopped, or when it is running but its
+            # IQN no longer maps any LUN (IQN rotation; e.g. an old source after a partition heals).
+            "fenced": not production and role != "drill" and (
+                state in ("stopping", "stopped") or (state in LIVE_STATES and not luns)),
+            "ebs": sorted(ebs_by_instance.get(iid, []), key=lambda e: e["device"] or ""),
+            "paths": paths if state in LIVE_STATES else [],
+            "luns": luns if state in LIVE_STATES else [],
+            "diskReportAt": report_at,
+        }
+
+    automations = raw.get("automations") or []
+    latest_wf = {}
+    for ex in automations:  # newest first
+        iid = ((ex.get("Parameters") or {}).get("InstanceId") or [None])[0]
+        if iid and iid not in latest_wf:
+            latest_wf[iid] = ex
+
+    # ---- hosts
+    records = [_json(p.get("Value")) for p in raw.get("hostParams") or []]
+    servers = raw.get("sourceServers") or []
+    ris = raw.get("recoveryInstances") or []
+    hosts = []
+    for rec in sorted(records, key=lambda r: r.get("hostname", "")):
+        host = rec.get("hostname", "?")
+        prod_id = rec.get("instanceId")
+        ss = next((s for s in servers if _source_instance_id(s) == prod_id), None) or \
+            next((s for s in servers if _hostname(s) == host.upper()), None)
+        my_ris = [r for r in ris if ss and r.get("sourceServerID") == ss.get("sourceServerID")]
+        my_ris += [r for r in ris if r.get("ec2InstanceID") == prod_id and r not in my_ris]
+        members = {}
+        src_id = _source_instance_id(ss) if ss else None
+        if src_id:
+            members[src_id] = "source"
+        for r in my_ris:
+            if r.get("ec2InstanceID"):
+                members[r["ec2InstanceID"]] = "drill" if r.get("isDrill") else "recovery"
+        if prod_id and prod_id not in members:
+            members[prod_id] = "source"
+        instances = []
+        for iid, role in members.items():
+            view = instance_view(iid, role, rec, iid == prod_id)
+            if view["state"] in ("terminated", "shutting-down") and not latest_wf.get(iid):
+                continue
+            # The attach Automation only legitimately runs on DRS-launched instances. A run against a
+            # source/production instance is rejected by prepare (fail closed); it is reported as an event,
+            # not as that instance's pipeline or health.
+            view["workflow"] = _workflow(latest_wf.get(iid)) if role != "source" else None
+            instances.append(view)
+
+        dri = (ss or {}).get("dataReplicationInfo") or {}
+        direction = ((ss or {}).get("replicationDirection") or "FAILOVER").lower()
+        replication = {
+            "sourceServerId": (ss or {}).get("sourceServerID"), "state": dri.get("dataReplicationState"),
+            "lagSeconds": iso_duration_seconds(dri.get("lagDuration")),
+            "lastSnapshot": _iso(dri.get("lastSnapshotDateTime")), "direction": direction,
+            "stagingAz": dri.get("stagingAvailabilityZone"),
+            # Failback (reverse replication) replicates the current production (recovery) instance.
+            "replicatingInstanceId": src_id if direction == "failover" else prod_id,
+        } if ss else None
+
+        live = [i for i in instances if i["state"] in LIVE_STATES]
+        prod_role = members.get(prod_id)
+        if replication and direction == "failback":
+            state = "failback"
+        elif prod_role == "recovery":
+            state = "recovered"
+        elif any(i["role"] == "drill" for i in live):
+            state = "drill"
+        elif not ss:
+            state = "unprotected"
+        else:
+            state = "protected"
+
+        alerts = []
+        for i in live:
+            running = (i["workflow"] or {}).get("status") in ("InProgress", "Pending", "Waiting")
+            if (i["production"] or i["role"] == "drill") and not running:  # no sessions yet is expected mid-attach
+                up = sum(p["sessions"] for p in i["paths"] if p["state"] == "up")
+                exp = sum(p["expected"] for p in i["paths"])
+                if i["luns"] and up < exp:
+                    alerts.append({"level": "crit" if up == 0 else "warn",
+                                   "text": f"{i['instanceId']}: MPIO {up}/{exp} paths"})
+            if (i["workflow"] or {}).get("status") in ("Failed", "TimedOut"):
+                alerts.append({"level": "crit", "text": f"{i['instanceId']}: post-launch failed (fail-closed)"})
+        for i in live:
+            if i["fenced"]:
+                alerts.append({"level": "warn", "text": f"{i['instanceId']}: old {i['role']} still running, "
+                                                        "fenced by IQN rotation (no LUNs) - stop it"})
+        if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
+            alerts.append({"level": "warn", "text": f"replication lag {int(replication['lagSeconds'])}s"})
+        expired = sum(1 for v in volumes if v["kind"] == "clone" and v["host"] == host
+                      and v["expiresAt"] and v["expiresAt"] < now.isoformat())
+        if expired:
+            alerts.append({"level": "warn", "text": f"{expired} drill clone(s) past TTL"})
+        health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
+
+        hosts.append({
+            "hostname": host, "iqn": rec.get("iqn"), "state": state, "health": health, "alerts": alerts,
+            "consistencyGroup": rec.get("consistencyGroup"), "productionInstanceId": prod_id,
+            # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
+            "volumes": sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]}),
+            "driveLetters": rec.get("volumes") or {},
+            "replication": replication, "instances": instances,
+        })
+
+    # ---- events
+    events = []
+    for j in raw.get("jobs") or []:
+        level = "error" if j.get("status") == "COMPLETED" and any(
+            s.get("launchStatus") == "FAILED" for s in j.get("participatingServers", [])) else "info"
+        events.append({"time": _iso(j.get("creationDateTime")), "level": level,
+                       "text": f"DRS {j.get('type', '').lower()} job {j.get('jobID')} "
+                               f"({j.get('initiatedBy', '').lower()}) {j.get('status', '').lower()}"})
+    sources = {i["instanceId"] for h in hosts for i in h["instances"] if i["role"] == "source"}
+    for ex in automations:
+        iid = ((ex.get("Parameters") or {}).get("InstanceId") or ["?"])[0]
+        st = ex.get("AutomationExecutionStatus", "")
+        if iid in sources:
+            events.append({"time": _iso(ex.get("ExecutionStartTime")), "level": "warn",
+                           "text": f"attach Automation started for production instance {iid}: "
+                                   f"{'rejected (fail-closed), production untouched' if st != 'Success' else st}"})
+            continue
+        events.append({"time": _iso(ex.get("ExecutionStartTime")),
+                       "level": "error" if st in ("Failed", "TimedOut") else "info",
+                       "text": f"post-launch attach on {iid}: {st}"})
+    events = sorted([e for e in events if e["time"]], key=lambda e: e["time"], reverse=True)[:25]
+
+    return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
+            "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events}

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Test driver for TEST-PLAN.md.
+#   drs-test.sh drill                      start a drill, wait for launch + post-launch action
+#   drs-test.sh recovery                   start a REAL recovery (requires CONFIRM=yes)
+#   drs-test.sh inspect [instance]         iSCSI sessions on the SVM + drill resources
+#   drs-test.sh verify <instance>          guest view: IQN, sessions, MPIO paths, disks, marker files, guest log
+#   drs-test.sh prod-check                 source still healthy: sessions, write+read marker
+#   drs-test.sh terminate <instance>       terminate recovery instance and wait for teardown
+#   drs-test.sh settings '<json>'          update host record settings, e.g. '{"allowFenceStop":true}'
+. "$(dirname "$0")/common.sh"
+
+HOST="$(tf_out source_hostname)"
+SRC="$(tf_out source_instance_id)"
+
+start_launch() { # $1 = --is-drill | --no-is-drill
+  local sid job iid status i
+  sid="$(source_server_id "$HOST")"
+  job="$(aws drs start-recovery $1 --source-servers "sourceServerID=$sid" --query job.jobID --output text)"
+  log "job $job started ($1)"
+  for i in $(seq 1 120); do
+    status="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" --query 'items[0].status' --output text)"
+    [[ "$status" == "COMPLETED" ]] && break
+    sleep 20
+  done
+  # participatingServers carries no instance ID; LAUNCH_END in the job log does.
+  iid="$(aws drs describe-job-log-items --job-id "$job" --query "items[?event=='LAUNCH_END'] | [0].eventData.targetInstanceID" --output text)"
+  log "job $job $status, recovery instance $iid"
+  log "waiting for post-launch actions"
+  for i in $(seq 1 120); do
+    local runs
+    runs="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" \
+      --query 'items[0].participatingServers[0].launchActionsStatus.runs[].{action:action.name,status:status,failure:failureReason}' --output json)"
+    if ! jq -e 'map(select(.status=="IN_PROGRESS" or .status==null)) | length > 0' <<<"$runs" >/dev/null \
+      && jq -e 'length > 0' <<<"$runs" >/dev/null; then
+      jq . <<<"$runs" >&2; break
+    fi
+    sleep 30
+  done
+  echo "$iid"
+}
+
+case "${1:-}" in
+  drill) start_launch --is-drill ;;
+  recovery)
+    [[ "${CONFIRM:-}" == "yes" ]] || die "real recovery modifies production igroups; set CONFIRM=yes"
+    start_launch --no-is-drill ;;
+  inspect)
+    invoke_lambda "$(jq -cn --arg i "${2:-}" 'if $i == "" then {action:"inspect"} else {action:"inspect",instanceId:$i} end')" | jq . ;;
+  verify)
+    [[ -n "${2:-}" ]] || die "instance id required"
+    log "security groups: $(aws ec2 describe-instances --instance-ids "$2" \
+      --query 'Reservations[0].Instances[0].SecurityGroups[].GroupName' --output text)"
+    run_ps "$2" "
+      'IQN: ' + (Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress
+      'Connections: ' + @(Get-IscsiConnection).Count + '; ' + ((iscsicli ListPersistentTargets | Select-String 'Total of') -join '')
+      'Connections per portal:'; Get-IscsiConnection | Group-Object TargetAddress | % { '  ' + \$_.Name + ' x' + \$_.Count }
+      mpclaim.exe -s -d
+      Get-Disk | ? BusType -eq 'iSCSI' | ft Number,SerialNumber,OperationalStatus,IsReadOnly,Size -auto | Out-String
+      Get-Volume | ? DriveLetter -in 'D','E' | ft DriveLetter,FileSystemLabel,HealthStatus -auto | Out-String
+      foreach (\$d in 'D','E') { if (Test-Path \"\${d}:\\drs-marker.txt\") { \$d + ': ' + (Get-Content \"\${d}:\\drs-marker.txt\") } }
+      'DNS registration: ' + ((Get-DnsClient | ? RegisterThisConnectionsAddress).InterfaceAlias -join ',')
+      'Guest log:'; Get-Content C:\\ProgramData\\FsxnDr\\logs\\fsxndr.log -Tail 25
+    " ;;
+  prod-check)
+    run_ps "$SRC" "
+      'Connections: ' + @(Get-IscsiConnection).Count
+      Add-Content D:\\drs-marker.txt (' prodwrite ' + (Get-Date -Format o)); Get-Content D:\\drs-marker.txt
+      Get-Disk | ? BusType -eq 'iSCSI' | ft Number,OperationalStatus,IsReadOnly -auto | Out-String
+    " ;;
+  terminate)
+    [[ -n "${2:-}" ]] || die "instance id required"
+    aws drs terminate-recovery-instances --recovery-instance-ids "$2" >/dev/null
+    log "terminating $2; waiting for teardown via EventBridge"
+    for i in $(seq 1 40); do
+      left="$(invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq '.drillVolumes | length')"
+      [[ "$left" == "0" ]] && { log "drill resources removed"; exit 0; }
+      sleep 30
+    done
+    die "drill resources still present after 20 min" ;;
+  settings)
+    [[ -n "${2:-}" ]] || die "settings json required"
+    rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST" --query Parameter.Value --output text)"
+    invoke_lambda "$(jq -cn --arg h "$HOST" --argjson r "$rec" --argjson s "$2" \
+      '{action:"register_source",hostname:$h,instanceId:$r.instanceId,iqn:$r.iqn,settings:$s}')" | jq .host ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
+esac

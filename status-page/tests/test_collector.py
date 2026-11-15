@@ -1,0 +1,315 @@
+"""Unit tests for the live collector (stdlib unittest; no AWS access).
+
+Run: python3 -m unittest discover -s status-page/tests -t status-page
+"""
+
+import datetime as dt
+import json
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import collector  # noqa: E402
+
+NOW = dt.datetime(2025, 1, 10, 12, 0, tzinfo=dt.timezone.utc)
+SRC, DRILL, REC = "i-0aaaaaaaaaaaaaaaa", "i-0dddddddddddddddd", "i-01111111111111111"
+LIF_A, LIF_B = "10.20.1.45", "10.20.2.87"
+CFG = {"region": "ap-southeast-1", "fsxId": "fs-1", "svm": "svm1", "function": "orch",
+       "paramPrefix": "/drs-fsxn", "automationDoc": "drs-fsxn-attach",
+       "securityGroups": {"isolated": ["sg-iso"], "drill": ["sg-drill"], "prod": ["sg-prod"]}}
+
+
+def session(iqn, src_ip, lif_ip, igroup):
+    return {"initiator": {"name": iqn}, "igroups": [{"name": igroup}],
+            "connections": [{"initiator_address": {"address": src_ip}, "interface": {"ip": {"address": lif_ip}}}]}
+
+
+def ec2(iid, az, state, ip, sgs, name="APP01"):
+    return {"InstanceId": iid, "State": {"Name": state}, "Placement": {"AvailabilityZone": az},
+            "NetworkInterfaces": [{"PrivateIpAddress": ip}], "Tags": [{"Key": "Name", "Value": name}],
+            "SecurityGroups": [{"GroupId": g, "GroupName": g} for g in sgs]}
+
+
+def automation(iid, status, steps):
+    return {"AutomationExecutionId": f"exec-{iid}", "AutomationExecutionStatus": status,
+            "ExecutionStartTime": "2025-01-10T19:50:00+08:00", "Parameters": {"InstanceId": [iid]},
+            "StepExecutions": [{"StepName": n, "StepStatus": s} for n, s in steps]}
+
+
+def base_raw():
+    expires = int(NOW.timestamp()) + 3600
+    return {
+        "errors": [],
+        "hostParams": [{"Name": "/drs-fsxn/host/APP01", "Value": json.dumps(
+            {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC,
+             "consistencyGroup": "cg_app01", "sessionsPerTarget": 2, "volumes": {"DATA": "D"}})}],
+        "sourceServers": [{"sourceServerID": "s-1", "replicationDirection": "FAILOVER",
+                           "sourceProperties": {"identificationHints": {"awsInstanceID": SRC, "hostname": "app01.corp"}},
+                           "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
+                                                   "lastSnapshotDateTime": "2025-01-10T11:50:00Z"}}],
+        "recoveryInstances": [{"recoveryInstanceID": "ri-1", "ec2InstanceID": DRILL, "isDrill": True, "sourceServerID": "s-1"}],
+        "jobs": [{"jobID": "drsjob-1", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
+                  "creationDateTime": "2025-01-10T11:40:00Z", "participatingServers": [{"launchStatus": "LAUNCHED"}]}],
+        "fileSystem": {"FileSystemId": "fs-1", "StorageCapacity": 1024, "Lifecycle": "AVAILABLE",
+                       "SubnetIds": ["subnet-a", "subnet-b"], "Tags": [{"Key": "Name", "Value": "lab"}],
+                       "OntapConfiguration": {"PreferredSubnetId": "subnet-a", "DeploymentType": "MULTI_AZ_1",
+                                              "ThroughputCapacity": 128}},
+        "subnets": [{"SubnetId": "subnet-a", "AvailabilityZone": "ap-southeast-1a"},
+                    {"SubnetId": "subnet-b", "AvailabilityZone": "ap-southeast-1b"}],
+        "metrics": {"throughput": [10.0, 12.5], "iops": [100, 120], "latency": [0.4, 0.5], "used": [200 * 1024 ** 3]},
+        "lifs": [{"name": "iscsi_1", "ip": {"address": LIF_A}, "state": "up",
+                  "location": {"home_node": {"name": "FsxId1-01"}, "node": {"name": "FsxId1-01"}}},
+                 {"name": "iscsi_2", "ip": {"address": LIF_B}, "state": "up",
+                  "location": {"home_node": {"name": "FsxId1-02"}, "node": {"name": "FsxId1-02"}}}],
+        "sessions": [session("iqn.1991-05.com.microsoft:app01", "10.20.1.21", lif, "app01")
+                     for lif in (LIF_A, LIF_A, LIF_B, LIF_B)]
+        + [session(f"iqn.1991-05.com.microsoft:drill-{DRILL[2:]}", "10.20.2.31", lif, f"drl_{DRILL[2:]}")
+           for lif in (LIF_A, LIF_A, LIF_B)],  # one drill path missing
+        "volumes": [
+            {"name": "app01_data", "space": {"size": 100 * 1024 ** 3, "used": 40 * 1024 ** 3}, "clone": {"is_flexclone": False},
+             "metric": {"iops": {"total": 900}, "latency": {"total": 450}, "throughput": {"total": 10485760}}},
+            {"name": f"drl_{DRILL[2:]}_app01_data", "space": {"size": 100 * 1024 ** 3, "used": 1024 ** 3},
+             "clone": {"is_flexclone": True, "parent_volume": {"name": "app01_data"}},
+             "comment": f"drs-fsxn-drill instance={DRILL} job=drsjob-1 host=APP01 expires={expires}",
+             "qos": {"policy": {"name": "drill-qos"}}},
+        ],
+        "igroups": [{"name": "app01", "initiators": [{"name": "iqn.1991-05.com.microsoft:app01"}]},
+                    {"name": f"drl_{DRILL[2:]}", "initiators": [{"name": f"iqn.1991-05.com.microsoft:drill-{DRILL[2:]}"}]}],
+        "lunMaps": [{"lun": {"name": "/vol/app01_data/lun0"}, "igroup": {"name": "app01"}},
+                    {"lun": {"name": f"/vol/drl_{DRILL[2:]}_app01_data/lun0"}, "igroup": {"name": f"drl_{DRILL[2:]}"}}],
+        "luns": [{"name": "/vol/app01_data/lun0", "serial_number": "lWB1g+a18zBB",
+                  "space": {"size": 50 * 1024 ** 3, "used": 5 * 1024 ** 3}},
+                 {"name": f"/vol/drl_{DRILL[2:]}_app01_data/lun0", "serial_number": "lWB1g+clone1",
+                  "space": {"size": 50 * 1024 ** 3, "used": 1024 ** 3}}],
+        "diskReports": [
+            {"Name": f"/drs-fsxn/disks/{SRC}", "Value": json.dumps({"t": "2025-01-10T11:00:00Z", "d": [
+                {"s": "lWB1g+a18zBB", "n": 1, "b": 50 * 1024 ** 3,
+                 "p": [{"l": "D", "lb": "DATA", "b": 49 * 1024 ** 3, "f": 9 * 1024 ** 3}]}]})},
+            {"Name": f"/drs-fsxn/disks/{DRILL}", "Value": json.dumps({"t": "2025-01-10T11:30:00Z", "d": [
+                {"s": "lWB1g+clone1", "n": 1, "b": 50 * 1024 ** 3,
+                 "p": [{"l": "D", "lb": "DATA", "b": 49 * 1024 ** 3, "f": 8 * 1024 ** 3}]}]})}],
+        "instances": [ec2(SRC, "ap-southeast-1a", "running", "10.20.1.21", ["sg-prod"]),
+                      ec2(DRILL, "ap-southeast-1b", "running", "10.20.2.31", ["sg-iso", "sg-drill"], "APP01-drill")],
+        "ebs": [{"VolumeId": "vol-1", "Size": 80, "VolumeType": "gp3", "Attachments": [{"InstanceId": SRC, "Device": "/dev/sda1"}]}],
+        "automations": [automation(DRILL, "Success", [(n, "Success") for n in collector.WORKFLOW_STEPS]
+                                   + [("NotifyFailure", "Pending"), ("FailExecution", "Pending")])],
+    }
+
+
+class BuildStatusTest(unittest.TestCase):
+    def test_drill_topology(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["state"], "drill")
+        src = next(i for i in host["instances"] if i["role"] == "source")
+        drill = next(i for i in host["instances"] if i["role"] == "drill")
+        self.assertTrue(src["production"])
+        self.assertEqual([(p["lif"], p["sessions"], p["state"]) for p in src["paths"]],
+                         [(LIF_A, 2, "up"), (LIF_B, 2, "up")])
+        self.assertEqual(drill["network"], "drill")
+        self.assertEqual(drill["iqn"], f"iqn.1991-05.com.microsoft:drill-{DRILL[2:]}")
+        self.assertEqual([l["kind"] for l in drill["luns"]], ["clone"])
+        self.assertEqual(drill["workflow"]["status"], "Success")
+        self.assertNotIn("FailClosed", [s["name"] for s in drill["workflow"]["steps"]])
+        self.assertEqual(src["ebs"][0]["sizeGiB"], 80)
+        self.assertEqual((host["volumes"], host["driveLetters"]), (["app01_data"], {"DATA": "D"}))
+        # 3 of 4 drill sessions -> MPIO warning on the drill instance only
+        self.assertEqual(host["health"], "warn")
+        self.assertEqual([a["text"] for a in host["alerts"]], [f"{DRILL}: MPIO 3/4 paths"])
+
+    def test_fsxn_and_volumes(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        f = st["fsxn"]
+        self.assertEqual(f["azs"], ["ap-southeast-1a", "ap-southeast-1b"])
+        self.assertEqual([l["az"] for l in f["lifs"]], ["ap-southeast-1a", "ap-southeast-1b"])
+        self.assertEqual([(n["state"], n["takeover"]) for n in f["nodes"]], [("up", None), ("up", None)])
+
+        self.assertEqual(f["capacity"], {"totalGiB": 1024, "usedGiB": 200.0})
+        clone = next(v for v in st["volumes"] if v["kind"] == "clone")
+        self.assertEqual((clone["parent"], clone["owner"], clone["host"], clone["qos"]),
+                         ("app01_data", DRILL, "APP01", "drill-qos"))
+        self.assertGreater(clone["expiresAt"], NOW.isoformat())
+        prod = next(v for v in st["volumes"] if v["name"] == "app01_data")
+        self.assertEqual((prod["latencyMs"], prod["throughputMBps"]), (0.45, 10.0))
+
+    def test_node_state_from_lifs(self):
+        raw = base_raw()
+        # node 02 down, its LIF moved to node 01 (takeover)
+        raw["lifs"][1]["location"]["node"]["name"] = "FsxId1-01"
+        raw["lifs"][1]["state"] = "down"
+        f = collector.build_status(raw, CFG, NOW)["fsxn"]
+        self.assertEqual([(n["name"][-2:], n["state"], n["takeover"]) for n in f["nodes"]],
+                         [("01", "up", "in_takeover"), ("02", "down", None)])
+
+    def test_recovered_and_fenced(self):
+        raw = base_raw()
+        raw["hostParams"][0]["Value"] = json.dumps({"hostname": "APP01", "instanceId": REC,
+                                                    "iqn": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"})
+        raw["recoveryInstances"] = [{"ec2InstanceID": REC, "isDrill": False, "sourceServerID": "s-1"}]
+        raw["instances"] = [ec2(SRC, "ap-southeast-1a", "stopped", "10.20.1.21", ["sg-prod"]),
+                            ec2(REC, "ap-southeast-1b", "running", "10.20.2.41", ["sg-prod"])]
+        raw["sessions"] = []
+        raw["automations"] = [automation(REC, "InProgress", [("WaitForSsmOnline", "Success"), ("Prepare", "InProgress")])]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertEqual(host["state"], "recovered")
+        src = next(i for i in host["instances"] if i["instanceId"] == SRC)
+        rec = next(i for i in host["instances"] if i["instanceId"] == REC)
+        self.assertTrue(src["fenced"])
+        self.assertTrue(rec["production"])
+        # T-20: old source still running (partition healed) but its IQN maps no LUNs -> fenced + warning
+        rotated = json.loads(json.dumps(raw))
+        rotated["instances"][0] = ec2(SRC, "ap-southeast-1a", "running", "10.20.1.21", ["sg-prod"])
+        rotated["sessions"] = [session("iqn.1991-05.com.microsoft:app01", "10.20.1.21", LIF_A, "ig_x")]
+        rotated["igroups"][0]["initiators"] = [{"name": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"}]
+        h2 = collector.build_status(rotated, CFG, NOW)["hosts"][0]
+        s2 = next(i for i in h2["instances"] if i["instanceId"] == SRC)
+        self.assertTrue(s2["fenced"])
+        self.assertIn("fenced by IQN rotation", " ".join(a["text"] for a in h2["alerts"]))
+        self.assertEqual([s["status"] for s in rec["workflow"]["steps"][:3]], ["Success", "InProgress", "Pending"])
+        # IQN rotated in the prod igroup, no sessions yet: expected while the pipeline runs ...
+        raw["igroups"][0]["initiators"] = [{"name": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"}]
+        self.assertEqual(collector.build_status(raw, CFG, NOW)["hosts"][0]["health"], "ok")
+        # ... but critical once it has finished
+        raw["automations"] = [automation(REC, "Success", [(n, "Success") for n in collector.WORKFLOW_STEPS])]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertEqual(host["health"], "crit")
+        # sessionsPerTarget defaults to 2 (orchestrator default) -> 4 expected paths
+        self.assertIn(f"{REC}: MPIO 0/4 paths", [a["text"] for a in host["alerts"]])
+
+    def test_failed_workflow_and_expired_clone(self):
+        raw = base_raw()
+        raw["volumes"][1]["comment"] = raw["volumes"][1]["comment"].rsplit("expires=", 1)[0] + "expires=1"
+        raw["automations"] = [automation(DRILL, "Failed", [("VerifySessions", "Failed"), ("NotifyFailure", "Success")])]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        texts = [a["text"] for a in host["alerts"]]
+        self.assertIn(f"{DRILL}: post-launch failed (fail-closed)", texts)
+        self.assertIn("1 drill clone(s) past TTL", texts)
+        self.assertEqual(host["health"], "crit")
+        drill = next(i for i in host["instances"] if i["role"] == "drill")
+        self.assertEqual(drill["workflow"]["steps"][-1], {"name": "FailClosed", "status": "Failed"})
+
+    def test_rejected_run_against_production_is_an_event_not_an_alert(self):
+        raw = base_raw()
+        raw["automations"].insert(0, automation(SRC, "Failed", [("Prepare", "Failed"), ("NotifyFailure", "Success")]))
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        src = next(i for i in host["instances"] if i["role"] == "source")
+        self.assertIsNone(src["workflow"])
+        self.assertNotIn("post-launch failed", " ".join(a["text"] for a in host["alerts"]))
+        ev = next(e for e in st["events"] if SRC in e["text"])
+        self.assertEqual(ev["level"], "warn")
+        self.assertIn("production untouched", ev["text"])
+
+    def test_partial_data_does_not_crash(self):
+        raw = {"errors": ["sessions: boom"], "hostParams": base_raw()["hostParams"]}
+        st = collector.build_status(raw, CFG, NOW)
+        self.assertEqual(st["errors"], ["sessions: boom"])
+        self.assertEqual(st["hosts"][0]["state"], "unprotected")
+
+    def test_events_sorted_utc(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        times = [e["time"] for e in st["events"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertTrue(all(t.endswith("+00:00") for t in times))
+
+
+    def test_drive_letters_from_guest_reports(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        host = st["hosts"][0]
+        src = next(i for i in host["instances"] if i["role"] == "source")
+        drill = next(i for i in host["instances"] if i["role"] == "drill")
+        lun = src["luns"][0]
+        self.assertEqual((lun["letter"], lun["label"], lun["sizeGiB"], lun["usedGiB"], lun["fsSizeGiB"], lun["fsUsedGiB"]),
+                         ("D", "DATA", 50.0, 5.0, 49.0, 40.0))
+        self.assertEqual((drill["luns"][0]["letter"], drill["luns"][0]["fsUsedGiB"]), ("D", 41.0))
+        self.assertEqual(src["diskReportAt"], "2025-01-10T11:00:00+00:00")
+        vol = next(v for v in st["volumes"] if v["name"] == "app01_data")
+        self.assertEqual([(l["name"], l["letter"], l["igroups"]) for l in vol["luns"]], [("lun0", "D", ["app01"])])
+
+    def test_no_report_means_no_letter(self):
+        raw = base_raw()
+        raw["diskReports"] = None
+        src = next(i for i in collector.build_status(raw, CFG, NOW)["hosts"][0]["instances"] if i["role"] == "source")
+        self.assertNotIn("letter", src["luns"][0])
+        self.assertEqual(src["luns"][0]["sizeGiB"], 50.0)
+
+
+class HelpersTest(unittest.TestCase):
+    def test_iso_duration(self):
+        self.assertEqual(collector.iso_duration_seconds("PT4S"), 4)
+        self.assertEqual(collector.iso_duration_seconds("P1DT1H2M3.5S"), 90123.5)
+        self.assertIsNone(collector.iso_duration_seconds("bogus"))
+
+    def test_network_classification(self):
+        g = lambda *ids: [{"GroupId": i, "GroupName": i} for i in ids]  # noqa: E731
+        sgs = CFG["securityGroups"]
+        self.assertEqual(collector._network(g("sg-iso"), sgs), "isolated")
+        self.assertEqual(collector._network(g("sg-iso", "sg-drill"), sgs), "drill")
+        self.assertEqual(collector._network(g("sg-prod"), sgs), "prod")
+
+
+class AwsCliTest(unittest.TestCase):
+    def test_credentials_resolved_once_and_throttling_retried(self):
+        calls = []
+
+        class Res:
+            def __init__(self, rc, out="", err=""):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()
+        script = [Res(0, json.dumps({"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": "ST", "Expiration": exp})),
+                  Res(255, err="An error occurred (429) when calling the CreateOAuth2Token operation: Rate exceeded."),
+                  Res(0, '{"items": []}'), Res(0, '{"items": [1]}')]
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw.get("env")))
+            return script.pop(0)
+
+        cli = collector.AwsCli("ap-southeast-1", run=run, sleep=lambda s: None)
+        self.assertEqual(cli.call("drs", "describe-jobs"), {"items": []})
+        self.assertEqual(cli.call("drs", "describe-source-servers"), {"items": [1]})
+        self.assertEqual(sum(1 for c, _ in calls if "export-credentials" in c), 1)
+        env = calls[-1][1]
+        self.assertEqual((env["AWS_ACCESS_KEY_ID"], env["AWS_SESSION_TOKEN"]), ("AK", "ST"))
+        self.assertNotIn("AWS_PROFILE", env)
+
+    def test_non_throttling_error_is_not_retried(self):
+        class Res:
+            returncode, stdout, stderr = 255, "", "AccessDeniedException"
+
+        n = []
+        cli = collector.AwsCli("r", run=lambda cmd, **kw: (n.append(1), Res())[1], sleep=lambda s: None)
+        cli._env, cli._expires = {}, time.time() + 3600
+        with self.assertRaisesRegex(RuntimeError, "AccessDenied"):
+            cli.call("drs", "describe-jobs")
+        self.assertEqual(len(n), 1)
+
+
+class FetchRawTest(unittest.TestCase):
+    def test_one_failing_source_is_reported_not_fatal(self):
+        class Cli:
+            def call(self, service, op, *args):
+                if (service, op) == ("drs", "describe-jobs"):
+                    raise RuntimeError("AccessDenied")
+                return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
+                        "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
+
+            def invoke(self, function, payload):
+                self.payload = payload
+                return [{"records": [{"n": i}]} for i in range(len(payload["requests"]))]
+
+        cli = Cli()
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        self.assertEqual(len(raw["errors"]), 1)
+        self.assertIn("jobs: AccessDenied", raw["errors"][0])
+        # one batched GET-only invocation, results split back per ONTAP resource
+        self.assertEqual(cli.payload["action"], "ontap_get")
+        self.assertEqual(raw["lifs"], [{"n": 0}])
+        self.assertEqual(raw["luns"], [{"n": 4}])
+        self.assertEqual(raw["lunMaps"], [{"n": 5}])
+
+
+if __name__ == "__main__":
+    unittest.main()

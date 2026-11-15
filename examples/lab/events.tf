@@ -1,0 +1,65 @@
+resource "aws_sns_topic" "alerts" {
+  name = "${var.name_prefix}-alerts"
+}
+
+resource "aws_sns_topic_subscription" "email" {
+  count     = var.alert_email == "" ? 0 : 1
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+# G-14: teardown drill clones when any instance terminates. The Lambda is a no-op unless
+# drl_<instance> resources exist, so no tag filter is required (EventBridge cannot filter on tags).
+resource "aws_cloudwatch_event_rule" "instance_terminated" {
+  name        = "${var.name_prefix}-instance-terminated"
+  description = "Teardown FSxN drill clones for terminated DRS drill instances"
+  event_pattern = jsonencode({
+    source        = ["aws.ec2"]
+    "detail-type" = ["EC2 Instance State-change Notification"]
+    detail        = { state = ["terminated"] }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "instance_terminated" {
+  rule = aws_cloudwatch_event_rule.instance_terminated.name
+  arn  = aws_lambda_function.orchestrator.arn
+}
+
+resource "aws_cloudwatch_event_rule" "sweep" {
+  name                = "${var.name_prefix}-drill-sweep"
+  description         = "Daily sweep of orphaned/expired FSxN drill clones"
+  schedule_expression = "rate(1 day)"
+}
+
+resource "aws_cloudwatch_event_target" "sweep" {
+  rule  = aws_cloudwatch_event_rule.sweep.name
+  arn   = aws_lambda_function.orchestrator.arn
+  input = jsonencode({ action = "sweep" })
+}
+
+resource "aws_lambda_permission" "events" {
+  for_each = {
+    terminated = aws_cloudwatch_event_rule.instance_terminated.arn
+    sweep      = aws_cloudwatch_event_rule.sweep.arn
+  }
+  statement_id  = "events-${each.key}"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.orchestrator.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = each.value
+}
+
+resource "aws_cloudwatch_metric_alarm" "orchestrator_errors" {
+  alarm_name          = "${var.name_prefix}-orchestrator-errors"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.orchestrator.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}

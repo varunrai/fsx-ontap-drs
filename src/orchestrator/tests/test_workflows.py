@@ -1,0 +1,524 @@
+import base64
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from drs_fsxn import logic  # noqa: E402
+from drs_fsxn.logic import FailClosed, SafetyError  # noqa: E402
+from drs_fsxn.workflows import Config, Orchestrator  # noqa: E402
+from fakes import FakeAws, FakeOntap  # noqa: E402
+
+SRC = "i-0aaaaaaaaaaaaaaaa"
+DR = "i-0bbbbbbbbbbbbbbbb"
+PROD_IQN = "iqn.1991-05.com.microsoft:app01"
+HOST_PARAM = "/drs-fsxn/host/APP01"
+
+
+class DecideModeTests(unittest.TestCase):
+    def test_drill(self):
+        self.assertEqual(logic.decide_mode(True, "START_DRILL")[0], "drill")
+
+    def test_recovery_and_failback(self):
+        self.assertEqual(logic.decide_mode(False, "START_RECOVERY")[0], "recovery")
+        self.assertEqual(logic.decide_mode(False, "FAILBACK")[0], "recovery")
+
+    def test_diagnostic_is_noop(self):
+        self.assertEqual(logic.decide_mode(False, "DIAGNOSTIC")[0], "noop")
+
+    def test_disagreement_fails_closed(self):
+        for args in [(True, "START_RECOVERY"), (False, "START_DRILL"), (True, "FAILBACK")]:
+            with self.assertRaises(FailClosed):
+                logic.decide_mode(*args)
+
+    def test_missing_signals_fail_closed_without_override(self):
+        with self.assertRaises(FailClosed):
+            logic.decide_mode(None, "START_DRILL")
+        with self.assertRaises(FailClosed):
+            logic.decide_mode(True, None)
+
+    def test_override_used_only_when_signals_missing(self):
+        self.assertEqual(logic.decide_mode(True, None, "drill")[0], "drill")
+        with self.assertRaises(FailClosed):
+            logic.decide_mode(True, "START_DRILL", "recovery")
+        with self.assertRaises(FailClosed):
+            logic.decide_mode(None, None, "bogus")
+
+
+class NamingAndGuardTests(unittest.TestCase):
+    def test_iqns_unique(self):
+        self.assertNotEqual(logic.drill_iqn(DR), logic.recovery_iqn("APP01", DR))
+        self.assertEqual(logic.recovery_iqn("APP01", DR), "iqn.1991-05.com.microsoft:app01-0bbbbbbbbbbbbbbbb")
+        with self.assertRaises(ValueError):
+            logic.drill_tag("not-an-id")
+
+    def test_guard_refuses_production_volume(self):
+        with self.assertRaises(SafetyError):
+            logic.assert_drill_owned_volume({"name": "app01_data", "comment": "", "clone": {"is_flexclone": False}})
+        with self.assertRaises(SafetyError):
+            logic.assert_drill_owned_volume({"name": "drl_x", "comment": "drs-fsxn-drill instance=i-1",
+                                             "clone": {"is_flexclone": False}})
+        with self.assertRaises(SafetyError):
+            logic.assert_drill_owned_volume({"name": "drl_x", "comment": f"drs-fsxn-drill instance={SRC}",
+                                             "clone": {"is_flexclone": True}}, DR)
+
+    def test_pick_snapshot_for_pit_ignores_other_drills(self):
+        snaps = {
+            "a": [{"name": "h1", "create_time": "2026-11-14T01:00:00Z"},
+                  {"name": "drl_0ccc", "create_time": "2026-11-14T02:10:00Z"},
+                  {"name": "h3", "create_time": "2026-11-14T03:00:00Z"}],
+        }
+        self.assertEqual(logic.pick_snapshot_for_pit(snaps, "2026-11-14T02:30:00Z"), "h1")
+        self.assertIsNone(logic.pick_snapshot_for_pit(snaps, "2026-11-14T00:30:00Z"))
+
+    def test_unexpected_sessions_allows_assigned_iqn(self):
+        s = [{"initiator": {"name": "iqn.x:drill-1"}, "connections": [{"initiator_address": {"address": "10.0.2.5"}}]},
+             {"initiator": {"name": PROD_IQN}, "connections": [{"initiator_address": {"address": "10.0.1.5"}}]}]
+        self.assertEqual(logic.unexpected_sessions(s, ["10.0.2.5"], ["iqn.x:drill-1"]), [])
+        self.assertEqual(len(logic.unexpected_sessions(s, ["10.0.2.5"], ["iqn.x:other"])), 1)
+
+
+class OntapDiscoveryTests(unittest.TestCase):
+    def test_luns_for_iqn_filters_serials_client_side(self):
+        ontap = FakeOntap()
+        ontap.add_volume("v")
+        ontap.create_igroup("svm1", "ig", [PROD_IQN])
+        lun = ontap.add_lun("/vol/v/lun0", serial="ab*|!cd")  # ONTAP query operators in a serial
+        ontap.add_lun("/vol/v/unmapped")
+        ontap.map_lun("svm1", lun["name"], "ig", 3)
+        out = ontap.luns_for_iqn("svm1", PROD_IQN)
+        self.assertEqual([(l["name"], l["serial_number"], l["igroup"], l["lunId"]) for l in out],
+                         [("/vol/v/lun0", "ab*|!cd", "ig", 3)])
+        self.assertEqual(ontap.luns_for_iqn("svm1", "iqn.none"), [])
+
+
+def build(drill=True, volumes=("app01_data",), rec_extra=None):
+    ontap, aws = FakeOntap(), FakeAws()
+    cfg = Config(svm="svm1", qos_policy="drs-drill", qos_max_iops=5000, qos_max_mbps=100,
+                 isolated_sg_ids=["sg-iso"], drill_sg_ids=["sg-iso", "sg-drill-iscsi"],
+                 recovery_sg_ids=["sg-prod"], sns_topic="arn:sns", fence_wait_seconds=30, poll_seconds=10)
+    ontap.create_igroup("svm1", "ig_app01", [PROD_IQN])
+    for i, v in enumerate(volumes):
+        ontap.add_volume(v)
+        lun = ontap.add_lun(f"/vol/{v}/lun0")
+        ontap.map_lun("svm1", lun["name"], "ig_app01", i)
+    ontap.calls.clear()
+    aws.ri[DR] = {"recoveryInstanceID": DR, "isDrill": drill, "jobID": "drsjob-1", "sourceServerID": "s-1",
+                  "pointInTimeSnapshotDateTime": "2026-11-14T02:00:00Z"}
+    aws.jobs["drsjob-1"] = {"initiatedBy": "START_DRILL" if drill else "START_RECOVERY"}
+    aws.sources["s-1"] = {"sourceProperties": {"identificationHints": {"hostname": "app01.corp.local",
+                                                                       "awsInstanceID": SRC}}}
+    aws.params[HOST_PARAM] = json.dumps({"hostname": "APP01", "iqn": PROD_IQN, "instanceId": SRC,
+                                         "services": ["MSSQLSERVER"], **(rec_extra or {})})
+    aws.states[SRC] = "running"
+    aws.states[DR] = "running"
+    aws.ips[DR] = ["10.0.2.50"]
+    t = [1_000_000.0]
+
+    def sleep(s):
+        t[0] += s
+
+    return Orchestrator(cfg, ontap, aws, sleep=sleep, clock=lambda: t[0]), ontap, aws
+
+
+def plan_of(result):
+    return json.loads(base64.b64decode(result["planB64"]))
+
+
+def rec_of(aws):
+    return json.loads(aws.params[HOST_PARAM])
+
+
+PROD_MUTATIONS = {"remove_initiator", "add_initiator", "delete_volume", "delete_igroup", "unmap_lun",
+                  "delete_snapshot"}
+SESSION_PROD_FROM_SRC = {"initiator": {"name": PROD_IQN}, "connections": [{"initiator_address": {"address": "10.0.1.20"}}]}
+
+
+class DrillTests(unittest.TestCase):
+    def test_drill_uses_clones_and_never_touches_production(self):
+        orch, ontap, aws = build(drill=True)
+        res = orch.prepare(DR)
+        plan = plan_of(res)
+        tag = logic.drill_tag(DR)
+        self.assertEqual(res["mode"], "drill")
+        self.assertIn(f"{tag}_app01_data", ontap.vols)
+        self.assertEqual(ontap.igroups[tag]["initiators"], [{"name": logic.drill_iqn(DR)}])
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
+        self.assertFalse({c[0] for c in ontap.calls} & PROD_MUTATIONS)
+        clone_serial = ontap.luns_[f"/vol/{tag}_app01_data/lun0"]["serial_number"]
+        self.assertEqual(plan["disks"][0]["serial"], clone_serial)
+        self.assertEqual(plan["iqn"], logic.drill_iqn(DR))
+        self.assertEqual(plan["targets"], ["10.0.1.10", "10.0.2.10"])
+        self.assertTrue(plan["disableDnsRegistration"])
+        self.assertEqual(plan["diskReportParam"], f"/drs-fsxn/disks/{DR}")
+        self.assertIn(("create_flexclone", f"{tag}_app01_data", "app01_data", tag), ontap.calls)
+        self.assertIn(("set_volume_qos", f"{tag}_app01_data", "drs-drill"), ontap.calls)
+        self.assertNotIn(DR, aws.sgs)  # network stays isolated until open_network
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
+    def test_open_network_drill_after_prepare_only(self):
+        orch, _, aws = build(drill=True)
+        with self.assertRaises(FailClosed):
+            orch.open_network(DR)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        self.assertEqual(aws.sgs[DR], ["sg-iso", "sg-drill-iscsi"])
+
+    def test_drill_retry_is_idempotent_even_with_own_sessions(self):
+        orch, ontap, _ = build(drill=True)
+        orch.prepare(DR)
+        ontap.sessions = [{"initiator": {"name": logic.drill_iqn(DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        n = len(ontap.calls)
+        orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls[n:] if c[0] in ("create_flexclone", "create_igroup", "map_lun")])
+
+    def test_multi_volume_without_cg_fails_closed(self):
+        orch, _, _ = build(drill=True, volumes=("app01_data", "app01_log"))
+        with self.assertRaisesRegex(FailClosed, "G-09"):
+            orch.prepare(DR)
+
+    def test_multi_volume_with_cg_uses_cg_snapshot(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        self.assertIn(("create_cg_snapshot", "cg_app01", logic.drill_tag(DR)), ontap.calls)
+        self.assertFalse([c for c in ontap.calls if c[0] == "create_snapshot"])
+
+    def test_match_drs_pit_single_volume(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "matchDrsPit"})
+        ontap.snaps[ontap.vols["app01_data"]["uuid"]].append(
+            {"uuid": "s1", "name": "hourly.0100", "create_time": "2026-11-14T01:00:00Z"})
+        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], "hourly.0100")
+
+    def test_match_drs_pit_ignored_for_multi_volume(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        for v in ("app01_data", "app01_log"):
+            ontap.snaps[ontap.vols[v]["uuid"]].append(
+                {"uuid": f"s-{v}", "name": "hourly.0100", "create_time": "2026-11-14T01:00:00Z"})
+        plan = plan_of(orch.prepare(DR, snapshot_selection="matchDrsPit"))
+        self.assertEqual(plan["snapshot"], logic.drill_tag(DR))
+
+    def test_g01_session_with_foreign_iqn_fails_closed(self):
+        orch, ontap, aws = build(drill=True)
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        with self.assertRaisesRegex(FailClosed, "G-01"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "create_flexclone"])
+
+    def test_finalize_contains_unexpected_session(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        with self.assertRaises(FailClosed):
+            orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("Contained", aws.notifications[-1][0])
+
+    def test_verify_sessions_isolates_on_production_iqn_login(self):
+        # Lab incident L-17: a queued login with the old IQN reached production after OpenNetwork.
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        with self.assertRaisesRegex(FailClosed, "G-01"):
+            orch.verify_sessions(DR)
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+
+    def test_verify_sessions_passes_with_drill_iqn(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        ontap.sessions = [{"initiator": {"name": logic.drill_iqn(DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        self.assertEqual(orch.verify_sessions(DR)["sessions"], 1)
+        with self.assertRaisesRegex(FailClosed, "no iSCSI session"):
+            ontap.sessions = []
+            orch.verify_sessions(DR)
+
+    def test_failure_never_isolates_a_non_drs_instance(self):
+        # B-22: AttachLuns started by mistake for a production server must not swap its SGs.
+        orch, ontap, aws = build(drill=True)
+        with self.assertRaises(FailClosed):
+            orch.prepare(SRC)
+        n = len(ontap.calls)
+        orch.finalize(SRC, "unknown", "", status="Failed", detail="prepare failed")
+        self.assertNotIn(SRC, aws.sgs)
+        self.assertEqual(len(ontap.calls), n)
+        self.assertIn("not a DRS recovery instance", aws.notifications[-1][1])
+
+    def test_failed_drill_is_always_reisolated(self):
+        orch, _, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("isolated (drill)", aws.notifications[-1][1])
+
+    def test_unregistered_host_fails_closed(self):
+        orch, _, aws = build(drill=True)
+        del aws.params[HOST_PARAM]
+        with self.assertRaisesRegex(FailClosed, "not registered"):
+            orch.prepare(DR)
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_recovery_rotates_iqn_and_updates_host_record(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        res = orch.prepare(DR)
+        plan = plan_of(res)
+        new_iqn = logic.recovery_iqn("APP01", DR)
+        self.assertEqual(res["mode"], "recovery")
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": new_iqn}])
+        rec = rec_of(aws)
+        self.assertEqual((rec["iqn"], rec["instanceId"], rec["previousInstanceId"]), (new_iqn, DR, SRC))
+        self.assertEqual(plan["iqn"], new_iqn)
+        self.assertFalse(plan["disableDnsRegistration"])
+        self.assertNotIn(DR, aws.sgs)
+        orch.open_network(DR)
+        self.assertEqual(aws.sgs[DR], ["sg-prod"])
+        self.assertFalse([c for c in ontap.calls if c[0] in ("create_flexclone", "create_snapshot")])
+
+    def test_open_network_recovery_requires_prepare(self):
+        orch, _, _ = build(drill=False)
+        with self.assertRaisesRegex(FailClosed, "not prepared"):
+            orch.open_network(DR)
+
+    def test_live_sessions_without_permission_fail_closed(self):
+        orch, ontap, aws = build(drill=False)
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        with self.assertRaisesRegex(FailClosed, "allowFenceStop"):
+            orch.prepare(DR)
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
+        self.assertEqual(aws.stopped, [])
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
+    def test_stale_sessions_of_terminating_source_do_not_block_recovery(self):
+        # Failback: DRS CLEANUP terminates the previous recovery instance at launch.
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "shutting-down"
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [])
+
+    def test_stale_sessions_of_stopped_source_do_not_block_recovery(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [])
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", DR)}])
+
+    def test_fence_permission_from_host_record(self):
+        orch, ontap, aws = build(drill=False, rec_extra={"allowFenceStop": True})
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [SRC])
+        self.assertNotIn(PROD_IQN, [i["name"] for i in ontap.igroups["ig_app01"]["initiators"]])
+
+    def test_automation_parameter_overrides_host_record(self):
+        orch, ontap, aws = build(drill=False, rec_extra={"allowFenceStop": True})
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        with self.assertRaises(FailClosed):
+            orch.prepare(DR, allow_fence_stop="false")
+
+    def test_partition_without_sessions_rotates_without_stop(self):
+        orch, ontap, aws = build(drill=False)
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [])
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", DR)}])
+
+    def test_retry_after_success_is_idempotent(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        orch.prepare(DR)
+        ontap.sessions = [{"initiator": {"name": logic.recovery_iqn("APP01", DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        n = len(ontap.calls)
+        plan = plan_of(orch.prepare(DR))
+        self.assertEqual(ontap.calls[n:], [])
+        self.assertEqual(plan["iqn"], logic.recovery_iqn("APP01", DR))
+
+    def test_retry_after_rotation_before_record_update(self):
+        orch, ontap, aws = build(drill=False)
+        g = ontap.igroups["ig_app01"]
+        g["initiators"] = [{"name": logic.recovery_iqn("APP01", DR)}]  # rotated, record not yet written
+        orch.prepare(DR)
+        self.assertEqual(rec_of(aws)["instanceId"], DR)
+
+    def test_failback_rotates_again(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        orch.prepare(DR)
+        fb = "i-0ccccccccccccccccc"[:19]
+        aws.ri[fb] = {**aws.ri[DR], "recoveryInstanceID": fb, "jobID": "drsjob-2"}
+        aws.jobs["drsjob-2"] = {"initiatedBy": "START_RECOVERY"}
+        aws.states[DR] = "stopped"
+        orch.prepare(fb)
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", fb)}])
+        self.assertEqual(rec_of(aws)["previousInstanceId"], DR)
+
+    def test_drill_clone_never_selected_during_recovery(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)  # drill clones exist
+        rec_id = "i-0dddddddddddddddd"
+        aws.ri[rec_id] = {**aws.ri[DR], "recoveryInstanceID": rec_id, "isDrill": False, "jobID": "drsjob-3"}
+        aws.jobs["drsjob-3"] = {"initiatedBy": "START_RECOVERY"}
+        aws.states[SRC] = "stopped"
+        plan = plan_of(orch.prepare(rec_id))
+        self.assertEqual([d["lun"] for d in plan["disks"]], ["/vol/app01_data/lun0"])
+
+
+class OnboardingTests(unittest.TestCase):
+    def test_register_validates_luns_and_settings(self):
+        orch, _, aws = build()
+        out = orch.register_source("app01", SRC, settings={"services": ["X"]})
+        self.assertEqual(out["luns"], ["/vol/app01_data/lun0"])
+        self.assertEqual(rec_of(aws)["services"], ["X"])
+        with self.assertRaises(ValueError):
+            orch.register_source("app01", SRC, settings={"bogus": 1})
+        with self.assertRaisesRegex(FailClosed, "no production LUNs"):
+            orch.register_source("app01", SRC, iqn="iqn.1991-05.com.microsoft:other")
+
+    def test_register_multi_volume_requires_cg(self):
+        orch, _, aws = build(volumes=("app01_data", "app01_log"))
+        del aws.params[HOST_PARAM]
+        with self.assertRaisesRegex(ValueError, "G-09"):
+            orch.register_source("APP01", SRC)
+        orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg"})
+
+
+class TeardownTests(unittest.TestCase):
+    def test_teardown_removes_only_drill_resources(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        aws.params[f"/drs-fsxn/disks/{DR}"] = "{}"
+        aws.params[f"/drs-fsxn/disks/{SRC}"] = "{}"
+        res = orch.teardown(DR)
+        self.assertIn("disk-report", res["removed"])
+        self.assertEqual(sorted(k for k in aws.params if "/disks/" in k), [f"/drs-fsxn/disks/{SRC}"])
+        tag = logic.drill_tag(DR)
+        self.assertNotIn(f"{tag}_app01_data", ontap.vols)
+        self.assertNotIn(tag, ontap.igroups)
+        self.assertIn("app01_data", ontap.vols)
+        self.assertEqual(len(ontap.lun_maps("svm1", **{"igroup.name": "ig_app01"})), 1)
+        self.assertEqual(ontap.snaps[ontap.vols["app01_data"]["uuid"]], [])
+
+    def test_teardown_deletes_cg_snapshot_via_cg_api(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        out = orch.teardown(DR)
+        self.assertIn(f"cg-snapshot:cg_app01@{logic.drill_tag(DR)}", out["removed"])
+        for v in ("app01_data", "app01_log"):
+            self.assertEqual(ontap.snaps[ontap.vols[v]["uuid"]], [])
+
+    def test_sweep_removes_orphaned_drill_snapshot(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        for v in [n for n in list(ontap.vols) if n.startswith(tag)]:  # clones deleted, still in recovery queue
+            ontap.recovery_queue.append(f"{v}_1029")
+            del ontap.vols[v]
+        aws.states[DR] = "terminated"
+        report = orch.sweep()
+        self.assertEqual(report["orphanSnapshots"], [f"recovery-queue:{tag}_*", f"snapshot:app01_data@{tag}"])
+        self.assertEqual(ontap.recovery_queue, [])
+        self.assertEqual(ontap.snaps[ontap.vols["app01_data"]["uuid"]], [])
+
+    def test_sweep_keeps_snapshot_of_running_drill_and_foreign_snapshots(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u].append({"uuid": "x", "name": "drl_0eeeeeeeeeeeeeeee", "create_time": "2026-11-14T00:00:00Z",
+                               "comment": "not ours"})
+        self.assertEqual(orch.sweep()["orphanSnapshots"], [])
+        self.assertEqual(len(ontap.snaps[u]), 2)
+
+    def test_teardown_refuses_tampered_clone(self):
+        orch, ontap, _ = build(drill=True)
+        orch.prepare(DR)
+        ontap.vols[f"{logic.drill_tag(DR)}_app01_data"]["comment"] = "someone edited this"
+        with self.assertRaises(SafetyError):
+            orch.teardown(DR)
+
+    def test_teardown_noop_when_nothing_exists(self):
+        orch, ontap, _ = build(drill=True)
+        self.assertEqual(orch.teardown(DR)["removed"], [])
+        self.assertEqual(ontap.calls, [])
+
+    def test_sweep(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.clock = lambda: 10 ** 12
+        self.assertEqual(orch.sweep()["expiredRunning"], [DR])
+        aws.states[DR] = "terminated"
+        self.assertEqual(orch.sweep()["tornDown"], [DR])
+        self.assertFalse(ontap.volumes("svm1", "drl_*"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class OntapConnectWaitTests(unittest.TestCase):
+    """L-33: GETs ride out the management endpoint moving during an FSxN failover; writes never retry."""
+
+    def _client(self, failures):
+        import urllib.error
+        from unittest import mock
+        from drs_fsxn.ontap import OntapClient
+        t = [0.0]
+        c = OntapClient("mgmt", "u", "p", sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        calls = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"records": []}'
+
+        def urlopen(req, **kw):
+            calls.append(req.get_method())
+            if len(calls) <= failures:
+                t[0] += 30  # connect timeout
+                raise urllib.error.URLError("timed out")
+            return Resp()
+
+        return c, calls, mock.patch("urllib.request.urlopen", urlopen)
+
+    def test_get_waits_for_endpoint(self):
+        c, calls, patch = self._client(failures=2)
+        with patch:
+            self.assertEqual(c.get("/cluster"), {"records": []})
+        self.assertEqual(len(calls), 3)
+
+    def test_get_gives_up_after_budget(self):
+        from drs_fsxn.ontap import OntapError
+        c, calls, patch = self._client(failures=99)
+        with patch, self.assertRaises(OntapError):
+            c.get("/cluster")
+        self.assertLessEqual(len(calls), 5)
+
+    def test_writes_are_never_retried(self):
+        from drs_fsxn.ontap import OntapError
+        c, calls, patch = self._client(failures=1)
+        with patch, self.assertRaises(OntapError):
+            c.delete("/storage/volumes/x")
+        self.assertEqual(calls, ["DELETE"])

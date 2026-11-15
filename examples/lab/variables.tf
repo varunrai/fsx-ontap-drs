@@ -1,0 +1,134 @@
+variable "region" {
+  description = "AWS Region for the lab."
+  type        = string
+  default     = "ap-southeast-1"
+}
+
+variable "creator_tag" {
+  description = "Value for the mandatory creator tag."
+  type        = string
+}
+
+variable "extra_tags" {
+  description = "Additional tags on all resources, e.g. account governance tags required to keep instances running."
+  type        = map(string)
+  default     = {}
+}
+
+variable "environment" {
+  description = "Environment tag value."
+  type        = string
+  default     = "lab"
+}
+
+variable "name_prefix" {
+  description = "Prefix for resource names."
+  type        = string
+  default     = "drs-fsxn"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,20}$", var.name_prefix))
+    error_message = "name_prefix must be 3-21 lowercase alphanumerics/hyphens, starting with a letter."
+  }
+}
+
+variable "vpc_cidr" {
+  description = "CIDR for the lab VPC."
+  type        = string
+  default     = "10.50.0.0/16"
+
+  validation {
+    condition     = can(cidrhost(var.vpc_cidr, 0))
+    error_message = "vpc_cidr must be a valid CIDR."
+  }
+}
+
+variable "admin_cidr" {
+  description = "Optional CIDR allowed to RDP to lab instances (empty disables RDP; use SSM Fleet Manager instead)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.admin_cidr == "" || can(cidrhost(var.admin_cidr, 0))
+    error_message = "admin_cidr must be empty or a valid CIDR."
+  }
+}
+
+variable "fsxn_throughput_mbps" {
+  description = "FSxN throughput capacity (MBps)."
+  type        = number
+  default     = 128
+}
+
+variable "fsxn_storage_gb" {
+  description = "FSxN SSD storage capacity (GiB)."
+  type        = number
+  default     = 1024
+}
+
+variable "lab_volumes" {
+  description = "FSxN volumes for the source server LUNs. Two volumes exercise the consistency-group path (G-09)."
+  type        = map(number)
+  default = {
+    app01_data = 102400
+    app01_log  = 51200
+  }
+}
+
+variable "source_hostname" {
+  description = "Windows computer name of the lab source server (also defines its initial IQN)."
+  type        = string
+  default     = "APP01"
+
+  validation {
+    condition     = can(regex("^[A-Za-z][A-Za-z0-9-]{1,14}$", var.source_hostname))
+    error_message = "source_hostname must be a valid NetBIOS name (max 15 chars)."
+  }
+}
+
+variable "source_instance_type" {
+  description = "Instance type for the lab source server (configure-drs.sh sets the same type in the DRS launch template)."
+  type        = string
+  default     = "t3.large"
+}
+
+variable "source_root_volume_gb" {
+  description = "Source C: size (gp3). DRS replicates the whole disk, so smaller = faster initial sync. Windows 2022 image minimum is 30."
+  type        = number
+  default     = 35
+
+  validation {
+    condition     = var.source_root_volume_gb >= 30
+    error_message = "source_root_volume_gb must be >= 30 (Windows Server 2022 AMI size)."
+  }
+}
+
+variable "drill_ttl_hours" {
+  description = "Drill clones older than this raise an alert in the daily sweep."
+  type        = number
+  default     = 72
+}
+
+variable "drill_qos_max_iops" {
+  description = "QoS IOPS ceiling applied to drill FlexClones (G-08)."
+  type        = number
+  default     = 5000
+}
+
+variable "drill_qos_max_mbps" {
+  description = "QoS throughput ceiling (MBps) applied to drill FlexClones (G-08)."
+  type        = number
+  default     = 50
+}
+
+variable "alert_email" {
+  description = "Optional e-mail subscribed to the SNS alert topic."
+  type        = string
+  default     = ""
+}
+
+variable "manage_drs_replication_template" {
+  description = "Create the DRS replication configuration template (requires DRS to be initialized and no existing template)."
+  type        = bool
+  default     = false
+}

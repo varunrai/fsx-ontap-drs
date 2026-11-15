@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Scrub gate: fail if real-looking AWS identifiers or e-mail addresses are present.
+# Usage: scripts/check-no-ids.sh [path...]   (default: .)
+# Exit 0 when clean; exit 1 and print file:line:match for every hit.
+#
+# Detects: 12-digit numbers, i-/vol-/fs-/s- ids, ARNs with account ids, e-mails.
+# Allowlist (never reported):
+#   - the synthetic placeholders 123456789012, i-0123456789abcdef0,
+#     s-0123456789abcdef0, any address @example.com, noreply@github.com
+#   - obviously synthetic test ids: an id whose hex part is a single repeated
+#     character after stripping leading zeros (e.g. i-0aaaaaaaaaaaaaaaa,
+#     i-0bbbbbbbbbbbbbbbb). One differing character makes it a hit.
+#   - anything under .git/, .terraform/ or .superpowers/ (git-ignored scratch)
+set -u
+[ $# -eq 0 ] && set -- .
+
+PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+
+hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
+  | while IFS= read -r line; do
+      m="${line#*:}"; m="${m#*:}"          # strip file:line:
+      # reduce to the bare token (drop boundary chars from the 12-digit alternative)
+      tok=$(printf '%s' "$m" | grep -oE '[0-9]{12}|(i|vol|fs|s)-[0-9a-f]+|arn:aws[^ ]*|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | head -n1)
+      [ -z "$tok" ] && tok="$m"
+      case "$tok" in
+        123456789012|i-0123456789abcdef0|s-0123456789abcdef0|noreply@github.com|*@example.com) continue ;;
+        arn:aws*) printf '%s' "$tok" | grep -qE ':123456789012:' && continue ;;
+        i-*|vol-*|fs-*|s-*)
+          hex="${tok#*-}"; hex="${hex#"${hex%%[!0]*}"}"
+          if [ -n "$hex" ] && ! printf '%s' "$hex" | grep -qE '[^'"${hex:0:1}"']'; then continue; fi ;;
+      esac
+      printf '%s:%s\n' "${line%%:*}:$(printf '%s' "${line#*:}" | cut -d: -f1)" "$tok"
+    done)
+
+if [ -n "$hits" ]; then printf '%s\n' "$hits"; exit 1; fi
+exit 0

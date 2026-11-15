@@ -60,7 +60,7 @@
 **Interfaces:**
 - Produces: `scripts/check-no-ids.sh [path...]` — exit 0 when clean, exit 1 and print `file:line:match` for each hit. Patterns: 12-digit numbers, `i-[0-9a-f]{8,17}`, `vol-`, `fs-`, `s-[0-9a-f]{17}`, `arn:aws:...:\d{12}:`, e-mail addresses. Allowlist: exactly the synthetic placeholders in Global Constraints, `noreply@github.com`, and paths under `.git/`.
 
-- [ ] **Step 1: Write the failing gate test** `scripts/tests/test_check_no_ids.sh`: creates temp files and asserts exit codes — a file containing `999999999999` -> 1; `i-0aaaaaaaaaaaaaaaa` -> 1; `user@gmail.com` -> 1; a file containing only `123456789012`, `i-0123456789abcdef0`, `me@example.com` -> 0.
+- [ ] **Step 1: Write the failing gate test** `scripts/tests/test_check_no_ids.sh`: creates temp files and asserts exit codes — a file containing a fake 12-digit account number -> 1; a non-repeating fake instance id -> 1; a non-example.com e-mail address -> 1; a file containing only `123456789012`, `i-0123456789abcdef0`, `me@example.com` -> 0.
 - [ ] **Step 2: Run** `bash scripts/tests/test_check_no_ids.sh` — Expected: FAIL (script missing).
 - [ ] **Step 3: Implement** `scripts/check-no-ids.sh` with `grep -rInE` over the given paths (default `.`), excluding `.git` and `.terraform`, filtering allowlisted matches.
 - [ ] **Step 4: Run the test** — Expected: PASS.

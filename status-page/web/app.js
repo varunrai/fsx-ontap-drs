@@ -1,0 +1,575 @@
+/* DRS x FSxN status page renderer. Vanilla JS, no dependencies.
+ * Data: GET api/status (server.py live mode) or Demo.status() (?demo=1). Schema: README.md. */
+(() => {
+  "use strict";
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const params = new URLSearchParams(location.search);
+  const isDemo = params.has("demo");
+  const LIVE_MS = 10000, DEMO_MS = 1000;
+  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null };
+
+  const STATE_LABEL = { protected: "protected", drill: "drill active", recovered: "failed over", failback: "failback", unprotected: "unprotected" };
+  const STEP_LABEL = {
+    Trigger: "Trigger + reboot", WaitForSsmOnline: "SSM online", Prepare: "Prepare", GuestIdentity: "Set IQN",
+    OpenNetwork: "Open SG", GuestLogin: "iSCSI login", VerifySessions: "Verify sessions", GuestAttach: "Attach disks",
+    Finalize: "Finalize", FailClosed: "Fail-closed",
+  };
+  const live = (i) => i.state === "running" || i.state === "pending";
+  const shortIqn = (iqn) => (iqn || "—").replace("iqn.1991-05.com.microsoft:", "…:");
+  const dur = (sec) => {
+    const s = Math.max(0, sec);
+    return s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${(s / 3600).toFixed(1)}h` : `${(s / 86400).toFixed(1)}d`;
+  };
+  const ago = (iso) => (iso ? dur((Date.now() - Date.parse(iso)) / 1000) : "—");
+  const fit = (t, n) => { t = String(t ?? ""); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+  const gib = (v) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} TiB` : `${Math.round(v)} GiB`);
+  // NTFS fullness from the guest report, else ONTAP thin usage of the LUN
+  const fullness = (l) => (l.fsSizeGiB ? { pct: l.fsUsedGiB / l.fsSizeGiB, src: "ntfs" }
+    : l.sizeGiB ? { pct: (l.usedGiB || 0) / l.sizeGiB, src: "ontap" } : { pct: 0, src: null });
+  const ontapPct = (l) => (l.sizeGiB ? Math.min(1, (l.usedGiB || 0) / l.sizeGiB) : 0);
+  const LAYERS = `<div class="tip-note"><b>NTFS</b> = space the Windows file system has allocated (guest view) · <b>ONTAP</b> = blocks actually written to the thin LUN, i.e. what the FSxN volume consumes. They differ with thin provisioning.</div>`;
+  const level = (p) => (p >= 0.9 ? "crit" : p >= 0.75 ? "warn" : "ok");
+  const letterRuns = (letters) => {
+    const c = [...new Set(letters.filter(Boolean))].sort().map((l) => l.charCodeAt(0));
+    const out = [];
+    for (let i = 0; i < c.length; i++) {
+      let j = i;
+      while (j + 1 < c.length && c[j + 1] === c[j] + 1) j++;
+      out.push(j - i >= 2 ? `${String.fromCharCode(c[i])}–${String.fromCharCode(c[j])}` : c.slice(i, j + 1).map((x) => String.fromCharCode(x)).join(" "));
+      i = j;
+    }
+    return out.join(" ");
+  };
+  const fmtLag = (s) => (s == null ? "—" : s < 60 ? `${Math.round(s)}s` : `${Math.round(s / 60)}m`);
+  const mpio = (inst) => {
+    const up = (inst.paths || []).filter((p) => p.state === "up").reduce((a, p) => a + p.sessions, 0);
+    const exp = (inst.paths || []).reduce((a, p) => a + p.expected, 0);
+    return { up, exp };
+  };
+
+  // ------------------------------------------------------------ loop
+  async function tick() {
+    let data;
+    if (isDemo) {
+      data = Demo.status();
+    } else {
+      try {
+        const r = await fetch("api/status", { cache: "no-store" });
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.error || r.status);
+        data = body;
+        ui.lastOk = Date.now();
+      } catch (e) {
+        banner(`Live API unavailable: ${esc(e.message)} &nbsp;·&nbsp; <a href="?demo=1">open demo mode</a>`);
+        return;
+      }
+    }
+    render(data);
+  }
+
+  function banner(html) {
+    const b = $("#banner");
+    b.innerHTML = html || "";
+    b.classList.toggle("show", !!html);
+  }
+
+  function render(d) {
+    $("#mode").className = `pill ${d.source === "demo" ? "demo" : "live"}`;
+    $("#mode").textContent = d.source === "demo" ? "DEMO" : "LIVE";
+    $("#region").textContent = `${d.region || ""} · ${d.fsxn?.id || ""}`;
+    $("#updated").textContent = `updated ${new Date(d.generatedAt).toLocaleTimeString()}`;
+    banner((d.errors || []).length ? `Partial data: ${d.errors.map(esc).join(" · ")}` : "");
+    const hosts = d.hosts || [];
+    if (!hosts.find((h) => h.hostname === ui.selected)) ui.selected = hosts[0]?.hostname;
+    const host = hosts.find((h) => h.hostname === ui.selected);
+    renderHosts(hosts);
+    renderStage(d, host);
+    renderStorage(d, host);
+    renderFlow(host);
+    renderEvents(d.events || []);
+    ui.data = d;
+    if (tip.key) showTip(tip.key);
+  }
+
+  // ------------------------------------------------------------ hosts
+  function renderHosts(hosts) {
+    $("#host-list").innerHTML = hosts.map((h) => {
+      const prod = h.instances.find((i) => i.production) || {};
+      const m = mpio(prod);
+      const drills = h.instances.filter((i) => i.role === "drill" && live(i)).length;
+      return `<div class="host ${h.hostname === ui.selected ? "sel" : ""}" data-host="${esc(h.hostname)}">
+        <span class="hdot ${h.health}"></span>
+        <div class="name">${esc(h.hostname)}</div>
+        <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>
+        <div class="row"><span>MPIO</span><b>${m.exp ? `${m.up}/${m.exp}` : "—"}</b></div>
+        <div class="row"><span>Replication</span><b>${esc(h.replication?.state?.toLowerCase().replace(/_/g, " ") || "none")} · ${fmtLag(h.replication?.lagSeconds)}</b></div>
+        <div class="row"><span>Volumes</span><b>${h.volumes.length}${drills ? ` · ${drills} drill` : ""}</b></div>
+        <div class="row"><span>Data disks</span><b>${(prod.luns || []).length ? `${prod.luns.length} · ${esc(letterRuns(prod.luns.map((l) => l.letter))) || "letters ?"}` : "—"}</b></div>
+        ${h.alerts.length ? `<div class="alerts">${h.alerts.map((a) => `<div class="${a.level}">▲ ${esc(a.text)}</div>`).join("")}</div>` : ""}
+      </div>`;
+    }).join("") || `<div class="dim">No host records under the parameter prefix.</div>`;
+    document.querySelectorAll(".host").forEach((el) => el.addEventListener("click", () => {
+      ui.selected = el.dataset.host;
+      ui.sig = "";
+      const p = new URLSearchParams(location.search);
+      p.set("host", ui.selected);
+      history.replaceState(null, "", `?${p}`);
+      tick();
+    }));
+  }
+
+  // ------------------------------------------------------------ diagram
+  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 };
+  const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
+
+  function renderStage(d, host) {
+    if (!host) { $("#stage-head").innerHTML = ""; $("#arch").innerHTML = ""; return; }
+    const prod = host.instances.find((i) => i.production);
+    $("#stage-head").innerHTML = `<span class="title">${esc(host.hostname)}</span>
+      <span class="chip st-${host.state}">${STATE_LABEL[host.state] || host.state}</span>
+      <span class="meta">IQN ${esc(host.iqn)}</span>
+      <span class="meta">prod ${esc(prod?.instanceId || "—")}</span>
+      ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}`;
+
+    const vols = hostVolumes(d, host);
+    const sig = JSON.stringify([host.hostname, host.state, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
+      i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
+      vols.map((v) => [v.name, v.kind, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
+      d.fsxn.lifs, d.fsxn.nodes, host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
+    if (sig !== ui.sig) {
+      ui.sig = sig;
+      $("#arch").innerHTML = diagram(d, host, vols);
+      const keys = new Set();
+      document.querySelectorAll("#arch [data-k]").forEach((el) => {
+        keys.add(el.dataset.k);
+        if (ui.keys.size && !ui.keys.has(el.dataset.k)) el.classList.add("enter");
+      });
+      ui.keys = keys;
+    }
+    const lag = document.getElementById("rep-lag");
+    if (lag && host.replication) lag.textContent = `lag ${fmtLag(host.replication.lagSeconds)}`;
+  }
+
+  function hostVolumes(d, host) {
+    const names = new Set(host.volumes);
+    host.instances.forEach((i) => (i.luns || []).forEach((l) => l.volume && names.add(l.volume)));
+    return (d.volumes || []).filter((v) => names.has(v.name) || (v.kind === "clone" && v.host === host.hostname));
+  }
+
+  function diagram(d, host, vols) {
+    const fsxn = d.fsxn, azs = fsxn.azs || [];
+    const out = [];
+    out.push(`<rect class="region" x="8" y="8" width="984" height="624" rx="16"/>
+      <text x="22" y="28" class="t-dim" font-size="11">AWS · ${esc(d.region || "")} · VPC</text>
+      <line class="divider" x1="500" y1="36" x2="500" y2="630"/>`);
+    PANELS.forEach((p, k) => out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
+      <text class="az-label" x="${p.x + 14}" y="${AZY + 22}">${k ? "AZ-B · DR" : "AZ-A · PRODUCTION"}</text>
+      <text class="t-dim" font-size="10.5" x="${p.x + 14}" y="${AZY + 38}">${esc(azs[k] || "")}</text>`));
+
+    // instances placed by their real AZ (failback launches land back in AZ-A)
+    const shown = host.instances.filter((i) => i.state !== "terminated");
+    const slots = [[], []];
+    shown.forEach((i) => {
+      const k = i.az && azs.length ? (i.az === azs[1] ? 1 : 0) : (i.role === "source" ? 0 : 1);
+      slots[k].push(i);
+    });
+    const pos = {};
+    slots.forEach((list, k) => list.forEach((inst, n) => {
+      const p = PANELS[k];
+      pos[inst.instanceId] = { cx: p.x + p.w / 2 + (n - (list.length - 1) / 2) * 228, y: 100, k };
+    }));
+
+    // FSxN + nodes + LIF ports
+    const lifPos = {};
+    out.push(`<g data-k="fsx"><rect class="fsx" x="${FSX.x}" y="${FSX.y}" width="${FSX.w}" height="${FSX.h}" rx="14"/>
+      <text x="${FSX.x + 16}" y="${FSX.y - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc(fsxn.svm || "")}</text></g>`);
+    const nodes = fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }];
+    nodes.slice(0, 2).forEach((n, k) => {
+      const nx = k ? 520 : 80, nw = 400, ny = FSX.y + 22;
+      const nodeLifs = fsxn.lifs.filter((l) => l.node === n.name || (!l.node && l.homeNode === n.name));
+      const takeover = n.takeover === "in_takeover" || fsxn.lifs.some((l) => l.homeNode === n.name && !l.home);
+      out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
+        <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
+        <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · partner took over" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
+      nodeLifs.forEach((l, j) => {
+        const px = nx + nw - 70 - j * 110, py = ny;
+        lifPos[l.ip] = { x: px, y: py, state: l.state };
+        out.push(`<g data-k="lif-${esc(l.ip)}"><circle class="lif ${l.state === "up" ? "up" : "down"}" cx="${px}" cy="${py}" r="7"/>
+          <text x="${px}" y="${py + 22}" font-size="10" text-anchor="middle">iSCSI ${esc(l.ip)}</text></g>`);
+      });
+    });
+    out.push(`<path class="hasync" d="M480 ${FSX.y + 54} L520 ${FSX.y + 54}"/>
+      <text x="500" y="${FSX.y + 72}" font-size="9" text-anchor="middle" class="t-dim">HA sync</text>`);
+
+    // volumes: prod row, clones row linked to parent through a snapshot glyph
+    const prodVols = vols.filter((v) => v.kind !== "clone"), clones = vols.filter((v) => v.kind === "clone");
+    const mappedBy = {};
+    shown.filter(live).forEach((i) => (i.luns || []).forEach((l) => { mappedBy[l.volume] = i.role; }));
+    const volPos = {};
+    const rowX = (list, n) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(list.length, 1);
+    prodVols.forEach((v, n) => { volPos[v.name] = { x: rowX(prodVols, n) - (clones.length ? 40 : 0), y: FSX.y + 126 }; });
+    clones.forEach((v, n) => {
+      const parent = volPos[v.parent];
+      // clones sit diagonally below-right of their parent so labels never overlap
+      volPos[v.name] = parent ? { x: parent.x + 95, y: FSX.y + 196 } : { x: rowX(clones, n), y: FSX.y + 196 };
+    });
+    clones.forEach((v) => {
+      const a = volPos[v.parent], b = volPos[v.name];
+      if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
+        <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#a78bfa">◷<title>FlexClone from CG snapshot</title></text></g>`);
+    });
+    let volIdx = 0;
+    vols.forEach((v) => {
+      const { x, y } = volPos[v.name];
+      const label = v.kind === "clone" ? `clone ${v.name.split("_").slice(2).join("_") || v.name}` : v.name;
+      const qos = v.kind === "clone" && v.qos ? ` · QoS ${v.qos}` : "";
+      const luns = v.luns || [];
+      const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
+      out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="vol|${esc(v.name)}">${tank(x, y, 30, 34, pct, v.kind,
+        `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`)}
+        ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
+        <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
+        <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
+        <text x="${x}" y="${y + 46}" font-size="9" text-anchor="middle" class="t-dim">${Math.round(pct * 100)}% · ${v.usedGiB}/${v.sizeGiB} GiB${esc(qos)}</text></g>`);
+    });
+    if (!vols.length) out.push(`<text x="500" y="${FSX.y + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
+
+    // DRS replication: replicating instance -> staging area in the other AZ
+    const rep = host.replication;
+    const repInst = rep && shown.find((i) => i.instanceId === rep.replicatingInstanceId && live(i));
+    if (repInst) {
+      const from = pos[repInst.instanceId], k = from.k ? 0 : 1, p = PANELS[k];
+      const sx = k ? p.x + p.w - 150 : p.x + 20, sy = AZY + AZH - 58;
+      const bad = !/CONTINUOUS|INITIAL_SYNC|RESCAN|CREATING_SNAPSHOT/.test(rep.state || "");
+      // routed low (below the instance cards) into the side of the staging box
+      const fx = from.cx + (k ? 100 : -100), fy = from.y + cardH(repInst) - 30, ex = k ? sx : sx + 130, ey = sy + 22, dir = k ? 1 : -1;
+      out.push(`<g data-k="repl-${esc(rep.direction)}"><path class="repl ${bad ? "bad" : ""}" d="M${fx} ${fy} C${fx + dir * 90} ${fy + 40}, ${ex - dir * 90} ${ey}, ${ex} ${ey}"/>
+        <rect class="staging" x="${sx}" y="${sy}" width="130" height="44" rx="8"/>
+        <text x="${sx + 65}" y="${sy + 17}" font-size="10" text-anchor="middle">DRS staging ${rep.direction === "failback" ? "(failback)" : ""}</text>
+        <text id="rep-lag" x="${sx + 65}" y="${sy + 33}" font-size="10" text-anchor="middle" fill="#fbbf24">lag ${fmtLag(rep.lagSeconds)}</text></g>`);
+    }
+
+    // iSCSI paths (drawn before cards so cards sit on top): one line per session to each FSxN
+    // endpoint. Active = animated; missing (expected − active) = dashed red; badge = active/expected.
+    const MAX_LINES = 6;
+    const bez = (a, b, c, d, t) => (1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t ** 2 * c + t ** 3 * d;
+    shown.filter(live).forEach((inst) => {
+      const p = pos[inst.instanceId];
+      const wfBusy = /InProgress|Pending|Waiting/.test(inst.workflow?.status || "");
+      const expectPaths = (inst.luns || []).length > 0 || (inst.production && !wfBusy);
+      const plan = inst.paths.map((pt) => {
+        const active = pt.state === "up" ? pt.sessions : 0;
+        const missing = expectPaths ? Math.max(0, pt.expected - active) : 0;
+        const a = Math.min(active, MAX_LINES), m = Math.min(missing, MAX_LINES - a);
+        return { pt, active, missing, a, m, n: a + m };
+      });
+      const total = plan.reduce((t, x) => t + x.n, 0);
+      let lane = 0;
+      plan.forEach(({ pt, active, missing, a, n }) => {
+        const lp = lifPos[pt.lif];
+        if (!lp || !n) return;
+        const node = (fsxn.lifs.find((l) => l.ip === pt.lif) || {}).node || "";
+        let mid = null;
+        for (let s = 0; s < n; s++, lane++) {
+          const sx = p.cx - 60 + (120 * (lane + 0.5)) / Math.max(total, 1), sy = p.y + cardH(inst);
+          const ex = lp.x + (s - (n - 1) / 2) * 6, ey = lp.y - 7;
+          const c1y = sy + 70, c2y = ey - 90;
+          const dpath = `M${sx} ${sy} C${sx} ${c1y}, ${ex} ${c2y}, ${ex} ${ey}`;
+          const key = `path-${inst.instanceId}-${pt.lif}-${s}`;
+          if (s === Math.floor((n - 1) / 2)) mid = { x: bez(sx, sx, ex, ex, 0.78), y: bez(sy, c1y, c2y, ey, 0.78) };
+          if (s < a && inst.fenced) {
+            // logged in, but the IQN maps no LUN (IQN rotation): connected, no data path
+            out.push(`<g data-k="${key}-fenced"><path class="path-fenced" d="${dpath}"/></g>`);
+          } else if (s < a) {
+            out.push(`<g data-k="${key}"><path class="path-base p-${inst.role}" d="${dpath}"/><path class="path-flow p-${inst.role}" d="${dpath}" style="animation-delay:${-(lane * 0.23).toFixed(2)}s"/></g>`);
+          } else {
+            const mx = bez(sx, sx, ex, ex, 0.5), my = bez(sy, c1y, c2y, ey, 0.5);
+            out.push(`<g data-k="${key}-missing"><path class="path-down" d="${dpath}"/>
+              ${s === a ? `<path class="xmark" d="M${mx - 5} ${my - 5} L${mx + 5} ${my + 5} M${mx + 5} ${my - 5} L${mx - 5} ${my + 5}"/>` : ""}</g>`);
+          }
+        }
+        if (mid && (expectPaths || active)) {
+          const cls = inst.fenced ? "fenced" : active === 0 ? "crit" : active < pt.expected ? "warn" : active > pt.expected ? "extra" : "ok";
+          const txt = inst.fenced ? "no LUNs" : `${active}/${pt.expected}${active + missing > MAX_LINES ? "+" : ""}`;
+          const w = 8 + txt.length * 5.6;
+          out.push(`<g class="pcount ${cls}" data-k="pc-${inst.instanceId}-${pt.lif}"><title>${esc(inst.instanceId)} → iSCSI ${esc(pt.lif)} (${esc(node)}): ${active} active of ${pt.expected} expected session(s)${active > pt.expected ? " — more than configured" : ""}</title>
+            <rect x="${mid.x - w / 2}" y="${mid.y - 7}" width="${w}" height="13" rx="6.5"/>
+            <text x="${mid.x}" y="${mid.y + 3}" font-size="8.5" text-anchor="middle">${txt}</text></g>`);
+        }
+      });
+    });
+
+    shown.forEach((inst) => out.push(card(inst, pos[inst.instanceId], host)));
+    return out.join("");
+  }
+
+  // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
+  function tank(x, y, rx, h, pct, kind, cls, id) {
+    const ry = rx * 0.32, top = y - h / 2, bot = y + h / 2 - ry;
+    const body = `M${x - rx} ${top} L${x - rx} ${bot} A${rx} ${ry} 0 0 0 ${x + rx} ${bot} L${x + rx} ${top} A${rx} ${ry} 0 0 0 ${x - rx} ${top}Z`;
+    const lvl = bot - (bot - top) * pct, lv = level(pct);
+    const wave = (dy) => {
+      let d = `M${x - rx * 3} ${lvl + dy}`;
+      for (let i = 0; i < 8; i++) d += ` q${rx / 2} ${-3} ${rx} 0 t${rx} 0`;
+      return `${d} L${x + rx * 5} ${bot + ry + 2} L${x - rx * 3} ${bot + ry + 2}Z`;
+    };
+    return `<defs><clipPath id="${id}"><path d="${body}"/></clipPath></defs>
+      <path class="tank-back" d="${body}"/>
+      ${pct > 0.002 ? `<g clip-path="url(#${id})">
+        <path class="liquid ${kind} lv-${lv} back" d="${wave(1.5)}"/>
+        <path class="liquid ${kind} lv-${lv}" d="${wave(0)}"/>
+        <ellipse class="liquid-top ${kind} lv-${lv}" cx="${x}" cy="${lvl}" rx="${rx}" ry="${ry}"/></g>` : ""}
+      ${cylinder(x, y, rx, h, cls)}`;
+  }
+
+  function cylinder(x, y, rx, h, cls) {
+    const ry = rx * 0.32, top = y - h / 2, bot = y + h / 2 - ry;
+    return `<path class="${cls}" d="M${x - rx} ${top} L${x - rx} ${bot} A${rx} ${ry} 0 0 0 ${x + rx} ${bot} L${x + rx} ${top}"/>
+      <ellipse class="${cls}" cx="${x}" cy="${top}" rx="${rx}" ry="${ry}"/>`;
+  }
+
+  const CARD_W = 200, TILE = 16, TILE_COLS = 11, ROW_H = 21;
+  const diskRows = (inst) => Math.max(1, Math.ceil((inst.luns || []).length / TILE_COLS));
+  const cardH = (inst) => 114 + diskRows(inst) * ROW_H + 20;
+
+  function diskStrip(inst, x, y) {
+    const luns = inst.luns || [];
+    const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
+    const head = `<text x="${x}" y="${y}" font-size="9" class="t-dim" letter-spacing=".5">${luns.length} DATA DISK${luns.length === 1 ? "" : "S"} · ${gib(total)}</text>
+      <text x="${x + CARD_W - 20}" y="${y}" font-size="10" text-anchor="end" class="disk-more">⧉</text>`;
+    const tiles = luns.map((l, i) => {
+      const tx = x + (i % TILE_COLS) * TILE, ty = y + 5 + Math.floor(i / TILE_COLS) * ROW_H;
+      const f = fullness(l), fh = Math.max(1, Math.round(16 * f.pct));
+      return `<g class="dtile ${l.kind} ${f.src === "ontap" ? "est" : ""}">
+        <rect class="dt-bg" x="${tx}" y="${ty}" width="14" height="17" rx="3"/>
+        <rect class="dt-fill ${level(f.pct)}" x="${tx + 1}" y="${ty + 17 - fh - 0.5}" width="12" height="${fh}" rx="2"/>
+        <text x="${tx + 7}" y="${ty + 12.4}" font-size="10" font-weight="700" text-anchor="middle">${esc(l.letter ? l.letter.split(",")[0] : "•")}</text></g>`;
+    }).join("");
+    return `<g class="disks" data-tip="inst|${esc(inst.instanceId)}" tabindex="0">
+      <rect x="${x - 4}" y="${y - 10}" width="${CARD_W - 12}" height="${diskRows(inst) * ROW_H + 15}" rx="5" class="disk-hit"/>${head}${tiles}</g>`;
+  }
+
+  function card(inst, p, host) {
+    const w = CARD_W, h = cardH(inst), x = p.cx - w / 2, y = p.y;
+    const role = inst.role, m = mpio(inst);
+    const roleText = (inst.production ? "★ " : "") + (role === "source" ? "SOURCE" : role === "drill" ? "DRILL" : "RECOVERY");
+    const ebs = inst.ebs?.[0];
+    const name = inst.name || host.hostname;
+    const wf = inst.workflow, attaching = wf && /InProgress|Pending|Waiting/.test(wf.status);
+    const sgLabel = { isolated: "🔒 SG isolated", drill: "SG drill-iscsi", prod: "SG prod", unknown: "SG ?" }[inst.network] || inst.network;
+    const badgeCls = !m.exp ? "" : m.up === m.exp ? "badge-ok" : m.up ? "badge-warn" : "badge-crit";
+    return `<g class="inst ${inst.fenced ? "fenced" : ""} ${inst.state === "pending" ? "pending" : ""}" data-k="inst-${inst.instanceId}">
+      ${live(inst) ? `<rect class="sg ${inst.network}" x="${x - 10}" y="${y - 12}" width="${w + 20}" height="${h + 22}" rx="14"/>
+        <text class="sg-label ${inst.network}" x="${x - 4}" y="${y - 16}">${sgLabel}</text>` : ""}
+      <rect class="card ${role}" x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>
+      <rect class="band ${role}" x="${x + 1}" y="${y + 1}" width="${w - 2}" height="20" rx="9"/>
+      <text class="role ${role}" x="${x + 10}" y="${y + 15}" font-size="10" font-weight="700" letter-spacing="1">${roleText}</text>
+      <text x="${x + w - 10}" y="${y + 15}" font-size="9.5" text-anchor="end" fill="${live(inst) ? "#34d399" : "#f87171"}">● ${esc(inst.state)}</text>
+      <text x="${x + 10}" y="${y + 37}" font-size="11.5" font-weight="700">${esc(fit(name, 26))}<title>${esc(name)}</title></text>
+      <text x="${x + 10}" y="${y + 51}" font-size="9.5" class="t-dim">${esc(inst.instanceId)}</text>
+      <text x="${x + 10}" y="${y + 64}" font-size="9" class="t-dim">${esc(fit(shortIqn(inst.iqn), 32))}<title>${esc(inst.iqn || "")}</title></text>
+      ${ebs ? `${cylinder(x + 17, y + 82, 7, 13, "ebs")}<text x="${x + 30}" y="${y + 85}" font-size="9.5">EBS C: ${ebs.sizeGiB ?? ""} GiB ${esc(ebs.type || "")}${inst.ebs.length > 1 ? ` +${inst.ebs.length - 1}` : ""}</text>` : ""}
+      ${(inst.luns || []).length ? diskStrip(inst, x + 10, y + 106)
+        : live(inst) ? `<text x="${x + 10}" y="${y + 112}" font-size="9" class="${attaching ? "attaching" : "t-dim"}">${attaching ? "⏳ post-launch running…" : "no FSxN data disks"}</text>` : ""}
+      ${m.exp && live(inst) && !inst.fenced ? `<rect class="badge" x="${x + w - 62}" y="${y + h - 16}" width="58" height="14" rx="7"/>
+        <circle class="${badgeCls}" cx="${x + w - 54}" cy="${y + h - 9}" r="3"/>
+        <text x="${x + w - 46}" y="${y + h - 5.5}" font-size="9">MPIO ${m.up}/${m.exp}</text>` : ""}
+      ${inst.fenced ? `<text x="${p.cx}" y="${y + h + 18}" font-size="11" text-anchor="middle" fill="#fbbf24">🔒 FENCED · IQN rotated</text>` : ""}
+    </g>`;
+  }
+
+  // ------------------------------------------------------------ storage
+  function spark(values, color, cap) {
+    const v = (values || []).filter((x) => x != null);
+    if (v.length < 2) return `<svg viewBox="0 0 100 34"><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
+    const max = Math.max(cap || 0, ...v) * 1.1 || 1;
+    const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, 32 - (y / max) * 30]);
+    const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
+    const capLine = cap ? `<line x1="0" x2="100" y1="${32 - (cap / max) * 30}" y2="${32 - (cap / max) * 30}" stroke="#f87171" stroke-dasharray="2 2" stroke-width=".6"/>` : "";
+    return `<svg viewBox="0 0 100 34" preserveAspectRatio="none">${capLine}
+      <path d="${line} L100 34 L0 34Z" fill="${color}" opacity=".15"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  const last = (a) => (a && a.length ? a[a.length - 1] : null);
+
+  function renderStorage(d, host) {
+    const f = d.fsxn || {}, cap = f.capacity || {}, m = f.metrics || {};
+    const pct = cap.totalGiB ? Math.min(100, (cap.usedGiB / cap.totalGiB) * 100) : 0;
+    const C = 2 * Math.PI * 26;
+    const vols = [...(d.volumes || [])].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
+    const now = Date.now();
+    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP</h3>
+      <div class="tiles">
+        <div class="tile wide">
+          <svg viewBox="0 0 64 64" style="width:64px;height:64px"><circle class="donut-bg" cx="32" cy="32" r="26"/>
+            <circle class="donut" cx="32" cy="32" r="26" stroke-dasharray="${(C * pct) / 100} ${C}" transform="rotate(-90 32 32)" style="stroke:${pct > 85 ? "var(--red)" : pct > 70 ? "var(--amber)" : "var(--cyan)"}"/>
+            <text x="32" y="36" font-size="12" text-anchor="middle" font-weight="700">${pct.toFixed(0)}%</text></svg>
+          <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
+            <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
+        </div>
+        <div class="tile"><div class="k">Throughput</div><div class="v">${last(m.throughput)?.toFixed?.(1) ?? "—"} <small>MBps</small></div>${spark(m.throughput, "#22d3ee", f.throughputCapMBps)}</div>
+        <div class="tile"><div class="k">IOPS</div><div class="v">${last(m.iops) != null ? Math.round(last(m.iops)) : "—"}</div>${spark(m.iops, "#a78bfa")}</div>
+        <div class="tile"><div class="k">Latency</div><div class="v">${last(m.latency)?.toFixed?.(2) ?? "—"} <small>ms</small></div>${spark(m.latency, "#fbbf24")}</div>
+        <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
+      </div>
+      <div class="list">${vols.map((v) => {
+        const ttl = v.kind === "clone" && v.expiresAt && v.createdAt
+          ? Math.min(100, ((now - Date.parse(v.createdAt)) / (Date.parse(v.expiresAt) - Date.parse(v.createdAt))) * 100) : null;
+        const expired = v.expiresAt && Date.parse(v.expiresAt) < now;
+        const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname);
+        const many = (v.luns || []).length > 6;
+        const chips = (v.luns || []).map((l) => {
+          const f = { pct: ontapPct(l) };  // storage panel = ONTAP layer, same as the volume tank
+          const text = many ? `<b>${esc(l.letter ? l.letter.split(",")[0] : "·")}</b>`
+            : `${esc(l.name)}${l.letter ? ` · <b>${esc(l.letter)}:</b>` : ""} · ${gib(l.sizeGiB)}`;
+          return `<span class="lchip ${level(f.pct)} ${many ? "mini" : ""}" style="--p:${(f.pct * 100).toFixed(0)}%" title="${esc(l.name)} · ${gib(l.sizeGiB)} · ONTAP ${(f.pct * 100).toFixed(0)}% written${l.fsSizeGiB ? ` · NTFS ${Math.round(fullness(l).pct * 100)}% allocated` : ""}">${text}</span>`;
+        }).join("");
+        return `<div class="r" data-tip="vol|${esc(v.name)}" style="${mine ? "" : "opacity:.55"}">
+          <span class="mono nm" title="${esc(v.name)}">${v.kind === "clone" ? `↳ clone of ${esc(v.parent)}` : esc(v.name)}<span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></span>
+          <span class="mono dim">${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms</span>
+          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>
+          ${chips ? `<div class="lchips">${chips}</div>` : ""}
+          ${ttl != null ? `<span class="dim" style="font-size:10px">TTL ${expired ? "<b style='color:var(--red)'>expired</b>" : `expires in ${dur((Date.parse(v.expiresAt) - now) / 1000)}`} · owner ${esc(v.owner || "?")}</span><span></span>
+            <div class="bar ttl ${expired ? "expired" : ""}"><span style="width:${ttl}%"></span></div>` : ""}
+        </div>`;
+      }).join("")}</div>`;
+  }
+
+  // ------------------------------------------------------------ pipeline
+  function renderFlow(host) {
+    const el = $("#flow");
+    if (!host) { el.innerHTML = ""; return; }
+    const withWf = host.instances.filter((i) => i.workflow);
+    const order = (s) => (/InProgress|Pending|Waiting/.test(s) ? 0 : /Failed|TimedOut/.test(s) ? 1 : 2);
+    withWf.sort((a, b) => order(a.workflow.status) - order(b.workflow.status) || (b.workflow.started || "").localeCompare(a.workflow.started || ""));
+    const inst = withWf[0];
+    if (!inst) {
+      el.innerHTML = `<h3>Post-launch pipeline</h3><div class="dim">No post-launch run for ${esc(host.hostname)} in the last 24 h.</div>`;
+      return;
+    }
+    const wf = inst.workflow;
+    const prepare = inst.role === "drill" ? "FlexClone" : "Fence + rotate IQN";
+    const steps = [{ name: "Trigger", status: wf.trigger || "Success" }, ...wf.steps];
+    el.innerHTML = `<h3>Post-launch pipeline</h3>
+      <div class="flow-head"><b>${esc(inst.instanceId)}</b><span>${inst.role}</span><span>${esc(wf.status)}</span><span>started ${ago(wf.started)} ago</span></div>
+      <div class="pipe">${steps.map((s, n) => `${n ? `<div class="link ${steps[n - 1].status === "Success" ? "done" : ""}"></div>` : ""}
+        <div class="step ${esc(s.status)}"><div class="ball">${s.status === "Success" ? "✓" : /Failed|TimedOut|Cancelled/.test(s.status) ? "✕" : n + 1}</div>
+        ${s.name === "Prepare" ? `Prepare<br><span class="dim">${prepare}</span>` : STEP_LABEL[s.name] || esc(s.name)}</div>`).join("")}</div>`;
+  }
+
+  // ------------------------------------------------------------ events
+  function renderEvents(events) {
+    $("#event-list").innerHTML = events.map((e) => `<li class="${e.level}"><span class="tm">${Date.now() - Date.parse(e.time) > 12 * 3600e3 ? `${ago(e.time)} ago` : new Date(e.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span>${esc(e.text)}</span></li>`).join("")
+      || `<li><span></span><span class="dim">No events in the last 24 h.</span></li>`;
+  }
+
+  // ------------------------------------------------------------ floating detail panel
+  const tip = { key: null, pinned: false, x: 0, y: 0 };
+  const tipEl = $("#tip");
+  const bar = (f) => `<div class="tbar ${level(f.pct)} ${f.src === "ontap" ? "est" : ""}"><span style="width:${Math.min(100, f.pct * 100).toFixed(1)}%"></span></div>`;
+
+  function instTip(d, inst) {
+    const luns = inst.luns || [];
+    const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
+    const reported = luns.some((l) => l.fsSizeGiB);
+    const rows = luns.map((l) => {
+      const f = fullness(l);
+      return `<tr><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",").join(": ") + ":" : "?")}</span></td>
+        <td>${esc(l.label || "—")}</td>
+        <td class="mono">${esc(l.volume)}<span class="dim">/${esc(l.lun.split("/").pop())}</span>${l.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}</td>
+        <td class="num">${gib(l.sizeGiB)}</td>
+        <td class="fullcol">${bar(f)}<span class="dim">${(f.pct * 100).toFixed(0)}%${l.fsSizeGiB ? ` · ${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}` : " (ONTAP)"}</span></td>
+        <td class="num dim">${gib(l.usedGiB)}</td></tr>`;
+    }).join("");
+    return `<div class="tip-h"><b>${esc(inst.name || inst.instanceId)}</b><span class="chip role-${inst.role}">${esc(inst.role)}</span><span class="dim mono">${esc(inst.instanceId)}</span></div>
+      <div class="tip-sub">${luns.length} data disk${luns.length === 1 ? "" : "s"} · ${gib(total)} · IQN <span class="mono">${esc(shortIqn(inst.iqn))}</span><br>
+      ${reported ? `drive letters reported by the guest ${ago(inst.diskReportAt)} ago` : "⚠ no guest disk report yet: letters unknown, fill shows ONTAP usage"}</div>
+      <table class="tip-t"><thead><tr><th>Drive</th><th>Label</th><th>LUN</th><th>Size</th><th>Allocated (NTFS)</th><th>Written (ONTAP)</th></tr></thead><tbody>${rows}</tbody></table>${LAYERS}`;
+  }
+
+  function volTip(d, v) {
+    const owners = {};
+    (d.hosts || []).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
+    const rows = (v.luns || []).map((l) => {
+      const f = fullness(l);
+      const o = { pct: ontapPct(l), src: "ontap-solid" };
+      return `<tr><td class="mono">${esc(l.name)}</td><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
+        <td>${esc(owners[l.lun] || (l.igroups || []).join(", ") || "unmapped")}</td><td class="num">${gib(l.sizeGiB)}</td>
+        <td class="fullcol">${bar(o)}<span class="dim">${(o.pct * 100).toFixed(0)}% · ${gib(l.usedGiB)}</span></td>
+        <td class="num dim">${l.fsSizeGiB ? `${Math.round(f.pct * 100)}%` : "—"}</td>
+        <td class="mono dim">${esc(l.serial || "")}</td></tr>`;
+    }).join("");
+    return `<div class="tip-h"><b class="mono">${esc(v.name)}</b><span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></div>
+      <div class="tip-sub">${v.kind === "clone" ? `clone of <b>${esc(v.parent)}</b> · owner ${esc(v.owner)}${v.qos ? ` · QoS ${esc(v.qos)}` : ""}<br>` : ""}
+      volume ${gib(v.usedGiB)} used of ${gib(v.sizeGiB)} (${v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0}%, incl. snapshots) · ${v.iops ?? "—"} IOPS · ${v.latencyMs ?? "—"} ms · ${(v.luns || []).length} LUN</div>
+      <table class="tip-t"><thead><tr><th>LUN</th><th>Drive</th><th>Mapped to</th><th>Size</th><th>Written (ONTAP)</th><th>NTFS</th><th>Serial</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="dim">no LUNs</td></tr>'}</tbody></table>${LAYERS}`;
+  }
+
+  function showTip(key) {
+    const d = ui.data;
+    const [kind, id] = key.split("|");
+    let html = "";
+    if (d && kind === "inst") {
+      const inst = (d.hosts || []).flatMap((h) => h.instances).find((i) => i.instanceId === id);
+      if (inst) html = instTip(d, inst);
+    } else if (d && kind === "vol") {
+      const v = (d.volumes || []).find((x) => x.name === id);
+      if (v) html = volTip(d, v);
+    }
+    if (!html) return hideTip();
+    tip.key = key;
+    tipEl.innerHTML = html + `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`;
+    tipEl.classList.add("show");
+    tipEl.classList.toggle("pinned", tip.pinned);
+    placeTip();
+  }
+  function placeTip() {
+    const r = tipEl.getBoundingClientRect(), pad = 14;
+    let x = tip.x + pad, y = tip.y + pad;
+    if (x + r.width > innerWidth - 8) x = Math.max(8, tip.x - r.width - pad);
+    if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+    tipEl.style.left = `${x}px`;
+    tipEl.style.top = `${y}px`;
+  }
+  function hideTip() { tip.key = null; tip.pinned = false; tipEl.classList.remove("show", "pinned"); }
+
+  document.addEventListener("mousemove", (e) => {
+    if (tip.pinned) return;
+    const t = e.target.closest?.("[data-tip]");
+    if (!t) { if (tip.key) hideTip(); return; }
+    tip.x = e.clientX; tip.y = e.clientY;
+    if (tip.key !== t.dataset.tip) showTip(t.dataset.tip); else placeTip();
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#tip")) return;
+    const t = e.target.closest("[data-tip]");
+    if (!t) return hideTip();
+    tip.pinned = !(tip.pinned && tip.key === t.dataset.tip);
+    tip.x = e.clientX; tip.y = e.clientY;
+    tip.pinned ? showTip(t.dataset.tip) : hideTip();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideTip();
+    if (e.key === "Enter" && e.target.dataset?.tip) {
+      const r = e.target.getBoundingClientRect();
+      tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip);
+    }
+  });
+
+  // ------------------------------------------------------------ boot
+  if (isDemo) {
+    $("#demo-controls").hidden = false;
+    const sel = $("#scenario");
+    if (Demo.scenarios.some((s) => s.id === params.get("scenario"))) Demo.set(params.get("scenario"));
+    sel.innerHTML = Demo.scenarios.map((s) => `<option value="${s.id}">${esc(s.title)}</option>`).join("");
+    sel.value = Demo.current();
+    sel.addEventListener("change", () => { Demo.set(sel.value); ui.sig = ""; tick(); });
+    const tour = $("#tour");
+    tour.checked = params.has("tour");
+    Demo.tour(tour.checked);
+    tour.addEventListener("change", () => Demo.tour(tour.checked));
+    Demo.onChange((id) => { sel.value = id; });
+  }
+  tick();
+  setInterval(tick, isDemo ? DEMO_MS : LIVE_MS);
+})();

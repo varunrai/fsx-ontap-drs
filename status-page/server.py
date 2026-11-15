@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Local, read-only status server for the DRS x FSxN DR solution.
+
+  python3 server.py --demo                 # simulated data, no AWS access needed
+  python3 server.py                        # live: config from ../terraform outputs, your AWS credentials
+  python3 server.py --function X --fsx-id fs-... --svm svm1 --region ap-southeast-1 ...
+
+Serves ./web and GET /api/status on 127.0.0.1 only (never expose it: the JSON describes
+your DR topology). Live results are cached for --ttl seconds.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+import collector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, "web")
+
+
+def terraform_outputs(tf_dir):
+    try:
+        res = subprocess.run(["terraform", f"-chdir={tf_dir}", "output", "-json"],
+                             capture_output=True, text=True, timeout=60)
+        if res.returncode == 0:
+            return {k: v.get("value") for k, v in json.loads(res.stdout or "{}").items()}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return {}
+
+
+def build_config(args):
+    tf = {} if args.no_terraform else terraform_outputs(args.tf_dir)
+    cfg = {
+        "region": args.region or tf.get("region") or os.environ.get("AWS_REGION") or "ap-southeast-1",
+        "function": args.function or tf.get("orchestrator_function"),
+        "fsxId": args.fsx_id or tf.get("fsx_file_system_id"),
+        "svm": args.svm or tf.get("svm_name"),
+        "paramPrefix": (args.param_prefix or tf.get("param_prefix") or "/drs-fsxn").rstrip("/"),
+        "automationDoc": args.automation_doc or tf.get("automation_document") or "",
+        "securityGroups": {
+            "isolated": [x for x in [args.isolated_sg or tf.get("isolated_security_group_id")] if x],
+            "drill": [x for x in [args.drill_sg or tf.get("drill_security_group_id")] if x],
+            "prod": [x for x in [args.prod_sg or tf.get("prod_security_group_id")] if x],
+        },
+    }
+    missing = [k for k in ("function", "fsxId", "svm", "automationDoc") if not cfg[k]]
+    return cfg, missing
+
+
+class Cache:
+    def __init__(self, cfg, ttl):
+        self.cfg, self.ttl = cfg, ttl
+        self.cli = collector.AwsCli(cfg["region"])
+        self.lock = threading.Lock()
+        self.value, self.at = None, 0.0
+
+    def get(self):
+        with self.lock:  # one collection at a time; concurrent requests share the result
+            if self.value is None or time.time() - self.at > self.ttl:
+                raw = collector.fetch_raw(self.cli, self.cfg)
+                self.value = collector.build_status(raw, self.cfg)
+                self.at = time.time()
+            return self.value
+
+
+def make_handler(cache):
+    class Handler(SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=WEB, **kw)
+
+        def log_message(self, fmt, *a):
+            if "/api/" in (a[0] if a else ""):
+                sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), fmt % a))
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_GET(self):
+            if self.path.split("?")[0] != "/api/status":
+                return super().do_GET()
+            if cache is None:
+                return self._json(404, {"error": "demo mode: no live API"})
+            try:
+                return self._json(200, cache.get())
+            except Exception as e:  # noqa: BLE001
+                return self._json(500, {"error": str(e)})
+
+        def _json(self, code, body):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return Handler
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--demo", action="store_true", help="serve the page with simulated data only")
+    p.add_argument("--port", type=int, default=8787)
+    p.add_argument("--ttl", type=int, default=15, help="live cache seconds (default 15)")
+    p.add_argument("--no-browser", action="store_true")
+    p.add_argument("--tf-dir", default=os.path.join(HERE, "..", "terraform"))
+    p.add_argument("--no-terraform", action="store_true", help="do not read terraform outputs")
+    p.add_argument("--region")
+    p.add_argument("--function", help="orchestrator Lambda name")
+    p.add_argument("--fsx-id")
+    p.add_argument("--svm")
+    p.add_argument("--param-prefix")
+    p.add_argument("--automation-doc")
+    p.add_argument("--isolated-sg")
+    p.add_argument("--drill-sg")
+    p.add_argument("--prod-sg")
+    p.add_argument("--dump", action="store_true", help="print one live status JSON and exit")
+    args = p.parse_args()
+
+    cache = None
+    if not args.demo:
+        cfg, missing = build_config(args)
+        if missing:
+            sys.exit(f"missing live config {missing}: deploy ../terraform, pass flags, or use --demo")
+        cache = Cache(cfg, args.ttl)
+        if args.dump:
+            print(json.dumps(cache.get(), indent=2))
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(cache))
+    url = f"http://127.0.0.1:{args.port}/" + ("?demo=1" if args.demo else "")
+    print(f"DRS x FSxN status page: {url}  ({'demo' if args.demo else 'live, region ' + cache.cfg['region']})")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
