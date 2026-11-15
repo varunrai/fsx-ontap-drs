@@ -22,7 +22,7 @@ resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
 # Recovered instances get the production SG(s) and need iSCSI to FSxN. count, not for_each: the SG IDs
 # may be unknown until apply.
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery" {
-  count                        = length(var.recovery_security_group_ids)
+  count                        = var.create_recovery_iscsi_rules ? length(var.recovery_security_group_ids) : 0
   security_group_id            = var.fsxn_security_group_id
   referenced_security_group_id = var.recovery_security_group_ids[count.index]
   ip_protocol                  = "tcp"

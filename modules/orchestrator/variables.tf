@@ -42,7 +42,7 @@ variable "dr_subnet_id" {
 }
 
 variable "recovery_security_group_ids" {
-  description = "Existing production security group(s) applied by the orchestrator to an instance on a confirmed recovery. They must already allow iSCSI to FSxN."
+  description = "Existing production security group(s) applied by the orchestrator to an instance on a confirmed recovery. When create_recovery_iscsi_rules is true (default) the module creates TCP 3260 ingress from each of these groups to the FSxN security group. A deployment that already has such a rule must set create_recovery_iscsi_rules = false (or remove/import the existing rule) to avoid a duplicate-permission error."
   type        = list(string)
 
   validation {
@@ -52,8 +52,14 @@ variable "recovery_security_group_ids" {
 }
 
 # ------------------------------------------------------------ FSxN / ONTAP
+variable "create_recovery_iscsi_rules" {
+  description = "Create the TCP 3260 ingress rules from recovery_security_group_ids to the FSxN security group. Set false when those rules already exist."
+  type        = bool
+  default     = true
+}
+
 variable "fsxn_security_group_id" {
-  description = "Existing security group of the FSxN file system. The module adds ingress for iSCSI from the drill-iSCSI SG and for ONTAP REST from the Lambda SG."
+  description = "Existing security group of the FSxN file system. The module adds ingress rules to it: TCP 3260 (iSCSI) from the drill-iSCSI SG, TCP 3260 from each recovery SG (only when create_recovery_iscsi_rules is true), and TCP 443 (ONTAP REST) from the Lambda SG."
   type        = string
 }
 
