@@ -4,13 +4,13 @@ environment = "prod"
 tags        = { owner = "storage-team" }
 
 vpc_id                      = "vpc-0123456789abcdef0"
-lambda_subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
-dr_subnet_id                = "subnet-0fedcba9876543210"
+lambda_subnet_ids           = ["subnet-0123456789abcdef0", "subnet-0aaaaaaaaaaaaaaaa"]
+dr_subnet_id                = "subnet-0aaaaaaaaaaaaaaaa"
 recovery_security_group_ids = ["sg-0123456789abcdef0"]
 # Set false if FSxN already allows TCP 3260 from the recovery security groups.
 create_recovery_iscsi_rules = true
 
-fsxn_security_group_id = "sg-0fedcba9876543210"
+fsxn_security_group_id = "sg-0bbbbbbbbbbbbbbbb"
 fsxn_management_ip     = "10.0.0.10"
 svm_name               = "svm1"
 ontap_secret_arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-creds-AbCdEf"
