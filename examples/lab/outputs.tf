@@ -3,6 +3,11 @@ output "region" {
   value       = var.region
 }
 
+output "vpc_id" {
+  description = "Lab VPC ID (lab-down uses it to find the DRS default replication/conversion security groups)."
+  value       = aws_vpc.lab.id
+}
+
 output "source_instance_id" {
   description = "Lab source server instance ID."
   value       = aws_instance.source.id

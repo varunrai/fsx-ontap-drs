@@ -1,0 +1,40 @@
+# Shared fixtures for test_lab_down.sh / test_lab_up.sh (sourced). Needs $ROOT, $T, $LOG, $STATE.
+mkdir -p "$T/bin" "$T/tf"
+ln -s "$ROOT/scripts/tests/fake_aws.py" "$T/bin/aws"
+# Fake terraform: logs every call to $FAKE_AWS_LOG; outputs exist while $T/tfstate exists; destroy removes it.
+cat >"$T/bin/terraform" <<'STUB'
+#!/usr/bin/env bash
+echo "terraform $*" >>"$FAKE_AWS_LOG"
+sub=""; for w in "$@"; do case "$w" in -*) ;; *) sub="$w"; break ;; esac; done
+case "$sub" in
+  init) exit 0 ;;
+  apply) : >"$FAKE_TF_STATE" ; exit 0 ;;
+  destroy) rm -f "$FAKE_TF_STATE"; exit 0 ;;
+  state) [[ -e "$FAKE_TF_STATE" ]] && echo aws_vpc.lab; exit 0 ;;
+esac
+[[ -e "$FAKE_TF_STATE" ]] || exit 1
+case "${@: -1}" in
+  region) printf us-east-1 ;; orchestrator_function) printf drs-fsxn-orchestrator ;; param_prefix) printf /drs-fsxn ;;
+  vpc_id) printf vpc-0aaaaaaaaaaaaaaaa ;; source_instance_id) printf i-0123456789abcdef0 ;; source_hostname) printf APP01 ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$T/bin/terraform"
+LOG="$T/calls.log" STATE="$T/state.json" TFSTATE="$T/tfstate"
+FULL='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"record":null,
+  "recovery_instances":["i-0eeeeeeeeeeeeeeee"],"no_lambda":false,
+  "params":{"host":["/drs-fsxn/host/APP01"],"disks":["/drs-fsxn/disks/APP01"]},
+  "sgs":[["sg-0111111111111111","default","default VPC security group"],
+         ["sg-0222222222222222","drs-replication","AWS Elastic Disaster Recovery Replication Server Security Group"],
+         ["sg-0333333333333333","x","AWS Elastic Disaster Recovery Conversion Server Security Group"]],
+  "volumes":[["vol-0aaaaaaaaaaaaaaaa",100,"available"]],"snapshots":[["snap-0aaaaaaaaaaaaaaaa",100,"completed"]]}'
+reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; if [[ "${2:-up}" == up ]]; then : >"$TFSTATE"; else rm -f "$TFSTATE"; fi; }
+run() { # run <script> args... ; EXTRA_ENV adds variables; stdout+stderr -> $T/out, rc -> $RC
+  timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" \
+    FAKE_TF_STATE="$TFSTATE" LAB_DOWN_SLEEP=0 ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
+  RC=$?
+}
+fail=0
+ok() { echo "PASS $1"; }
+bad() { echo "FAIL $1"; sed 's/^/    | /' "$T/out" | tail -n 25; fail=1; }
+line_of() { grep -nE -m1 -- "$1" "$LOG" | cut -d: -f1; }

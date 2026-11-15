@@ -71,7 +71,7 @@ def main(argv):
                     "sourceProperties": {"identificationHints": {"hostname": HOST.lower() + ".example.com",
                                                                  "awsInstanceID": st.get("server_iid", INST)},
                                          "disks": [{"deviceName": "\\\\?\\PhysicalDrive0", "bytes": 1}]},
-                    "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS",
+                    "dataReplicationInfo": {"dataReplicationState": "DISCONNECTED" if st.get("server_disconnected") else "CONTINUOUS",
                                             "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
                    ] if st["agent"] else []
         if q == "items[0].dataReplicationInfo.dataReplicationState":
@@ -80,6 +80,41 @@ def main(argv):
             out("")
         else:
             out({"items": servers})
+    elif (svc, op) == ("drs", "describe-recovery-instances"):
+        ris = st.get("recovery_instances", [])
+        out(" ".join(ris) if ris else "None")
+    elif (svc, op) == ("drs", "terminate-recovery-instances"):
+        st["recovery_instances"] = []
+        out({})
+    elif (svc, op) == ("drs", "disconnect-source-server"):
+        st["server_disconnected"] = True
+        out({})
+    elif (svc, op) == ("drs", "delete-source-server"):
+        st["agent"] = False
+        out({})
+    elif (svc, op) == ("lambda", "get-function"):
+        if st.get("no_lambda"):
+            print("An error occurred (ResourceNotFoundException)", file=sys.stderr)
+            rc = 254
+        else:
+            out("drs-fsxn-orchestrator")
+    elif (svc, op) == ("ssm", "get-parameters-by-path"):
+        sub = opt(a, "--path").rsplit("/", 1)[1]
+        out(" ".join(st.get("params", {}).get(sub, [])) or "None")
+    elif (svc, op) == ("ssm", "delete-parameters"):
+        names = a[a.index("--names") + 1:]
+        for k in st.get("params", {}):
+            st["params"][k] = [n for n in st["params"][k] if n not in names]
+        out({})
+    elif (svc, op) == ("ec2", "describe-security-groups"):
+        out(st.get("sgs", []))
+    elif (svc, op) == ("ec2", "delete-security-group"):
+        st["sgs"] = [g for g in st.get("sgs", []) if g[0] != opt(a, "--group-id")]
+        out({})
+    elif (svc, op) == ("ec2", "describe-volumes"):
+        out("\n".join("\t".join(map(str, v)) for v in st.get("volumes", [])))
+    elif (svc, op) == ("ec2", "describe-snapshots"):
+        out("\n".join("\t".join(map(str, v)) for v in st.get("snapshots", [])))
     elif (svc, op) == ("drs", "describe-replication-configuration-templates"):
         out({"items": [{"replicationConfigurationTemplateID": "rct-0"}]})
     elif (svc, op) == ("iam", "get-instance-profile"):
@@ -150,6 +185,8 @@ def main(argv):
                       "iqn": p["iqn"], "instanceId": p["instanceId"]}
             st["record"] = merged
             r = {"host": merged}
+        elif act == "lab_cleanup":
+            r = {"deleted": p["consistencyGroup"]}
         else:
             r = {}
         with open(a[-1], "w") as f:
