@@ -2,6 +2,7 @@ locals {
   guest_lib = file("${path.module}/../guest/FsxnDr.ps1")
 
   # Every guest document installs the current library, so a replica never runs a stale copy from C:.
+  # Copy of the locals in modules/orchestrator/ssm.tf, for the lab-only lab_setup document; keep in sync.
   guest_preamble = [
     "$ErrorActionPreference = 'Stop'",
     "$root = 'C:\\ProgramData\\FsxnDr'",

@@ -4,8 +4,9 @@
 #   drill    -> isolated + drill-iscsi
 #   recovery -> production SG (var.recovery_security_group_ids)
 #
-# The FSxN SG itself is owned by the caller (var.fsxn_security_group_id). This module only adds the
-# ingress rules for its own SGs; production iSCSI access to FSxN is the caller's existing rule.
+# The FSxN SG itself is owned by the caller (var.fsxn_security_group_id). This module adds its ingress
+# rules: iSCSI from drill-iscsi and from each recovery (production) SG, ONTAP REST from the Lambda SG.
+# The isolated SG never gets iSCSI.
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
   for_each                     = { drill = aws_security_group.drill_iscsi.id }
@@ -15,6 +16,19 @@ resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
   from_port                    = 3260
   to_port                      = 3260
   description                  = "iSCSI from ${each.key}"
+  tags                         = local.tags
+}
+
+# Recovered instances get the production SG(s) and need iSCSI to FSxN. count, not for_each: the SG IDs
+# may be unknown until apply.
+resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery" {
+  count                        = length(var.recovery_security_group_ids)
+  security_group_id            = var.fsxn_security_group_id
+  referenced_security_group_id = var.recovery_security_group_ids[count.index]
+  ip_protocol                  = "tcp"
+  from_port                    = 3260
+  to_port                      = 3260
+  description                  = "iSCSI from recovery"
   tags                         = local.tags
 }
 
