@@ -3,18 +3,24 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TF_DIR="${TF_DIR:-$SCRIPT_DIR/../terraform}"
+TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
 
 tf_out() { terraform -chdir="$TF_DIR" output -raw "$1"; }
 tf_out_json() { terraform -chdir="$TF_DIR" output -json "$1"; }
+# Terraform outputs are used only when the directory has state; existing-server users may have none.
+tf_out_opt() { [[ -d "$TF_DIR" ]] && tf_out "$1" 2>/dev/null || true; }
 
-REGION="${REGION:-$(tf_out region)}"
-export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
-FN="$(tf_out orchestrator_function)"
-PREFIX="$(tf_out param_prefix)"
+# Region precedence: explicit REGION > Terraform output > AWS_REGION/AWS_DEFAULT_REGION (only if Terraform gives none).
+# FN/PREFIX come from Terraform; override only via namespaced DRS_FSXN_FN / DRS_FSXN_PREFIX.
+REGION="${REGION:-$(tf_out_opt region)}"
+REGION="${REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
+[[ -n "$REGION" ]] && export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+FN="${DRS_FSXN_FN:-$(tf_out_opt orchestrator_function)}"
+PREFIX="${DRS_FSXN_PREFIX:-$(tf_out_opt param_prefix)}"
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+require_region() { [[ -n "$REGION" ]] || die "no region: pass --region, set REGION/AWS_REGION, or provide Terraform outputs in $TF_DIR"; }
 
 # invoke_lambda '<json payload>' -> prints response payload; fails on FunctionError
 invoke_lambda() {
