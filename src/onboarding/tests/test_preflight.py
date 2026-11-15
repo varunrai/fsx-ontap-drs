@@ -91,6 +91,34 @@ class PreflightTest(unittest.TestCase):
                         ("INITIAL_SYNC", "warn"), (None, "warn")):
             self.assertEqual(get(preflight.evaluate(healthy(drs_agent_state=s)), "drs_agent").status, want, s)
 
+    def test_wrong_typed_facts_warn_without_exception(self):
+        cases = {
+            "ssm_online": ("ssm_online", "yes"),
+            "mpio_claimed": ("mpio_claimed", "yes"),
+            "host_iqn": ("host_iqn", 5),
+            "igroup_luns": ("igroup_lun_count", "3"),
+            "consistency_group": ("consistency_group", 7),
+            "lif_reachable": ("lif_reachable", 5),
+            "drs_agent": ("drs_agent_state", 3),
+        }
+        for check, (key, bad) in cases.items():
+            c = get(preflight.evaluate(healthy(**{key: bad})), check)
+            self.assertEqual(c.status, "warn", key)
+            self.assertIn("unexpected type", c.detail, key)
+        for key, bad in (("igroup_lun_count", True), ("lif_reachable", [True, "no"]), ("volume_names", "a"),
+                         ("volume_names", [1, 2])):
+            checks = preflight.evaluate(healthy(**{key: bad}))
+            self.assertEqual(len(checks), 8, key)
+            self.assertTrue(all(c.status in ("pass", "fail", "warn") for c in checks))
+        self.assertEqual(get(preflight.evaluate(healthy(igroup_lun_count=True)), "igroup_luns").status, "warn")
+        self.assertEqual(get(preflight.evaluate(healthy(lif_reachable=[True, "no"])), "lif_reachable").status, "warn")
+
+    def test_wrong_typed_deployment_type_fails(self):
+        self.assertEqual(get(preflight.evaluate(healthy(fsx_deployment_type=5)), "fsx_multi_az").status, "fail")
+
+    def test_non_dict_facts_do_not_raise(self):
+        self.assertEqual(len(preflight.evaluate([1])), 8)
+
     def _run(self, facts):
         env = dict(os.environ, PYTHONPATH=os.path.abspath(SRC))
         return subprocess.run([sys.executable, "-m", "onboarding.preflight"], input=json.dumps(facts),
