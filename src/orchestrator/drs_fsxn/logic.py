@@ -1,0 +1,172 @@
+"""Pure decision logic: drill/recovery detection, resource naming and safety guards.
+
+Nothing in this module talks to AWS or ONTAP, so every rule here is unit-testable.
+"""
+
+import re
+import time
+from datetime import datetime
+
+DRILL = "drill"
+RECOVERY = "recovery"
+NOOP = "noop"
+
+DRILL_PREFIX = "drl_"
+DRILL_MARKER = "drs-fsxn-drill"
+
+RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
+
+
+class FailClosed(Exception):
+    """Raised when it is not provably safe to continue. Production must not be touched."""
+
+
+class SafetyError(Exception):
+    """Raised when an operation would modify a resource this solution does not own."""
+
+
+# ------------------------------------------------------------------ mode
+def decide_mode(is_drill, initiated_by, override="auto"):
+    """Return (mode, reason). Raise FailClosed when signals are missing or disagree.
+
+    is_drill      -- RecoveryInstance.isDrill (True/False/None if unavailable)
+    initiated_by  -- Job.initiatedBy (str/None if unavailable)
+    override      -- 'auto' | 'drill' | 'recovery' (operator break-glass)
+    """
+    override = (override or "auto").lower()
+    if override not in ("auto", DRILL, RECOVERY):
+        raise FailClosed(f"invalid mode override '{override}'")
+
+    if is_drill is None or initiated_by is None:
+        if override == "auto":
+            raise FailClosed(
+                f"cannot determine launch type (isDrill={is_drill}, initiatedBy={initiated_by}); "
+                "re-run with an explicit mode override after manual verification"
+            )
+        return override, f"operator override '{override}' (DRS signals unavailable)"
+
+    if initiated_by == "DIAGNOSTIC":
+        detected = NOOP
+    elif is_drill is True and initiated_by == "START_DRILL":
+        detected = DRILL
+    elif is_drill is False and initiated_by in RECOVERY_INITIATORS:
+        detected = RECOVERY
+    else:
+        raise FailClosed(f"DRS signals disagree: isDrill={is_drill}, initiatedBy={initiated_by}")
+
+    if override != "auto" and override != detected:
+        raise FailClosed(f"override '{override}' contradicts detected mode '{detected}'")
+    return detected, f"isDrill={is_drill}, initiatedBy={initiated_by}"
+
+
+# ---------------------------------------------------------------- naming
+def _instance_suffix(instance_id):
+    if not re.fullmatch(r"i-[0-9a-f]{8,17}", instance_id or ""):
+        raise ValueError(f"invalid EC2 instance id '{instance_id}'")
+    return instance_id[2:]
+
+
+def drill_tag(instance_id):
+    """Common name for the drill igroup and the drill snapshot."""
+    return DRILL_PREFIX + _instance_suffix(instance_id)
+
+
+def clone_name(instance_id, parent_volume):
+    return f"{drill_tag(instance_id)}_{parent_volume}"[:203]
+
+
+def drill_iqn(instance_id):
+    return f"iqn.1991-05.com.microsoft:drill-{_instance_suffix(instance_id)}"
+
+
+def recovery_iqn(hostname, instance_id):
+    """Unique IQN per recovery instance; rotating it in the igroup fences the old host."""
+    host = re.sub(r"[^a-z0-9-]", "-", (hostname or "").lower()).strip("-") or "host"
+    return f"iqn.1991-05.com.microsoft:{host}-{_instance_suffix(instance_id)}"
+
+
+def clone_lun_path(parent_lun_path, parent_volume, clone_volume):
+    prefix = f"/vol/{parent_volume}/"
+    if not parent_lun_path.startswith(prefix):
+        raise ValueError(f"LUN {parent_lun_path} is not in volume {parent_volume}")
+    return f"/vol/{clone_volume}/" + parent_lun_path[len(prefix):]
+
+
+def drill_comment(instance_id, job_id, hostname, ttl_hours, now=None):
+    expires = int((now or time.time()) + ttl_hours * 3600)
+    return f"{DRILL_MARKER} instance={instance_id} job={job_id} host={hostname} expires={expires}"
+
+
+def parse_drill_comment(comment):
+    if not comment or DRILL_MARKER not in comment:
+        return None
+    return dict(re.findall(r"(\w+)=(\S+)", comment))
+
+
+# ---------------------------------------------------------------- guards
+def assert_drill_owned_volume(volume, instance_id=None):
+    """Only FlexClones named drl_* with our marker comment may be deleted."""
+    name = volume.get("name", "")
+    meta = parse_drill_comment(volume.get("comment"))
+    if not name.startswith(DRILL_PREFIX) or meta is None:
+        raise SafetyError(f"refusing to modify volume '{name}': not a drill clone")
+    if not (volume.get("clone") or {}).get("is_flexclone"):
+        raise SafetyError(f"refusing to modify volume '{name}': not a FlexClone")
+    if instance_id and meta.get("instance") != instance_id:
+        raise SafetyError(f"volume '{name}' belongs to {meta.get('instance')}, not {instance_id}")
+
+
+def assert_drill_owned_name(name, instance_id):
+    if name != drill_tag(instance_id):
+        raise SafetyError(f"refusing to modify '{name}': expected '{drill_tag(instance_id)}'")
+
+
+def sessions_from_ips(sessions, ips):
+    """iSCSI sessions whose connections originate from any of the given IPs."""
+    ips = set(ips or [])
+    hits = []
+    for s in sessions:
+        for c in s.get("connections", []) or []:
+            # ONTAP REST: connections[].initiator_address.address (verified in the lab)
+            if (c.get("initiator_address") or {}).get("address") in ips:
+                hits.append(s)
+                break
+    return hits
+
+
+def unexpected_sessions(sessions, ips, allowed_iqns):
+    """Sessions from this instance's IPs using an IQN other than the one(s) the orchestrator assigned.
+
+    A retry legitimately finds sessions with the assigned IQN; anything else means the instance
+    logged in with an identity we did not give it (G-01).
+    """
+    allowed = {i.lower() for i in allowed_iqns}
+    return [s for s in sessions_from_ips(sessions, ips)
+            if (s.get("initiator") or {}).get("name", "").lower() not in allowed]
+
+
+def sessions_for_iqn(sessions, iqn):
+    return [s for s in sessions if (s.get("initiator") or {}).get("name", "").lower() == (iqn or "").lower()]
+
+
+def pick_snapshot_for_pit(snapshots_by_volume, pit_iso):
+    """Newest snapshot name present on every volume with create_time <= DRS point-in-time.
+
+    Other drills' snapshots (drl_*) are excluded: their teardown would be blocked by our clone.
+    Callers must only use this for a single volume or for CG snapshots (G-09).
+    """
+    if not snapshots_by_volume:
+        return None
+    common = None
+    for snaps in snapshots_by_volume.values():
+        eligible = {s["name"]: s["create_time"] for s in snaps
+                    if not s["name"].startswith(DRILL_PREFIX) and _iso(s["create_time"]) <= _iso(pit_iso)}
+        common = eligible if common is None else {k: v for k, v in common.items() if k in eligible}
+    if not common:
+        return None
+    return max(common.items(), key=lambda kv: _iso(kv[1]))[0]
+
+
+def _iso(value):
+    v = value.replace("Z", "+00:00")
+    return datetime.fromisoformat(v)

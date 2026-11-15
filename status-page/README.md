@@ -1,0 +1,133 @@
+# Status page — DRS × FSxN DR
+
+A small, local, read-only **NOC-style status page** for the drill-aware DRS + FSxN iSCSI solution.
+
+- **Hosts:** every protected host, with DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag and alerts.
+- **Live architecture diagram:** both AZs, the source/drill/recovery EC2 instances with their EBS boot disk, and the security-group state (isolated → drill-iscsi / prod).
+  - Animated iSCSI paths per MPIO session go to the FSxN iSCSI LIFs; a down path is drawn red with a ✕.
+  - The FSxN Multi-AZ HA pair is shown with takeover/LIF-migration state.
+  - Production volumes and their drill **FlexClones** are linked to the snapshot they came from, with QoS shown.
+  - DRS replication is drawn to the staging area, reversed during failback.
+  - A fenced source is greyed out with "IQN rotated".
+- **Data disks:** each instance card shows a tile per FSxN LUN (up to 22 in rows of 11), labelled with its drive letter and filled by NTFS usage (green < 75 %, amber < 90 %, red). Hover the strip for a pop-up table (drive, label, LUN, size, NTFS used, ONTAP used); click to pin it, Esc to close. Each FSxN volume is drawn as a tank filled to its ONTAP used/size, plus a LUN badge; hovering it lists every LUN with its drive letter, the host and role it is mapped to, written (ONTAP) and allocated (NTFS) space, and serial.
+- **Two usage layers, kept separate:** host cards and drive tiles show **NTFS allocated** (guest view: what Windows thinks is used). The FSxN panel (tanks, LUN chips) shows **ONTAP written** (blocks actually written to the thin LUN, i.e. what the volume consumes). With thin LUNs they legitimately differ: e.g. a 30 GiB file pre-allocated with `fsutil file createnew` is 60 % NTFS but ~0 % ONTAP. Volume used also includes snapshot space (hourly snapshots, drill CG snapshots).
+- **Post-launch pipeline:** Trigger+reboot → SSM online → Prepare (FlexClone / Fence + rotate IQN) → Set IQN → Open SG → iSCSI login → Verify sessions → Attach disks → Finalize, plus Fail-closed on failure.
+- **FSxN panel:** SSD capacity, throughput vs. provisioned, IOPS and latency sparklines, iSCSI endpoints, every volume/clone with IOPS, latency and clone TTL.
+- **Event feed:** DRS jobs and post-launch runs from the last 24 h.
+
+No build step and no dependencies: vanilla JS + SVG + CSS animations, plus a Python stdlib server.
+
+## Run
+
+```bash
+cd status-page
+python3 server.py --demo        # simulated scenarios, no AWS needed → http://127.0.0.1:8787/?demo=1
+python3 server.py               # live: reads ../terraform outputs, uses your AWS credentials
+```
+
+Live mode without the lab Terraform state:
+
+```bash
+python3 server.py --no-terraform --region ap-southeast-1 --function <orchestrator-lambda> \
+  --fsx-id fs-... --svm <svm> --automation-doc <attach-automation-doc> \
+  [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...]
+python3 server.py ... --dump    # print one status JSON and exit (troubleshooting)
+```
+
+URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident`, `&tour` (auto-cycle), `&host=APP01`.
+
+Opening `web/index.html` directly (or from any static host) also works with `?demo=1`.
+
+### Demo scenarios
+| Scenario | Shows |
+|---|---|
+| ① Steady state | 3 protected hosts, 2 LIFs × 2 sessions = MPIO 4/4, continuous replication |
+| ② Drill | APP01 drill launched live: isolated SG → FlexClones appear from the CG snapshot → SG opens → paths come up → clone LUNs attached. SQL01 shows a drill that has been running for 20 h, with its clone TTL |
+| ③ Recovery | Source fenced (stopping → stopped), IQN rotated, recovery instance in AZ-B on the production LUNs |
+| ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
+| ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
+
+## Live data sources (all read-only)
+
+| Data | Source |
+|---|---|
+| Host records | SSM `get-parameters-by-path <prefix>/host` |
+| Source servers, replication, lag, direction | `drs describe-source-servers` |
+| Drill / recovery instances | `drs describe-recovery-instances` |
+| Events | `drs describe-jobs` (24 h), SSM Automation executions (24 h) |
+| Instance state, AZ, IPs, SGs, EBS | `ec2 describe-instances`, `describe-volumes` |
+| FSxN capacity, throughput, AZs | `fsx describe-file-systems`, `ec2 describe-subnets`, CloudWatch `AWS/FSx` (`Data*Bytes/Operations/OperationTime`, `StorageUsed`) |
+| Drive letters, labels, NTFS size/free per LUN | Guest disk report in SSM `<prefix>/disks/<instance-id>` (see below) |
+| ONTAP LUN size/used/serial | `/storage/luns` (in the same batched `ontap_get`) |
+| Pipeline progress | `ssm describe-automation-executions` + `get-automation-execution` (step statuses) |
+| ONTAP LIFs, iSCSI sessions, volumes/clones, LUNs, igroups, LUN maps | **one** orchestrator Lambda invocation: `ontap_get` with a `requests` batch (GET only) |
+
+How the collector derives state:
+- **MPIO paths:** ONTAP sessions are matched to an instance by initiator IP, then counted per target LIF (`connections[].interface.ip.address`). Expected = LIFs × `sessionsPerTarget` from the host record.
+- **LUNs:** the instance's IQN → igroups that contain it → LUN maps → volumes. `drl_*` FlexClones carrying the drill marker comment count as clones; the owner and expiry come from that comment.
+- **Drive letters:** only Windows knows the LUN → letter mapping. `Publish-FsxnDiskReport` (guest library) writes a compact JSON (`t`, and per disk `s` serial, `n`, `b` bytes, `p` partitions with `l` letter, `lb` label, `b`, `f` free) to `<prefix>/disks/<instance-id>`. The Windows disk serial equals the ONTAP LUN `serial_number`, which is the join key. It runs at the end of every post-launch attach, and every 30 min through the SSM association `drs-fsxn-disk-report` on instances tagged `drs-fsxn:host` (DRS copies the tag to drills and recoveries). It is best-effort and never fails an attach; drill teardown deletes the report. Without a report the tiles show `•`, and the fill falls back to ONTAP thin usage (shown hatched).
+- **Network:** SG IDs from Terraform outputs (falling back to SG names containing `drill` / `prod` / `isolated`).
+- **Host state:** `failback` if DRS replication direction is FAILBACK; `recovered` if the host record's production instance is a non-drill recovery instance; `drill` if a drill instance is running; otherwise `protected`, or `unprotected` if there is no source server.
+- **Nodes:** derived from the iSCSI LIFs (ONTAP `/cluster/nodes` returns nothing on FSxN). Node `-01` is in the preferred subnet, `-02` in the standby subnet; a node is down when all its home LIFs are down, and in takeover when it hosts a partner's LIF.
+- **Alerts:**
+  - MPIO below expected, but only once that instance's pipeline has finished, since zero sessions mid-attach is expected
+  - a failed post-launch run
+  - replication lag above 300 s
+  - a drill clone past its TTL
+
+Credentials are resolved once (`aws configure export-credentials`) and passed to every `aws` subprocess, refreshed 5 min before expiry. Otherwise each process signs in separately, and with `aws login` / SSO the parallel token refreshes get throttled (`429 ... CreateOAuth2Token: Rate exceeded`). Throttled calls are retried with backoff.
+
+The pipeline and post-launch alerts only consider DRS-launched (drill/recovery) instances. An attach Automation started for a source/production instance is rejected by prepare (fail closed, B-22) and appears as a warning event, without changing health.
+
+A failing source does not blank the page: it appears in the red "Partial data" banner. Results are cached for 15 s (`--ttl`), and the page polls every 10 s.
+
+### IAM for the operator running `server.py`
+`drs:Describe*`, `ssm:GetParametersByPath` (host records and disk reports), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:GetParametersByPath`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
+
+> ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills; for a wider audience see pending item S-1.
+
+## Security
+- The server binds to **127.0.0.1 only**, and the page and API are read-only. Do not expose it: the JSON describes your DR topology (IPs, IQNs, instance IDs).
+- All HTML output is escaped, and there are no third-party scripts or CDNs.
+
+## Hosting
+Local by design: it runs with your credentials and costs nothing. Alternatives if the customer wants a shared page:
+- Static `web/` on any host in **demo mode only**, e.g. GitHub Pages for presentations.
+- A shared live page needs a server-side collector, e.g. a VPC Lambda + Function URL / ALB with auth. It is not built; see S-1.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, fencing, alerts, partial data, batching, drive letters
+```
+
+## Schema (`GET /api/status`)
+
+```text
+{ generatedAt, source: "live"|"demo", region, errors[],
+  fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
+          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB},
+          throughputCapMBps, metrics{throughput[], iops[], latency[]} },
+  volumes[{ name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
+            qos, owner, host, createdAt, expiresAt,
+            luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
+  hosts[{ hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
+          productionInstanceId, volumes[], driveLetters{label: letter},
+          replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
+          instances[{ role: source|drill|recovery, instanceId, name, state, az, ips[], iqn,
+                      network: isolated|drill|prod, production, fenced, ebs[{id, device, sizeGiB, type}],
+                      paths[{lif, sessions, expected, state}], diskReportAt,
+                      luns[{lun, volume, kind, igroup, serial, sizeGiB, usedGiB,
+                            letter, label, diskNumber, fsSizeGiB, fsUsedGiB}],
+                      workflow{executionId, status, started, steps[{name, status}]} }] }],
+  events[{ time, level: info|warn|error, text }] }
+```
+
+## Pending
+| # | Item |
+|---|---|
+| S-1 | For customer or shared use: a separate read-only status Lambda with a **read-only ONTAP role**, instead of invoking the orchestrator (see the IAM note above) |
+| S-2 | ✅ Live mode validated (2026-11-15). Confirmed: session `connections[].interface`, volume `metric`, `/storage/luns` serials (= Windows `SerialNumber`), FSx CloudWatch metrics. Fixed: expected sessions default to 2 (as the orchestrator), and host volumes come from LUN maps (the host record `volumes` is a label → letter map). Finding: `/cluster/nodes` returns no records on FSxN, so nodes are derived from the LIFs. Seen live: drill, failed drill (fail-closed), recovery after a partition with a fenced old source, path loss. Not yet seen live: failback |
+| S-5 | Path state comes from ONTAP sessions: a dead path still shows for ~12 min until ONTAP drops the session (L-31/L-34) |
+| S-4 | Disk reports are not scoped per instance in IAM (any guest with the role may overwrite any `/disks/*` report); display-only data, so accepted for the lab |
+| S-3 | Optional: per-volume CloudWatch metrics, and DRS staging disk sizes |

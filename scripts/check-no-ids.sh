@@ -10,13 +10,13 @@
 #   - obviously synthetic test ids: an id whose hex part is a single repeated
 #     character after stripping leading zeros (e.g. i-0aaaaaaaaaaaaaaaa,
 #     i-0bbbbbbbbbbbbbbbb). One differing character makes it a hit.
-#   - anything under .git/ or .terraform/
+#   - anything under .git/, .terraform/ or .superpowers/ (git-ignored scratch)
 set -u
 [ $# -eq 0 ] && set -- .
 
 PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 
-hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform "$PATTERN" "$@" 2>/dev/null \
+hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
   | while IFS= read -r line; do
       m="${line#*:}"; m="${m#*:}"          # strip file:line:
       # reduce to the bare token (drop boundary chars from the 12-digit alternative)

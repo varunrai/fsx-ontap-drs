@@ -1,0 +1,9 @@
+region      = "ap-southeast-1"
+creator_tag = "your-username"
+# alert_email = "you@example.com"
+# admin_cidr  = "203.0.113.10/32"
+# Account governance tags (required in accounts that stop untagged instances):
+# extra_tags = { "owner-email" = "you@example.com", "owner-name" = "you" }
+# Source sizing (defaults): t3.large, 35 GiB gp3 C: (min 30)
+# source_instance_type  = "t3.large"
+# source_root_volume_gb = 35

@@ -1,0 +1,311 @@
+/* Demo engine: scripted, time-driven scenarios that emit the same JSON schema as server.py.
+ * Exposes window.Demo = { scenarios, current(), set(id), tour(on), onChange(fn), status() }. */
+window.Demo = (() => {
+  "use strict";
+  const AZ = ["ap-southeast-1a", "ap-southeast-1b"];
+  const NODES = ["FsxId0c4a9e1b7d5f-01", "FsxId0c4a9e1b7d5f-02"];
+  const LIF = ["10.20.1.45", "10.20.2.87"];
+  const SPT = 2; // sessions per target
+  const STEP_S = 3, TRIGGER_S = 6;
+  const STEPS = ["WaitForSsmOnline", "Prepare", "GuestIdentity", "OpenNetwork", "GuestLogin", "VerifySessions", "GuestAttach", "Finalize"];
+  const IQN = (s) => `iqn.1991-05.com.microsoft:${s}`;
+  const HOSTS = {
+    APP01: { src: "i-0aaaaaaaaaaaaaaaa", ip: "10.20.1.21", cg: "cg_app01", vols: [["app01_data", 200, 124], ["app01_logs", 100, 31]] },
+    SQL01: { src: "i-0bbbbbbbbbbbbbbbb", ip: "10.20.1.22", cg: "cg_sql01", spt: 1, vols: [["sql01_data", 500, 312], ["sql01_log", 150, 48], ["sql01_tempdb", 100, 22]] },
+    FILE01: { src: "i-0cccccccccccccccc", ip: "10.20.1.23", cg: "cg_file01", spt: 4, vols: [["file01_share", 4096, 2610], ["file01_arch", 2048, 1310]] },
+  };
+  // LUN layout per host: [volume, lun, letter, label, sizeGiB, NTFS fullness]. FILE01 shows the 22-disk case.
+  const LUNS = {
+    APP01: [["app01_data", "lun0", "D", "DATA", 150, 0.62], ["app01_logs", "lun0", "E", "LOGS", 80, 0.31]],
+    SQL01: [["sql01_data", "lun0", "F", "SQLDATA1", 200, 0.71], ["sql01_data", "lun1", "G", "SQLDATA2", 200, 0.58],
+      ["sql01_log", "lun0", "L", "SQLLOG", 120, 0.36], ["sql01_tempdb", "lun0", "T", "TEMPDB", 80, 0.88]],
+    FILE01: "DEFGHIJKLMNOPQRSTUVWXY".split("").map((l, i) => [i < 11 ? "file01_share" : "file01_arch", `lun${i % 11}`, l,
+      i < 11 ? `SHARE${String(i + 1).padStart(2, "0")}` : `ARCH${String(i - 10).padStart(2, "0")}`, i < 11 ? 300 : 150,
+      [0.42, 0.67, 0.91, 0.23, 0.55, 0.78, 0.12, 0.84, 0.49, 0.97, 0.61][i % 11]]),
+  };
+  const serial = (h, i, clone) => `lWB1g+${clone ? "c" : "p"}${h.slice(0, 3)}${String(i).padStart(2, "0")}`;
+  const DRILL = { APP01: "i-0dddddddddddddddd", SQL01: "i-0eeeeeeeeeeeeeeee", FILE01: "i-0ffffffffffffffff" };
+  const REC = "i-01111111111111111", FB = "i-02222222222222222";
+  const SCENARIOS = [
+    { id: "steady", title: "① Steady state", dur: 25 },
+    { id: "drill", title: "② Drill with FlexClones", dur: 55 },
+    { id: "failover", title: "③ Recovery (failover)", dur: 50 },
+    { id: "failback", title: "④ Failback", dur: 70 },
+    { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
+  ];
+  let cur = "steady", t0 = Date.now(), touring = false;
+  const listeners = [];
+
+  const iso = (secAgo) => new Date(Date.now() - secAgo * 1000).toISOString();
+  const wobble = (seed, amp) => amp * Math.sin(Date.now() / 4000 + seed) + (amp / 3) * Math.sin(Date.now() / 1300 + seed * 2);
+
+  // ---------------------------------------------------------------- builders
+  function workflow(t, { failAt } = {}) {
+    if (t < 0) return { wf: null, done: -1 };
+    const k = t < TRIGGER_S ? -1 : Math.floor((t - TRIGGER_S) / STEP_S);
+    const fi = failAt ? STEPS.indexOf(failAt) : -1;
+    const failed = fi >= 0 && k > fi;
+    const steps = STEPS.map((name, i) => {
+      let status = k < 0 ? "Pending" : i < k ? "Success" : i === k ? "InProgress" : "Pending";
+      if (failed && i === fi) status = "Failed";
+      if (failed && i > fi) status = "Skipped";
+      return { name, status };
+    });
+    const done = failed ? fi : Math.max(0, Math.min(k, STEPS.length));
+    let status = k < 0 ? "Pending" : k >= STEPS.length ? "Success" : "InProgress";
+    if (failed) { status = "Failed"; steps.push({ name: "FailClosed", status: "Failed" }); }
+    if (status === "Success") steps.forEach((s) => { s.status = "Success"; });
+    return {
+      wf: { executionId: `demo-${Math.round(t0 / 1000)}`, status, started: iso(t), trigger: k < 0 ? "InProgress" : "Success", steps },
+      done: status === "Success" ? STEPS.length : done,
+    };
+  }
+
+  function inst(o) {
+    return {
+      role: "source", name: null, state: "running", diskReportAt: iso(240), az: AZ[0], ips: [], iqn: null, network: "prod",
+      production: false, fenced: false, paths: [], luns: [], workflow: null,
+      ebs: [{ id: "vol-0eeeeeeeeeeeeeeee", device: "/dev/sda1", sizeGiB: 80, type: "gp3" }], ...o,
+    };
+  }
+  // spt = sessions per target (host record); lost = {lifIndex: sessions lost}
+  const paths = (fsxn, on, spt = SPT, lost = {}) => fsxn.lifs.map((l, i) => {
+    const n = on && l.state === "up" ? Math.max(0, spt - (lost[i] || 0)) : 0;
+    return { lif: l.ip, sessions: n, expected: spt, state: n ? "up" : "down" };
+  });
+  const sptOf = (h) => HOSTS[h].spt || SPT;
+  function lunsOf(h, kind, igroup) {
+    return LUNS[h].map(([vol, lun, letter, label, size, full], i) => {
+      const v = kind === "clone" ? cloneName(h, vol) : vol;
+      const f = Math.min(0.99, full + (kind === "clone" ? 0.01 : 0));
+      return { lun: `/vol/${v}/${lun}`, volume: v, kind, igroup, serial: serial(h, i, kind === "clone"),
+        sizeGiB: size, usedGiB: +(size * f * 1.02).toFixed(1), letter, label, diskNumber: i + 1,
+        fsSizeGiB: size - 1, fsUsedGiB: +((size - 1) * f).toFixed(1) };
+    });
+  }
+  // volume -> LUN list (drive letters as the guest reports them)
+  const volLuns = (h, vol, kind) => lunsOf(h, kind, kind === "clone" ? `drl_${DRILL[h].slice(2)}` : h.toLowerCase())
+    .filter((l) => l.volume === vol).map((l) => ({ ...l, name: l.lun.split("/").pop(), igroups: [l.igroup] }));
+  const prodNames = (h) => HOSTS[h].vols.map((v) => v[0]);
+  const cloneName = (h, v) => `drl_${DRILL[h].slice(2)}_${v}`;
+  const rep = (h, o = {}) => ({ sourceServerId: `s-${HOSTS[h].src.slice(2, 19)}`, state: "CONTINUOUS", lagSeconds: 2 + Math.abs(wobble(h.length, 2)),
+    lastSnapshot: iso(600), direction: "failover", stagingAz: AZ[1], replicatingInstanceId: HOSTS[h].src, ...o });
+
+  function sourceInst(h, fsxn, o = {}) {
+    return inst({ instanceId: HOSTS[h].src, name: h, ips: [HOSTS[h].ip], iqn: IQN(h.toLowerCase()), production: true,
+      paths: paths(fsxn, true, sptOf(h)), luns: lunsOf(h, "prod", h.toLowerCase()), ...o });
+  }
+
+  function drillInst(h, fsxn, t, extra = {}) {
+    const { wf, done } = typeof t === "number" ? workflow(t, extra) : { wf: t, done: STEPS.length };
+    const failed = wf?.status === "Failed";
+    return inst({
+      role: "drill", instanceId: DRILL[h], name: `${h}-drill`, az: AZ[1], ips: ["10.20.2.31"],
+      state: typeof t === "number" && t < 2 ? "pending" : "running",
+      iqn: done >= 3 ? IQN(`drill-${DRILL[h].slice(2)}`) : IQN(h.toLowerCase()),
+      network: failed ? "isolated" : done >= 4 ? "drill" : "isolated",
+      paths: !failed && done >= 5 ? paths(fsxn, true, sptOf(h)) : [],
+      luns: !failed && done >= 7 ? lunsOf(h, "clone", `drl_${DRILL[h].slice(2)}`) : [],
+      workflow: wf, _done: done,
+    });
+  }
+
+  function clones(h, ageSec, ttlH = 72) {
+    return HOSTS[h].vols.map(([v, size, used]) => ({
+      name: cloneName(h, v), kind: "clone", parent: v, sizeGiB: size, usedGiB: +(used * 0.02 + ageSec / 36000).toFixed(1),
+      iops: Math.round(150 + Math.abs(wobble(v.length, 120))), latencyMs: +(0.5 + Math.abs(wobble(v.length, 0.2))).toFixed(2),
+      throughputMBps: 4, qos: "drs-fsxn-drill", owner: DRILL[h], host: h,
+      createdAt: iso(ageSec), expiresAt: iso(ageSec - ttlH * 3600), luns: volLuns(h, cloneName(h, v), "clone"),
+    }));
+  }
+
+  function prodVolumes() {
+    return Object.entries(HOSTS).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
+      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used,
+      iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
+      throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
+      luns: volLuns(h, v, "prod"),
+    })));
+  }
+
+  function fsxnBase() {
+    return {
+      id: "fs-0cccccccccccccccc", name: "drs-fsxn-lab", svm: "svm_dr", deployment: "MULTI_AZ_1", lifecycle: "AVAILABLE", azs: AZ,
+      nodes: NODES.map((n, i) => ({ name: n, az: AZ[i], state: "up", takeover: "not_attempted" })),
+      lifs: LIF.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: NODES[i], node: NODES[i], az: AZ[i], state: "up", home: true })),
+      capacity: { totalGiB: 4096, usedGiB: 1148 }, throughputCapMBps: 256, metrics: {},
+    };
+  }
+
+  function metrics(load = 1, latBump = 0) {
+    const n = 24, now = Date.now() / 1000;
+    const series = (base, amp, f) => Array.from({ length: n }, (_, i) => Math.max(0, base + amp * Math.sin((now / 60 + i) * f) + amp * 0.4 * Math.sin(i * 1.7 + now / 7)));
+    const thr = series(110, 30, 0.45).map((v, i) => (i > n - 6 ? v * load : v));
+    const iops = series(3600, 700, 0.5).map((v, i) => (i > n - 6 ? v * load : v));
+    const lat = series(0.55, 0.12, 0.6).map((v, i) => (i > n - 4 ? v + latBump : v));
+    return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)) };
+  }
+
+  function finishHost(hostname, state, instances, replication, volumes, nowIso) {
+    const alerts = [];
+    instances.filter((i) => i.state === "running" || i.state === "pending").forEach((i) => {
+      if ((i.production || i.role === "drill") && !/InProgress|Pending/.test(i.workflow?.status || "")) {
+        const up = i.paths.filter((p) => p.state === "up").reduce((a, p) => a + p.sessions, 0);
+        const exp = i.paths.reduce((a, p) => a + p.expected, 0);
+        if (i.luns.length && up < exp) alerts.push({ level: up ? "warn" : "crit", text: `${i.instanceId}: MPIO ${up}/${exp} paths` });
+      }
+      if (i.workflow?.status === "Failed") alerts.push({ level: "crit", text: `${i.instanceId}: post-launch failed (fail-closed)` });
+      delete i._done;
+    });
+    if (replication?.lagSeconds > 300) alerts.push({ level: "warn", text: `replication lag ${Math.round(replication.lagSeconds)}s` });
+    const expired = volumes.filter((v) => v.kind === "clone" && v.host === hostname && v.expiresAt < nowIso).length;
+    if (expired) alerts.push({ level: "warn", text: `${expired} drill clone(s) past TTL` });
+    const prod = instances.find((i) => i.production);
+    return {
+      hostname, iqn: prod?.iqn || IQN(hostname.toLowerCase()), state, alerts,
+      health: alerts.some((a) => a.level === "crit") ? "crit" : alerts.length ? "warn" : "ok",
+      consistencyGroup: HOSTS[hostname].cg, productionInstanceId: prod?.instanceId,
+      volumes: prodNames(hostname), replication, instances,
+    };
+  }
+
+  // ---------------------------------------------------------------- scenarios
+  function build(id, t) {
+    const fsxn = fsxnBase();
+    let volumes = prodVolumes();
+    const events = [
+      { time: iso(86400 * 0.9), level: "info", text: "DRS drill job drsjob-5c1 (user) completed" },
+      { time: iso(86400 * 0.85), level: "info", text: "drill teardown APP01: FlexClones, igroup and CG snapshot removed" },
+    ];
+    const hosts = {};
+    const steady = (h) => [sourceInst(h, fsxn)];
+    let load = 1, latBump = 0;
+
+    if (id === "steady") {
+      Object.keys(HOSTS).forEach((h) => { hosts[h] = ["protected", steady(h), rep(h)]; });
+    }
+
+    if (id === "drill") {
+      const d = drillInst("APP01", fsxn, t - 1);
+      if (d._done >= 2) volumes = volumes.concat(clones("APP01", (t - 1 - TRIGGER_S - 2 * STEP_S)));
+      hosts.APP01 = [t >= 1 ? "drill" : "protected", t >= 1 ? [...steady("APP01"), d] : steady("APP01"), rep("APP01")];
+      const sqlWf = { executionId: "demo-sql", status: "Success", started: iso(20 * 3600), steps: STEPS.map((name) => ({ name, status: "Success" })) };
+      hosts.SQL01 = ["drill", [...steady("SQL01"), drillInst("SQL01", fsxn, sqlWf)], rep("SQL01")];
+      volumes = volumes.concat(clones("SQL01", 20 * 3600));
+      hosts.FILE01 = ["protected", steady("FILE01"), rep("FILE01")];
+      load = d._done >= 7 ? 1.25 : 1;
+      events.push({ time: iso(20 * 3600), level: "info", text: "DRS drill job drsjob-7a2 (SQL01) completed · clones from CG snapshot" });
+      if (t >= 1) events.push({ time: iso(t - 1), level: "info", text: "DRS drill job drsjob-9f3 (user) started for APP01" });
+      if (d._done >= 2) events.push({ time: iso(t - 1 - TRIGGER_S - 2 * STEP_S), level: "info", text: "prepare: CG snapshot + 2 FlexClones + igroup drl_0d4e5f60718293a4b (QoS capped)" });
+      if (d._done >= 8) events.push({ time: iso(t - 1 - TRIGGER_S - 8 * STEP_S), level: "info", text: "drill APP01 ready: 2 clone LUNs attached, 4/4 MPIO paths, prod untouched" });
+    }
+
+    if (id === "failover") {
+      const { wf, done } = workflow(t - 1);
+      const src = sourceInst("APP01", fsxn, {
+        state: done >= 2 ? "stopped" : done >= 1 ? "stopping" : "running", production: done < 2, fenced: done >= 2,
+        network: "prod", ...(done >= 1 ? { paths: [], luns: [] } : {}),
+      });
+      const recIqn = IQN(`app01-${REC.slice(2)}`);
+      const rec = inst({
+        role: "recovery", instanceId: REC, name: "APP01", az: AZ[1], ips: ["10.20.2.41"], state: t < 2 ? "pending" : "running",
+        iqn: done >= 3 ? recIqn : IQN("app01"), network: done >= 4 ? "prod" : "isolated", production: done >= 2,
+        paths: done >= 5 ? paths(fsxn, true) : [], luns: done >= 7 ? lunsOf("APP01", "prod", "app01") : [], workflow: wf,
+      });
+      hosts.APP01 = [done >= 2 ? "recovered" : "protected", t >= 1 ? [src, rec] : [src],
+        rep("APP01", done >= 1 ? { state: "DISCONNECTED", lagSeconds: t } : {})];
+      hosts.SQL01 = ["protected", steady("SQL01"), rep("SQL01")];
+      hosts.FILE01 = ["protected", steady("FILE01"), rep("FILE01")];
+      if (t >= 1) events.push({ time: iso(t - 1), level: "warn", text: "DRS RECOVERY job drsjob-b41 (user) started for APP01" });
+      if (done >= 2) events.push({ time: iso(t - 1 - TRIGGER_S - 2 * STEP_S), level: "warn", text: "prepare: source i-0a1b… stopped (allowFenceStop), igroup app01 IQN rotated" });
+      if (done >= 8) events.push({ time: iso(t - 1 - TRIGGER_S - 8 * STEP_S), level: "info", text: "APP01 recovered in AZ-B on production LUNs" });
+    }
+
+    if (id === "failback") {
+      const recWf = { executionId: "demo-rec", status: "Success", started: iso(7200), steps: STEPS.map((name) => ({ name, status: "Success" })) };
+      const tb = t - 22;
+      const { wf, done } = workflow(tb);
+      const oldSrc = sourceInst("APP01", fsxn, { state: "stopped", production: false, fenced: true, paths: [], luns: [] });
+      const recIqn = IQN(`app01-${REC.slice(2)}`);
+      const rec = inst({
+        role: "recovery", instanceId: REC, name: "APP01", az: AZ[1], ips: ["10.20.2.41"], iqn: recIqn, workflow: recWf,
+        state: done >= 2 ? "stopped" : done >= 1 ? "stopping" : "running", production: done < 2, fenced: done >= 2,
+        paths: done >= 1 ? [] : paths(fsxn, true), luns: done >= 1 ? [] : lunsOf("APP01", "prod", "app01"),
+      });
+      const list = [oldSrc, rec];
+      if (tb >= 0) {
+        list.push(inst({
+          role: "recovery", instanceId: FB, name: "APP01", az: AZ[0], ips: ["10.20.1.51"], state: tb < 2 ? "pending" : "running",
+          iqn: done >= 3 ? IQN(`app01-${FB.slice(2)}`) : recIqn, network: done >= 4 ? "prod" : "isolated", production: done >= 2,
+          paths: done >= 5 ? paths(fsxn, true) : [], luns: done >= 7 ? lunsOf("APP01", "prod", "app01") : [], workflow: wf,
+        }));
+        oldSrc.state = "terminated"; // replaced by the failback instance in AZ-A
+      }
+      const sync = t < 10;
+      let replication = rep("APP01", { direction: "failback", replicatingInstanceId: REC, stagingAz: AZ[0],
+        state: sync ? "INITIAL_SYNC" : "CONTINUOUS", lagSeconds: sync ? 900 - t * 85 : 2 + Math.abs(wobble(1, 2)) });
+      if (done >= 1) replication = { ...replication, state: "DISCONNECTED" };
+      if (done >= STEPS.length) replication = rep("APP01", { replicatingInstanceId: FB, state: "INITIAL_SYNC", lagSeconds: 30 });
+      hosts.APP01 = [done >= STEPS.length ? "protected" : "failback", list, replication];
+      hosts.SQL01 = ["protected", steady("SQL01"), rep("SQL01")];
+      hosts.FILE01 = ["protected", steady("FILE01"), rep("FILE01")];
+      events.push({ time: iso(7200), level: "warn", text: "APP01 recovered in AZ-B (drsjob-b41)" });
+      events.push({ time: iso(t), level: "info", text: "reverse replication started: APP01 AZ-B → AZ-A (EBS boot disk only; FSxN LUNs excluded)" });
+      if (tb >= 0) events.push({ time: iso(tb), level: "warn", text: "DRS RECOVERY job drsjob-c77 (failback launch into AZ-A)" });
+      if (done >= 2) events.push({ time: iso(tb - TRIGGER_S - 2 * STEP_S), level: "warn", text: `prepare: ${REC} fenced, IQN rotated to …:app01-${FB.slice(2)}` });
+      if (done >= 8) events.push({ time: iso(tb - TRIGGER_S - 8 * STEP_S), level: "info", text: "APP01 failed back to AZ-A; re-protecting" });
+    }
+
+    if (id === "incident") {
+      const takeover = t >= 14;
+      fsxn.lifs[1] = takeover
+        ? { ...fsxn.lifs[1], node: NODES[0], home: false, state: "up" }
+        : { ...fsxn.lifs[1], state: "down" };
+      if (takeover) fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: "not_possible" };
+      if (takeover) fsxn.nodes[0] = { ...fsxn.nodes[0], takeover: "in_takeover" };
+      latBump = takeover ? 0.4 : 1.6;
+      hosts.APP01 = ["protected", steady("APP01"), rep("APP01")];
+      volumes = volumes.concat(clones("SQL01", 75 * 3600));
+      const sqlWf = { executionId: "demo-sql", status: "Success", started: iso(75 * 3600), steps: STEPS.map((name) => ({ name, status: "Success" })) };
+      hosts.SQL01 = ["drill", [...steady("SQL01"), drillInst("SQL01", fsxn, sqlWf)], rep("SQL01", { lagSeconds: 420 + t * 4 })];
+      const fd = drillInst("FILE01", fsxn, 60, { failAt: "VerifySessions" });
+      volumes = volumes.concat(clones("FILE01", 50)); // kept until teardown for investigation
+      // FILE01 source lost 1 of 4 sessions to node 01: partial MPIO degradation (3/4)
+      hosts.FILE01 = ["drill", [sourceInst("FILE01", fsxn, { paths: paths(fsxn, true, 4, { 0: 1 }) }), fd], rep("FILE01")];
+      events.push({ time: iso(75 * 3600), level: "info", text: "DRS drill job drsjob-6d0 (SQL01) completed" });
+      events.push({ time: iso(40), level: "error", text: `verify_sessions FILE01 drill: unexpected session from ${IQN("file01")} → re-isolated, FlexClones kept for forensics` });
+      events.push({ time: iso(t), level: "error", text: "iSCSI LIF iscsi_2 (10.20.2.87) down: MPIO degraded to 2/4 paths" });
+      if (takeover) events.push({ time: iso(t - 14), level: "warn", text: `HA takeover: LIF iscsi_2 moved to ${NODES[0]}; paths restored` });
+      events.push({ time: iso(t - 2), level: "warn", text: "sweep: SQL01 drill clones past 72 h TTL" });
+      events.push({ time: iso(95), level: "warn", text: "FILE01: 1 of 4 iSCSI sessions to node 01 lost (MPIO 7/8)" });
+    }
+
+    const nowIso = new Date().toISOString();
+    fsxn.metrics = metrics(load, latBump);
+    fsxn.capacity.usedGiB = +(1148 + volumes.filter((v) => v.kind === "clone").reduce((a, v) => a + v.usedGiB, 0)).toFixed(1);
+    return {
+      generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn, volumes,
+      hosts: Object.entries(hosts).map(([h, [state, insts, r]]) => finishHost(h, state, insts, r, volumes, nowIso)),
+      events: events.sort((a, b) => b.time.localeCompare(a.time)),
+    };
+  }
+
+  function set(id) {
+    cur = id; t0 = Date.now();
+    listeners.forEach((fn) => fn(id));
+  }
+
+  return {
+    scenarios: SCENARIOS,
+    current: () => cur,
+    set,
+    tour: (on) => { touring = on; },
+    onChange: (fn) => listeners.push(fn),
+    status() {
+      const t = (Date.now() - t0) / 1000;
+      const sc = SCENARIOS.find((s) => s.id === cur);
+      if (touring && t > sc.dur) set(SCENARIOS[(SCENARIOS.indexOf(sc) + 1) % SCENARIOS.length].id);
+      return build(cur, (Date.now() - t0) / 1000);
+    },
+  };
+})();

@@ -1,0 +1,191 @@
+schemaVersion: '0.3'
+description: |-
+  AWS DRS post-launch action: attach FSx for NetApp ONTAP iSCSI LUNs to a DRS-launched instance.
+  The instance boots in an isolated SG (no iSCSI). Sequence:
+    Prepare (Lambda: mode, clones | fence+IQN rotation) -> GuestIdentity (unique IQN, MSiSCSI restart)
+    -> OpenNetwork (Lambda: drill SG | prod SG) -> GuestLogin -> VerifySessions (Lambda gate)
+    -> GuestAttach -> Finalize (containment check). Any failure re-isolates and fails the action.
+assumeRole: '{{ AutomationAssumeRole }}'
+parameters:
+  InstanceId:
+    type: String
+    description: Launched EC2 instance (set by DRS as a dynamic value).
+    allowedPattern: '^i-[0-9a-f]{8,17}$'
+  AutomationAssumeRole:
+    type: String
+    default: '${automation_role_arn}'
+  ModeOverride:
+    type: String
+    default: auto
+    allowedValues: [auto, drill, recovery]
+    description: Break-glass only. Used only when a DRS signal is unavailable; contradictions fail.
+  AllowFenceStop:
+    type: String
+    default: default
+    allowedValues: [default, 'true', 'false']
+    description: default = host record setting. true allows stopping an old source that still has iSCSI sessions.
+  SnapshotSelection:
+    type: String
+    default: default
+    allowedValues: [default, latest, matchDrsPit]
+    description: Drill only. default = host record setting.
+mainSteps:
+  - name: WaitForSsmOnline
+    action: aws:waitForAwsResourceProperty
+    timeoutSeconds: 1800
+    onFailure: step:NotifyFailure
+    inputs:
+      Service: ssm
+      Api: DescribeInstanceInformation
+      InstanceInformationFilterList:
+        - key: InstanceIds
+          valueSet: ['{{ InstanceId }}']
+      PropertySelector: '$.InstanceInformationList[0].PingStatus'
+      DesiredValues: [Online]
+  - name: Prepare
+    action: aws:executeScript
+    timeoutSeconds: 600
+    onFailure: step:NotifyFailure
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      InputPayload:
+        fn: '${function_name}'
+        action: prepare
+        instanceId: '{{ InstanceId }}'
+        modeOverride: '{{ ModeOverride }}'
+        allowFenceStop: '{{ AllowFenceStop }}'
+        snapshotSelection: '{{ SnapshotSelection }}'
+      Script: |-
+        ${indent(8, invoker)}
+    outputs:
+      - Name: Mode
+        Selector: $.Payload.mode
+        Type: String
+      - Name: Hostname
+        Selector: $.Payload.hostname
+        Type: String
+      - Name: PlanB64
+        Selector: $.Payload.planB64
+        Type: String
+  - name: BranchOnMode
+    action: aws:branch
+    inputs:
+      Choices:
+        - NextStep: GuestIdentity
+          Or:
+            - Variable: '{{ Prepare.Mode }}'
+              StringEquals: drill
+            - Variable: '{{ Prepare.Mode }}'
+              StringEquals: recovery
+      Default: Finalize
+  - name: GuestIdentity
+    action: aws:runCommand
+    timeoutSeconds: 1200  # may reboot once (kernel initiator reset, L-17)
+    onFailure: step:NotifyFailure
+    inputs:
+      DocumentName: '${guest_document}'
+      InstanceIds: ['{{ InstanceId }}']
+      Parameters:
+        Phase: identity
+        PlanB64: '{{ Prepare.PlanB64 }}'
+      CloudWatchOutputConfig:
+        CloudWatchOutputEnabled: true
+        CloudWatchLogGroupName: '${log_group}'
+  - name: OpenNetwork
+    action: aws:executeScript
+    timeoutSeconds: 300
+    onFailure: step:NotifyFailure
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      InputPayload:
+        fn: '${function_name}'
+        action: open_network
+        instanceId: '{{ InstanceId }}'
+        modeOverride: '{{ ModeOverride }}'
+      Script: |-
+        ${indent(8, invoker)}
+  - name: GuestLogin
+    action: aws:runCommand
+    timeoutSeconds: 600
+    onFailure: step:NotifyFailure
+    inputs:
+      DocumentName: '${guest_document}'
+      InstanceIds: ['{{ InstanceId }}']
+      Parameters:
+        Phase: login
+        PlanB64: '{{ Prepare.PlanB64 }}'
+      CloudWatchOutputConfig:
+        CloudWatchOutputEnabled: true
+        CloudWatchLogGroupName: '${log_group}'
+  - name: VerifySessions
+    action: aws:executeScript
+    timeoutSeconds: 300
+    onFailure: step:NotifyFailure
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      InputPayload:
+        fn: '${function_name}'
+        action: verify_sessions
+        instanceId: '{{ InstanceId }}'
+        modeOverride: '{{ ModeOverride }}'
+      Script: |-
+        ${indent(8, invoker)}
+  - name: GuestAttach
+    action: aws:runCommand
+    timeoutSeconds: 1800
+    onFailure: step:NotifyFailure
+    inputs:
+      DocumentName: '${guest_document}'
+      InstanceIds: ['{{ InstanceId }}']
+      Parameters:
+        Phase: attach
+        PlanB64: '{{ Prepare.PlanB64 }}'
+      CloudWatchOutputConfig:
+        CloudWatchOutputEnabled: true
+        CloudWatchLogGroupName: '${log_group}'
+  - name: Finalize
+    action: aws:executeScript
+    timeoutSeconds: 300
+    isEnd: true
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      InputPayload:
+        fn: '${function_name}'
+        action: finalize
+        instanceId: '{{ InstanceId }}'
+        mode: '{{ Prepare.Mode }}'
+        hostname: '{{ Prepare.Hostname }}'
+        status: Success
+      Script: |-
+        ${indent(8, invoker)}
+  - name: NotifyFailure
+    action: aws:executeScript
+    timeoutSeconds: 120
+    onFailure: step:FailExecution
+    nextStep: FailExecution
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      InputPayload:
+        fn: '${function_name}'
+        action: finalize
+        instanceId: '{{ InstanceId }}'
+        mode: unknown
+        hostname: ''
+        status: Failed
+        detail: 'automation {{ automation:EXECUTION_ID }}'
+      Script: |-
+        ${indent(8, invoker)}
+  - name: FailExecution
+    action: aws:executeScript
+    isEnd: true
+    inputs:
+      Runtime: python3.11
+      Handler: handler
+      Script: |-
+        def handler(events, context):
+            raise Exception("FSxN attach failed closed; see SNS alert and CloudWatch logs.")
