@@ -1,68 +1,125 @@
-# AWS DRS + FSx for NetApp ONTAP (iSCSI) – Drill-aware DR
+# fsx-ontap-drs
 
-Working folder for AWS Elastic Disaster Recovery (DRS) for Windows EC2 instances whose OS disk (C:)
-is on EBS and whose data disks are iSCSI LUNs (MPIO) on a Multi-AZ FSx for NetApp ONTAP file system.
+[![CI](https://github.com/varunrai/fsx-ontap-drs/actions/workflows/ci.yml/badge.svg)](https://github.com/varunrai/fsx-ontap-drs/actions/workflows/ci.yml)
 
-A DRS **post-launch action** (an SSM Command trigger that starts an SSM Automation) detects whether
-the launch is a **drill** or a **real recovery** and fails closed when unsure:
+Disaster recovery drills and recovery for Windows EC2 servers whose **C: drive is on EBS** and whose
+**data disks are iSCSI LUNs on a Multi-AZ Amazon FSx for NetApp ONTAP (FSxN) file system**.
 
-- Every launched instance boots in an **isolated SG with no iSCSI path**; the orchestrator opens
-  iSCSI only after the instance has its own unique IQN.
-- **Drill** → FlexClones of the production volumes, mapped to a drill-only igroup/IQN, QoS-capped.
-  Production is never modified. Clones are removed when the drill instance terminates.
-- **Recovery / failback** → fence the old source (session check, optional stop, **IQN rotation** on
-  the production igroup), update the host record, move to the prod SG and attach the **production** LUNs.
-- Production servers need no changes beyond the DRS agent.
+> **Do not modify or skip the reboot-while-isolated step of the post-launch trigger.**
+> In the lab, a drill instance that reached the iSCSI network before this reboot **mounted the production
+> LUNs and corrupted NTFS** (findings L-17 and L-18 in [docs/validation/REVIEW.md](docs/validation/REVIEW.md)).
+> The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
+> still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
 
-## Documents
+## The problem
 
-| File | Purpose |
-|------|---------|
-| [PLAN.md](./PLAN.md) | Architecture, safety model, workflows, components |
-| [GAPS.md](./GAPS.md) | **Every gap with its status**, what is still open, customer questions |
-| [TEST-PLAN.md](./TEST-PLAN.md) | **Test status table**, procedures for pending tests, results log |
-| [REVIEW.md](./REVIEW.md) | Design review, code bugs, lab findings, **pending items before production** |
-| [status-page/README.md](./status-page/README.md) | Local read-only NOC status page (live or demo): hosts, MPIO/iSCSI paths, drill FlexClones, pipeline, FSxN health |
+AWS Elastic Disaster Recovery (DRS) replicates EBS volumes. It cannot replicate iSCSI LUNs that live on FSxN,
+and a naive launch has two dangers: the replica of C: carries the source server's iSCSI configuration, so a
+drill instance can log in to the **production** LUNs; and after a real failover the old server can come back
+and write to the same LUNs (split brain).
+
+This project splits the work:
+
+- **C: (boot disk)**: replicated by DRS. The agent is installed with the boot disk only.
+- **Data LUNs**: stay on Multi-AZ FSxN, which already survives the loss of an Availability Zone. Nothing is
+  copied for recovery.
+- **Orchestration**: a DRS post-launch action (an SSM Command that starts an SSM Automation, which calls an
+  orchestrator Lambda) decides whether the launch is a **drill** or a **real recovery**, and fails closed
+  when it cannot tell.
+  - **Drill**: FlexClones of the production volumes, mapped to a drill-only igroup and IQN, capped by QoS.
+    Production is not modified. The clones are removed when the drill instance terminates.
+  - **Recovery / failback**: fence the old source (session check, optional stop, **IQN rotation** in the
+    production igroup), update the host record, then attach the production LUNs.
+
+The production server needs no change beyond the DRS agent (boot disk only).
+
+## Architecture
+
+```
+                 Region
+ ┌────────────────────────────────────────────────────────────────┐
+ │  AZ-A (prod)                      AZ-B (DR)                    │
+ │  ┌──────────────┐                 ┌──────────────────────────┐ │
+ │  │ EC2 (source) │                 │ DRS staging (EBS repl.)  │ │
+ │  │  C: EBS ─────┼── DRS agent ───►│                          │ │
+ │  │  D:,E:.. ────┼─┐               │ Recovery / Drill EC2     │ │
+ │  └──────────────┘ │ iSCSI+MPIO    │  C: from DRS             │ │
+ │                   │            ┌──┼─ D:,E:.. ◄── post-launch │ │
+ │                   │            │  │              action      │ │
+ │                   │            │  └──────────────────────────┘ │
+ │                   │            │                               │
+ │  ┌────────────────▼────────────▼────────────────┐              │
+ │  │ FSxN Multi-AZ   node-1 (AZ-A)  node-2 (AZ-B) │              │
+ │  │   prod vols/LUNs ──FlexClone──► drill clones │              │
+ │  └──────────────────────────────────────────────┘              │
+ └────────────────────────────────────────────────────────────────┘
+```
+
+Every DRS-launched instance boots in an isolated security group (HTTPS only). iSCSI is opened only after the
+instance has its own unique IQN. Details: [docs/architecture.md](docs/architecture.md) and
+[docs/safety-model.md](docs/safety-model.md).
+
+## Three ways to use it
+
+| Purpose | Entry point | Guide |
+|---|---|---|
+| **Lab**: VPC, Multi-AZ FSxN, a Windows source with LUNs, DRS, drills, recovery, failback in a fresh account | `scripts/lab-up.sh`, and `scripts/lab-down.sh --yes` when done | [docs/lab-guide.md](docs/lab-guide.md) |
+| **Existing server**: reuse your Multi-AZ FSxN, VPC and Windows server | apply `examples/existing`, then `scripts/preflight.sh`, then `scripts/onboard.sh` | [docs/onboarding.md](docs/onboarding.md) |
+| **Status page**: read-only view of hosts, MPIO/iSCSI paths, drill clones, the launch pipeline and FSxN health | `python3 status-page/server.py --demo` (simulated data, no AWS needed) | [docs/status-page.md](docs/status-page.md) |
+
+The lab consumes the same Terraform module (`modules/orchestrator`) as a real deployment, and onboards its
+source server with the same `onboard.sh`.
 
 ## Layout
 
-```
-lambda/src/drs_fsxn/  orchestrator (stdlib ONTAP REST client, mode logic, workflows, handler) — the Lambda zip
-lambda/tests/         unit tests with in-memory ONTAP/AWS fakes
-guest/FsxnDr.ps1      Windows library: identity + attach phases, lab helpers
-guest/tests/          Pester tests for the pure guest logic
-ssm/                  SSM Automation template + Lambda invoker script (trigger doc is in terraform/ssm.tf)
-terraform/            lab: VPC (2 AZ), FSxN Multi-AZ, Windows source, IAM, Lambda, SSM docs, EventBridge, SNS
-scripts/              lab-bootstrap, install-drs-agent, configure-drs, drs-test (test driver)
-status-page/          local status page: server.py (stdlib, AWS CLI) + web/ (vanilla JS/SVG), demo scenarios
-```
+| Path | Contents |
+|---|---|
+| `modules/orchestrator/` | Terraform module: Lambda, SSM documents, EventBridge rules, IAM, SNS, isolated / drill-iSCSI / Lambda security groups |
+| `examples/lab/` | VPC, Multi-AZ FSxN, Windows source, DRS replication template; calls the module |
+| `examples/existing/` | The module only, wired to your existing FSxN, VPC, subnets and secret |
+| `src/orchestrator/` | Lambda source (package `drs_fsxn`) and its unit tests |
+| `src/guest/` | `FsxnDr.ps1` Windows library and Pester tests |
+| `src/onboarding/` | Preflight evaluation logic and tests |
+| `scripts/` | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/` |
+| `status-page/` | Local read-only status page (Python stdlib server plus a vanilla JS page), with tests |
+| `docs/` | Architecture, safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log |
 
-## Quickstart (lab)
+## Not supported
 
-See [TEST-PLAN.md §1](./TEST-PLAN.md#1-how-to-run). Local checks:
+- **Single-AZ FSxN.** Multi-AZ is mandatory; `preflight` fails on anything else.
+- **Cross-Region DR and FSxN-level failure** (for example SnapMirror to another file system). Multi-AZ FSxN
+  covers the loss of an Availability Zone only.
+- **VSS-consistent snapshots.** Drill clones are crash-consistent (consistency-group snapshots for several volumes).
+- **WSFC and shared igroups.** One host per IQN.
+- **Linux guests.** Windows Server only.
+- **On-premises servers.** EC2 Windows servers only.
 
-```bash
-python3 -m unittest discover -s lambda/tests            # 49 tests
-python3 -m unittest discover -s status-page/tests       # 15 tests (status collector)
-python3 status-page/server.py --demo                    # status page with simulated scenarios
-pwsh -c "Invoke-Pester guest/tests"                     # 15 tests (Pester 5+)
-terraform -chdir=terraform init -backend=false && terraform -chdir=terraform validate
-```
+## Status
 
-## Status (2026-11-15)
+- **Validated in a lab before the repository refactor.** The solution (drills, real recovery including a
+  network partition with the old source still running, failback, iSCSI path loss, FSxN HA failover under I/O)
+  was exercised in two AWS accounts. The evidence log is in [docs/validation/](docs/validation/).
+- **Re-validation after the refactor is pending.** The code was then restructured into the module, examples and
+  scripts in this repository (Terraform variable and output names changed). A post-refactor lab run (a drill,
+  a recovery, and a clean `lab-down`) has not been done yet; do not treat the refactored repository as
+  lab-proven until that record is added to `docs/validation/`.
+- **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
+  onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
+  and `terraform validate` for the module and both examples, and an identifier scrub gate.
+- **Open hardening items** (CHAP for production initiators, a least-privilege ONTAP role, CA-signed TLS for
+  ONTAP and others) are listed in [SECURITY.md](SECURITY.md).
 
-| Area | State |
-|------|-------|
-| Design, code, unit tests | ✅ Done (49 Lambda + 15 status-page Python, 15 Pester); reviewed ([REVIEW.md](./REVIEW.md)) |
-| Drill path | ✅ Proven in 2 accounts: production untouched, QoS-capped clones, CG-consistent (T-03, T-09, T-10) |
-| Real recovery + fencing | ✅ Proven incl. a network partition with the source still running: no split-brain (T-19, T-20) |
-| Resilience | ✅ Path loss, FSxN HA failover under I/O, AZ-A cut-off, instance reboots (T-08c, T-18, T-27) |
-| Failback | ✅ Proven in lab (T-21), with the boot-disk-only agent reinstall (G-31) |
-| Remaining lab tests | ✅ all but 2 passed 2026-11-15 (account 2); ⏳ T-13, T-17c ([TEST-PLAN.md §2](./TEST-PLAN.md#2-status)) |
-| Before production | ⏳ CHAP, fencing policy, least-privilege ONTAP role, alarms, runbooks ([REVIEW.md §4](./REVIEW.md#4-pending)) |
-| Customer input | ⏳ [GAPS.md §4](./GAPS.md#4-open-questions-for-the-customer) |
-| Status page | ✅ Demo and live mode validated through drills, recovery, path loss and fencing ([status-page](./status-page/README.md)) |
-| Lab | **Running** in account 123456789012 (ap-southeast-1), in the post-T-20 state: APP01 recovered to AZ-B (`i-0123456789abcdef0`), old source running but fenced. Tear down per TEST-PLAN §1 |
+## Documents
 
-> **Important:** the lab showed that without the trigger's reboot-while-isolated step a drill instance
-> **mounts production LUNs** and corrupts NTFS (REVIEW L-17/L-18). Do not modify or skip that step.
+- [docs/architecture.md](docs/architecture.md): scope, why it works, post-launch workflow, components
+- [docs/safety-model.md](docs/safety-model.md): the control layers and fail-closed rules
+- [docs/onboarding.md](docs/onboarding.md): onboard an existing server
+- [docs/lab-guide.md](docs/lab-guide.md): the end-to-end lab
+- [docs/status-page.md](docs/status-page.md): the status page
+- [docs/cost.md](docs/cost.md): what costs money
+- [docs/validation/](docs/validation/README.md): gaps, review findings and test plan from the lab validation
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
+
+## License
+
+MIT, see [LICENSE](LICENSE).

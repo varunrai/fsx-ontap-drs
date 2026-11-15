@@ -1,6 +1,8 @@
 # Test plan
 
-> Status as of 2026-11-15. Lab: ap-southeast-1, account 2, still running (see [README](./README.md)).
+> Paths and commands in this log are as they were during validation (before the repository refactor): `lambda/`, `terraform/`, `guest/` and `ssm/` are now `src/orchestrator/`, `examples/lab/` and `modules/orchestrator/`, `src/guest/` and `modules/orchestrator/ssm/`. IDs are lab-internal references; see [README](./README.md).
+
+> Status as of 2026-11-15. Lab: ap-southeast-1, account 2 (state at validation time).
 > Gaps: [GAPS.md](./GAPS.md). Findings: [REVIEW.md](./REVIEW.md).
 
 **Status legend:** ✅ passed in lab · 🧪 unit-tested only · ⏳ not run · n/a not applicable · 📋 out of scope

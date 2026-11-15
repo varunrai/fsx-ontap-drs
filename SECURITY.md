@@ -1,0 +1,48 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report vulnerabilities **privately** using GitHub's private vulnerability reporting for this
+repository: open the repository's **Security** tab and choose **Report a vulnerability** (a security
+advisory). Do not open a public issue or pull request for a vulnerability, and do not include real account
+ids, credentials or hostnames in any report. We will acknowledge the report and agree a fix and disclosure
+timeline with you in the advisory.
+
+## Scope
+
+In scope: the orchestration in this repository (the Lambda, the SSM documents and guest library, the
+scripts) and the AWS IAM and network design that the Terraform module creates. Out of scope: AWS services
+themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
+
+## Security-relevant design points
+
+- **Isolation at launch.** Every DRS-launched instance boots in an isolated security group that allows only
+  HTTPS egress. iSCSI is opened only after the instance has its own unique IQN, and the trigger reboots the
+  instance while isolated ([docs/safety-model.md](docs/safety-model.md)).
+- **Fencing by IQN rotation.** A recovery rotates the production igroup initiator, so a returning old
+  source sees no LUNs. Mode detection fails closed.
+- **Ownership.** Only the orchestrator Lambda modifies ONTAP or the host record, and destructive ONTAP
+  operations only touch drill FlexClones that carry the marker comment.
+- **Least-privilege roles.** Separate IAM roles for the Lambda, the SSM Automation and the recovery
+  instance profile; the Lambda's secret access is limited to the one ONTAP secret ARN.
+- **ONTAP credentials** are held in AWS Secrets Manager and read only by the orchestrator Lambda. The module
+  takes the secret ARN as an input and never creates a secret.
+- **TLS verification** of the ONTAP REST endpoint defaults to `true` in the module (`ontap_verify_tls`). The
+  lab example turns it off knowingly, for the self-signed certificate.
+- **Instance metadata**: `scripts/configure-drs.sh` sets IMDSv2 (`HttpTokens: required`) in the DR launch template.
+- **The status page** binds to `127.0.0.1` only and is read-only.
+
+## Known hardening items still open
+
+These are not implemented in v0.1.0 and are tracked as GitHub issues labelled `security`:
+
+- CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret.
+- A least-privilege ONTAP role for the orchestrator instead of `fsxadmin`.
+- TLS verification against a CA-signed ONTAP certificate (instead of disabling verification for the default
+  self-signed one).
+- CloudWatch alarms and runbooks for failed or stuck launches and drills.
+- An option to use VPC endpoints instead of a NAT gateway.
+
+Other follow-ups (an S3 drill report, a hosted status page) are tracked as enhancements. The status page's
+`lambda:InvokeFunction` permission cannot be limited to its read-only action; see
+[docs/status-page.md](docs/status-page.md).

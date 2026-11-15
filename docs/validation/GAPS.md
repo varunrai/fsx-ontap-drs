@@ -1,5 +1,7 @@
 # Gaps, risks and open questions
 
+> Paths and commands in this log are as they were during validation (before the repository refactor): `lambda/`, `terraform/`, `guest/` and `ssm/` are now `src/orchestrator/`, `examples/lab/` and `modules/orchestrator/`, `src/guest/` and `modules/orchestrator/ssm/`. IDs are lab-internal references; see [README](./README.md).
+
 > Status as of 2026-11-15, after two lab runs in ap-southeast-1: account 1 (7 drills, 1 recovery, 1 failback)
 > and account 2 (3 drills, 1 partition recovery, path-loss and FSxN HA-failover tests).
 > Tests: [TEST-PLAN.md](./TEST-PLAN.md). Review and lab findings: [REVIEW.md](./REVIEW.md).
