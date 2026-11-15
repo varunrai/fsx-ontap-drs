@@ -1,11 +1,7 @@
-data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  account_id   = data.aws_caller_identity.current.account_id
-  partition    = data.aws_partition.current.partition
-  param_prefix = "/${var.name_prefix}"
-  param_arn    = "arn:${local.partition}:ssm:${var.region}:${local.account_id}:parameter${local.param_prefix}"
+  partition = data.aws_partition.current.partition
 }
 
 # --------------------------------------------- instance profiles
@@ -37,7 +33,7 @@ resource "aws_iam_role_policy_attachment" "source" {
 resource "aws_iam_role_policy" "source_disk_report" {
   name   = "fsxn-dr-disk-report"
   role   = aws_iam_role.source.id
-  policy = data.aws_iam_policy_document.disk_report.json
+  policy = module.orchestrator.disk_report_policy_json
 }
 
 resource "aws_iam_instance_profile" "source" {
