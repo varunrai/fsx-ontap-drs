@@ -36,7 +36,13 @@ def main(argv):
     q = opt(a, "--query")
     rc = 0
 
-    if (svc, op) == ("fsx", "describe-file-systems"):
+    err = st.get("errors", {}).get(f"{svc} {op}")
+    if err:
+        print(f"An error occurred ({err})", file=sys.stderr)
+        rc = 254
+    elif (svc, op) == ("sts", "get-caller-identity"):
+        out("arn:aws:iam::123456789012:role/test")
+    elif (svc, op) == ("fsx", "describe-file-systems"):
         out(st["deploy"])
     elif (svc, op) == ("ssm", "describe-instance-information"):
         out("Online")

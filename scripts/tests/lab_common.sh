@@ -10,7 +10,8 @@ case "$sub" in
   init) exit 0 ;;
   apply) : >"$FAKE_TF_STATE" ; exit 0 ;;
   destroy) rm -f "$FAKE_TF_STATE"; exit 0 ;;
-  state) [[ -e "$FAKE_TF_STATE" ]] && echo aws_vpc.lab; exit 0 ;;
+  state) [[ -n "${FAKE_TF_STATE_ERR:-}" ]] && { echo "$FAKE_TF_STATE_ERR" >&2; exit 1; }
+         [[ -e "$FAKE_TF_STATE" ]] && echo aws_vpc.lab; exit 0 ;;
 esac
 [[ -e "$FAKE_TF_STATE" ]] || exit 1
 case "${@: -1}" in

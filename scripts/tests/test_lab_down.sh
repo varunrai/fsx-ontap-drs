@@ -56,4 +56,42 @@ reset "$(jq -c '.agent=false | .no_lambda=true | .recovery_instances=[] | .param
 reset "$(jq -c '.server_disconnected=true' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q '^drs disconnect-source-server' "$LOG" && grep -q '^drs delete-source-server' "$LOG" \
   && ok "disconnected server: delete only" || bad "disconnected (rc=$RC)"
+
+# --- fix round 1: errors are not "not found" ---
+# (a) invalid credentials: rc 1, nothing mutated
+reset "$(jq -c '.errors={"sts get-caller-identity":"ExpiredToken) when calling the GetCallerIdentity operation: token expired"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -qi 'credentials' "$T/out" && ! grep -qE '^(drs (terminate|disconnect|delete)|lambda invoke|ssm delete|ec2 delete|terraform .*destroy)' "$LOG" \
+  && ! grep -q 'already gone' "$T/out" && ok "invalid credentials: rc 1, no mutating call" || bad "credentials (rc=$RC)"
+
+# (b) AccessDenied on delete-source-server: FAILED, later steps still attempted, rc 1
+reset "$(jq -c '.errors={"drs delete-source-server":"AccessDeniedException) when calling DeleteSourceServer: not authorized"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: b)' "$T/out" && grep -q 'AccessDenied' "$T/out" && ! grep -q 'already gone' "$T/out" \
+  && grep -q '^lambda invoke' "$LOG" && grep -q '^ssm delete-parameters' "$LOG" && grep -q '^ec2 delete-security-group' "$LOG" && grep -q '^terraform .*destroy' "$LOG" \
+  && ok "AccessDenied on step b: FAILED, c..f still attempted, rc 1" || bad "accessdenied (rc=$RC)"
+# ... and the rerun must not claim "already gone" while a failure stands
+reset "$(jq -c '.errors={"drs describe-source-servers":"AccessDeniedException) when calling DescribeSourceServers"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED:' "$T/out" && ! grep -q 'already gone' "$T/out" && ok "lookup AccessDenied: rc 1" || bad "lookup denied (rc=$RC)"
+
+# (c) genuine NotFound on each tolerant step: rc 0, skipped
+nf() { # name key message
+  reset "$(jq -c --arg k "$2" --arg m "$3" '.errors={($k):$m}' <<<"$FULL")"; run lab-down.sh --yes
+  [[ $RC -eq 0 ]] && grep -q '^skipped:' "$T/out" && ! grep -q '^FAILED' "$T/out" && ok "NotFound on $1: rc 0" || bad "NotFound $1 (rc=$RC)"
+}
+nf "terminate" "drs terminate-recovery-instances" "ResourceNotFoundException) recovery instance does not exist"
+nf "disconnect" "drs disconnect-source-server" "ResourceNotFoundException) source server not found"
+nf "delete-source-server" "drs delete-source-server" "ResourceNotFoundException) source server not found"
+nf "get-function" "lambda get-function" "ResourceNotFoundException) Function not found"
+nf "delete-parameters" "ssm delete-parameters" "ParameterNotFound) parameter not found"
+nf "delete-security-group" "ec2 delete-security-group" "InvalidGroup.NotFound) group does not exist"
+
+# (d) terraform state list fails for another reason: rc 1, never "already destroyed"
+reset "$FULL"; EXTRA_ENV="FAKE_TF_STATE_ERR=Error:_backend_initialization_required" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: terraform state list' "$T/out" && ! grep -q 'already gone' "$T/out" \
+  && ! grep -q '^terraform .*destroy' "$LOG" && ok "state list failure: rc 1" || bad "state list (rc=$RC)"
+grep -q '^terraform .*init' "$LOG" && ok "init runs when .terraform is missing" || bad "init"
+
+# (e) DependencyViolation on SG delete: retry later, rc 0
+reset "$(jq -c '.errors={"ec2 delete-security-group":"DependencyViolation) resource sg has a dependent object"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q '^retry later:' "$T/out" && ! grep -q '^FAILED' "$T/out" && ! grep -q 'already gone' "$T/out" \
+  && ok "DependencyViolation: retry later, rc 0" || bad "dependency (rc=$RC)"
 exit $fail
