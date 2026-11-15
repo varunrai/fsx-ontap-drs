@@ -1,8 +1,10 @@
 # Plan – Drill-aware DRS post-launch action for FSxN iSCSI LUNs
 
-> v0.5: built, reviewed and lab-validated in two accounts: drills, recovery (incl. a network partition),
-> failback, path loss and FSxN HA failover. Review and lab findings: [REVIEW.md](./REVIEW.md).
-> Gaps: [GAPS.md](./GAPS.md). Tests: [TEST-PLAN.md](./TEST-PLAN.md).
+> Built, reviewed and lab-validated in two accounts before the repository refactor: drills, recovery
+> (incl. a network partition), failback, path loss and FSxN HA failover. The post-refactor re-validation is
+> pending (see the [README](../README.md#status)). Review and lab findings: [REVIEW.md](./validation/REVIEW.md).
+> Gaps: [GAPS.md](./validation/GAPS.md). Tests: [TEST-PLAN.md](./validation/TEST-PLAN.md).
+> The safety layers and mode detection (§3-4) also have their own page: [safety-model.md](./safety-model.md).
 
 ## 1. Scope
 
@@ -93,7 +95,7 @@ Finalize       executeScript → Lambda finalize       (containment check + SNS)
 on failure     NotifyFailure (re-isolates drills) → FailExecution (DRS marks the action failed)
 ```
 
-All Lambda calls use one `aws:executeScript` invoker ([invoke_orchestrator.py](./ssm/invoke_orchestrator.py))
+All Lambda calls use one `aws:executeScript` invoker ([invoke_orchestrator.py](../modules/orchestrator/ssm/invoke_orchestrator.py))
 so a function error always fails the step. A failure only ever isolates DRS recovery instances (B-22).
 ONTAP GETs wait up to 150 s for the management endpoint, which follows FSxN's active AZ (L-33);
 writes never retry.
@@ -140,12 +142,14 @@ Failback is the same path; LUNs never move:
 
 | Component                                                                                          | Where                                                  |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Orchestrator Lambda (stdlib ONTAP REST client, mode logic, workflows)                              | [lambda/src/drs_fsxn](./lambda/src/drs_fsxn)           |
-| Guest library (identity, attach, lab helpers)                                                      | [guest/FsxnDr.ps1](./guest/FsxnDr.ps1)                 |
-| Automation template + invoker                                                                      | [ssm/](./ssm)                                          |
-| Lab infrastructure                                                                                 | [terraform/](./terraform)                              |
-| Ops/test scripts                                                                                   | [scripts/](./scripts)                                  |
-| Status page (local, read-only)                                                                     | [status-page/](./status-page)                          |
+| Orchestrator Lambda (stdlib ONTAP REST client, mode logic, workflows)                              | [src/orchestrator/drs_fsxn](../src/orchestrator/drs_fsxn) |
+| Guest library (identity, attach, lab helpers)                                                      | [src/guest/FsxnDr.ps1](../src/guest/FsxnDr.ps1)        |
+| Automation template + invoker                                                                      | [modules/orchestrator/ssm/](../modules/orchestrator/ssm) |
+| Terraform module (Lambda, SSM documents, EventBridge, IAM, SNS, security groups)                   | [modules/orchestrator/](../modules/orchestrator)       |
+| Lab infrastructure (VPC, FSxN, Windows source) and the existing-server example                     | [examples/lab/](../examples/lab), [examples/existing/](../examples/existing) |
+| Onboarding checks                                                                                  | [src/onboarding/](../src/onboarding)                   |
+| Ops/test scripts                                                                                   | [scripts/](../scripts)                                 |
+| Status page (local, read-only)                                                                     | [status-page/](../status-page)                         |
 | Guest disk report `<prefix>/disks/<instance-id>` (drive letters for the status page; display only) | `Publish-FsxnDiskReport`, SSM association every 30 min |
 
 ### 6.1 Host record `/drs-fsxn/host/<HOST>` (written only by the Lambda)
@@ -168,11 +172,13 @@ Created by `register_source` (validated against ONTAP), updated on every recover
 
 ### 6.2 Onboarding a production server
 
+Steps 2-4 are automated by `scripts/preflight.sh` and `scripts/onboard.sh`; the tag in step 1 is set by you (see [onboarding.md](./onboarding.md)):
+
 1. Tag the instance `drs-fsxn:host=<HOST>` (fencing may only stop tagged instances; the disk-report
    association targets the tag; DRS copies it to drill/recovery instances).
-2. Install the DRS agent with `--devices` = boot disk only (G-04).
+2. Install the DRS agent with `--devices` = boot disk only (G-04) (`scripts/install-drs-agent.sh`).
 3. `register_source` with hostname, instance ID, IQN and settings.
-4. `configure-drs.sh`: launch template (source instance type, DR subnet, isolated SG, recovery profile)
+4. `scripts/configure-drs.sh`: launch template (source instance type, DR subnet, isolated SG, recovery profile)
    - launch action.
 5. Pre-flight: simulate `ssm:StartAutomationExecution` as the recovery role (L-27) and run a drill.
 
@@ -182,12 +188,12 @@ No other change to the production server.
 
 | Phase | Deliverable                                                                  | Status                                       |
 | ----- | ---------------------------------------------------------------------------- | -------------------------------------------- |
-| 0     | Customer answers ([GAPS.md §4](./GAPS.md#4-open-questions-for-the-customer)) | open                                         |
+| 0     | Customer answers ([GAPS.md §4](./validation/GAPS.md#4-open-questions-for-the-customer)) | open                                         |
 | 1     | Lab Terraform + bootstrap                                                    | ✅                                           |
 | 2     | Verify DRS/ONTAP behaviour                                                   | ✅ (findings L-1…L-35)                       |
 | 3     | Orchestrator, guest library, trigger, Automation                             | ✅                                           |
 | 4     | Drill end-to-end, production unaffected                                      | ✅ drills 5–7                                |
 | 5     | Recovery + fencing; failback                                                 | ✅ T-19, T-21                                |
 | 6     | Resilience tests (partition, path loss, HA failover, reboots, consistency)   | ✅ all but T-13/T-17c                        |
-| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                           | open ([REVIEW.md §4](./REVIEW.md#4-pending)) |
-| 7     | Optimize, promote out of scratch-pad                                         | open                                         |
+| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                           | open ([REVIEW.md §4](./validation/REVIEW.md#4-pending)) |
+| 7     | Optimize, publish as a standalone repository                                         | open                                         |

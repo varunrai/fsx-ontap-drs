@@ -1,5 +1,7 @@
 # Architecture, code review and lab findings
 
+> Paths and commands in this log are as they were during validation (before the repository refactor): `lambda/`, `terraform/`, `guest/` and `ssm/` are now `src/orchestrator/`, `examples/lab/` and `modules/orchestrator/`, `src/guest/` and `modules/orchestrator/ssm/`. IDs are lab-internal references; see [README](./README.md).
+
 Senior AWS architect / developer review (2026-11-14) followed by lab runs in two accounts (2026-11-14/15).
 §1–2: design review and code bugs. §3: findings from the lab. **§4: what is still pending.**
 Every finding in §2–3 is fixed unless marked otherwise. Regression tests reference `lambda/tests/test_workflows.py`
@@ -145,7 +147,7 @@ Found while deploying the lab and running 7 drills and a real recovery.
 | P-6 | VPC interface endpoints instead of NAT (production; the lab keeps one NAT in the DR AZ) | No internet egress, AZ-independent API access. Not a cost saving at small scale: ~$66–133/month for 7 endpoints vs. ~$43 per NAT | G-07 |
 | P-7 | DRS replication / orchestrator alarms paging an on-call | A stalled source (L-20) or failed drill must be noticed | G-29 |
 | P-8 | Runbooks: drill, recovery, failback, incident containment. Include: decide `allowFenceStop` before a recovery and stop a fenced-but-running old source (L-34); re-run the post-launch action after FSxN has failed over if ONTAP was unreachable (L-33); schedule patch reboots outside drill windows (L-30) | Operators need the fencing and containment steps | — |
-| P-9 | Status page: a separate read-only status function + ONTAP role before sharing it (live mode is validated) | Invoking the orchestrator cannot be limited to `ontap_get` | [status-page](./status-page/README.md#pending) S-1 |
+| P-9 | Status page: a separate read-only status function + ONTAP role before sharing it (live mode is validated) | Invoking the orchestrator cannot be limited to `ontap_get` | [status-page](../../status-page/README.md#pending) S-1 |
 | P-10 | Onboarding pre-flight script: `drs-fsxn:host` tag, agent `--devices`, host record, IAM simulation of the trigger role (L-27), launch template type (L-28) | Each of these failed silently once in the lab | PLAN §6.2 |
 
 ### 4.2 Design limits (accepted / out of scope)
