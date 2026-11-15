@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Onboard an existing EC2 Windows iSCSI server using only the module's outputs:
+#   preflight (abort on any FAIL) -> DRS agent, boot disk only -> host record (register_source)
+#   -> launch settings, launch template and post-launch trigger -> optional first drill.
+# Each step reads the current state first, so a rerun with the same inputs changes nothing.
+set -euo pipefail
+usage() {
+  cat <<USAGE
+Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
+  --instance-id       EC2 instance id of the existing Windows server
+  --hostname          Windows computer name (1-15 letters, digits, hyphens)
+  --iqn               host iSCSI initiator IQN (must start with "iqn.")
+  --cg                ONTAP consistency group (required when the LUNs span several volumes)
+  --settings          extra host-record settings as a JSON object, e.g. '{"allowFenceStop":true}'
+  --fsx-id            FSx for ONTAP file system id         (default: Terraform output fsx_file_system_id)
+  --dr-subnet-id      DR subnet for staging and launch     (default: dr_subnet_id)
+  --isolated-sg-id    isolated security group for launch   (default: isolated_security_group_id)
+  --instance-profile  recovery instance profile name       (default: recovery_instance_profile)
+  --post-launch-doc   post-launch SSM document name        (default: post_launch_document)
+  --function-name     orchestrator Lambda function name    (default: orchestrator_function)
+  --param-prefix      SSM parameter prefix                 (default: param_prefix)
+  --region            AWS region                           (default: REGION, Terraform output, AWS_REGION)
+  --drill             start a first drill (scripts/drs-test.sh drill) after onboarding
+Terraform outputs are read from TF_DIR (default examples/lab; existing servers: TF_DIR=examples/existing).
+USAGE
+}
+bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+[[ $# -gt 0 ]] || { usage >&2; exit 2; }
+
+INSTANCE="" HOST="" IQN="" CG="" SETTINGS="{}" FSX_ID="" DRILL=false
+O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --drill) DRILL=true; shift; continue ;;
+    --instance-id|--hostname|--iqn|--cg|--settings|--fsx-id|--dr-subnet-id|--isolated-sg-id|--instance-profile|\
+    --post-launch-doc|--function-name|--param-prefix|--region)
+      [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
+    *) bad "unknown argument '$1'" ;;
+  esac
+  case "$1" in
+    --instance-id) INSTANCE="$2" ;; --hostname) HOST="$2" ;; --iqn) IQN="$2" ;; --cg) CG="$2" ;;
+    --settings) SETTINGS="$2" ;; --fsx-id) FSX_ID="$2" ;; --dr-subnet-id) O_SUBNET="$2" ;;
+    --isolated-sg-id) O_SG="$2" ;; --instance-profile) O_PROF="$2" ;; --post-launch-doc) O_DOC="$2" ;;
+    --function-name) O_FN="$2" ;; --param-prefix) O_PREFIX="$2" ;; --region) REGION="$2" ;;
+  esac
+  shift 2
+done
+
+# Validate before any AWS call. Values only ever reach aws/jq as separate arguments (argv, jq --arg).
+[[ -n "$INSTANCE" && -n "$HOST" && -n "$IQN" ]] || bad "--instance-id, --hostname and --iqn are required"
+[[ "$INSTANCE" =~ ^i-[0-9a-f]{8,17}$ ]] || bad "invalid instance id '$INSTANCE'"
+[[ "$HOST" =~ ^[A-Za-z0-9-]{1,15}$ ]] || bad "invalid hostname '$HOST' (1-15 letters, digits, hyphens)"
+[[ "$IQN" == iqn.* && "$IQN" =~ ^[A-Za-z0-9.:_-]+$ ]] || bad "invalid IQN '$IQN' (must start with iqn.)"
+[[ -z "$CG" || "$CG" =~ ^[A-Za-z0-9_]+$ ]] || bad "invalid consistency group '$CG' (letters, digits, underscore)"
+jq -e 'type == "object"' <<<"$SETTINGS" >/dev/null 2>&1 || bad "--settings must be a JSON object"
+[[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
+[[ -n "$O_PREFIX" ]] && export DRS_FSXN_PREFIX="$O_PREFIX"
+
+. "$(dirname "$0")/common.sh"
+require_region
+DR_SUBNET_ID="${O_SUBNET:-$(tf_out_opt dr_subnet_id)}"
+ISOLATED_SG_ID="${O_SG:-$(tf_out_opt isolated_security_group_id)}"
+RECOVERY_INSTANCE_PROFILE="${O_PROF:-$(tf_out_opt recovery_instance_profile)}"
+POST_LAUNCH_DOC="${O_DOC:-$(tf_out_opt post_launch_document)}"
+FSX_ID="${FSX_ID:-$(tf_out_opt fsx_file_system_id)}"
+missing=""
+for v in FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID; do
+  [[ -n "${!v}" ]] || missing+=" $v"
+done
+[[ -z "$missing" ]] || die "unresolved:$missing (pass the matching option or set TF_DIR to a deployed example)"
+# Child scripts read the same values (env beats their Terraform defaults).
+export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" HOST SRC="$INSTANCE" \
+  DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC
+HOST_KEY="${HOST^^}"   # the Lambda stores records under the upper-case short name
+
+log "1/4 preflight $INSTANCE ($HOST)"
+pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")
+[[ -n "$CG" ]] && pf+=(--cg "$CG")
+bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || die "preflight reported a FAIL (see above); nothing was changed"
+
+log "2/4 DRS agent (boot disk only)"
+SERVER="$(aws drs describe-source-servers --filters '{}' --output json | jq -c --arg h "${HOST,,}" '
+  [.items[] | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
+    | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0] // empty')"
+if [[ -n "$SERVER" ]]; then
+  read -r SID STATE DISKS < <(jq -r '((.dataReplicationInfo.replicatedDisks // []) | length) as $r
+    | [.sourceServerID, .dataReplicationInfo.dataReplicationState,
+       (if $r > 0 then $r else ((.sourceProperties.disks // []) | length) end)] | @tsv' <<<"$SERVER")
+  (( DISKS <= 1 )) || die "source server $SID replicates $DISKS disks; expected the boot disk only (G-04). Reinstall the agent."
+  log "agent already installed: $SID $STATE, $DISKS replicated disk(s); skipping install"
+else
+  bash "$SCRIPT_DIR/install-drs-agent.sh" "$INSTANCE" "$HOST"
+fi
+
+log "3/4 host record $PREFIX/host/$HOST_KEY"
+settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"
+rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"
+jq -e 'type == "object"' <<<"$rec" >/dev/null 2>&1 || rec='{}'
+# Same merge as register_source: stored record + settings + identity fields.
+want="$(jq -cn --argjson r "$rec" --argjson s "$settings" --arg h "$HOST_KEY" --arg q "$IQN" --arg i "$INSTANCE" \
+  '$r + $s + {hostname: $h, iqn: $q, instanceId: $i}')"
+if jq -en --argjson a "$rec" --argjson b "$want" '$a == $b' >/dev/null; then
+  log "host record unchanged; skipping register_source"
+else
+  invoke_lambda "$(jq -cn --arg h "$HOST" --arg i "$INSTANCE" --arg q "$IQN" --argjson s "$settings" \
+    '{action: "register_source", hostname: $h, instanceId: $i, iqn: $q}
+     + (if $s == {} then {} else {settings: $s} end)')" | jq .
+fi
+
+log "4/4 launch settings, launch template and post-launch trigger"
+bash "$SCRIPT_DIR/configure-drs.sh"
+
+if [[ "$DRILL" == true ]]; then
+  log "first drill"
+  bash "$SCRIPT_DIR/drs-test.sh" drill
+fi
+log "onboarded $HOST ($INSTANCE)"
