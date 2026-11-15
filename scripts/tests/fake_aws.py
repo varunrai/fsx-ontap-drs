@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Stateful fake `aws` CLI for hermetic script tests (no network, no credentials).
+
+Logs every invocation as one line ("service operation args...") to $FAKE_AWS_LOG and keeps
+state in the JSON file $FAKE_AWS_STATE. Read calls return canned JSON shaped like the
+real CLI after the --query the scripts pass; mutating calls update the state so a rerun
+sees the result. Unknown calls exit 99 so a test notices them.
+"""
+import json
+import os
+import sys
+
+HOST = os.environ.get("FAKE_HOST", "APP01")
+IQN = os.environ.get("FAKE_IQN", "iqn.1991-05.com.microsoft:app01")
+SID = "s-0123456789abcdef0"
+LT = "lt-0123456789abcdef0"
+INST = "i-0123456789abcdef0"
+
+
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def out(v):
+    print(v if isinstance(v, str) else json.dumps(v))
+
+
+def main(argv):
+    with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+        f.write(" ".join(argv) + "\n")
+    path = os.environ["FAKE_AWS_STATE"]
+    with open(path) as f:
+        st = json.load(f)
+    svc, op = (argv + ["", ""])[:2]
+    a = argv[2:]
+    q = opt(a, "--query")
+    rc = 0
+
+    if (svc, op) == ("fsx", "describe-file-systems"):
+        out(st["deploy"])
+    elif (svc, op) == ("ssm", "describe-instance-information"):
+        out("Online")
+    elif (svc, op) == ("ssm", "send-command"):
+        text = " ".join(json.loads(opt(a, "--parameters")).get("commands", []))
+        st["cmds"].append(text)
+        if "AwsReplicationWindowsInstaller" in text:
+            st["agent"] = True
+        out(f"cmd-{len(st['cmds'])}")
+    elif (svc, op) == ("ssm", "get-command-invocation"):
+        text = st["cmds"][int(opt(a, "--command-id").split("-")[1]) - 1]
+        if q == "Status":
+            out("Success")
+        elif "Multipath-IO" in text:
+            out("claimed")
+        elif "Get-InitiatorPort" in text:
+            out(IQN)
+        elif "COMPUTERNAME" in text:
+            out(HOST)
+        elif "Test-NetConnection" in text:
+            out("True")
+        else:
+            out("")
+    elif (svc, op) == ("ssm", "get-parameter"):
+        if st["record"] is None:
+            print("An error occurred (ParameterNotFound)", file=sys.stderr)
+            rc = 254
+        else:
+            out(json.dumps(st["record"]))
+    elif (svc, op) == ("drs", "describe-source-servers"):
+        servers = [{"sourceServerID": SID,
+                    "sourceProperties": {"identificationHints": {"hostname": HOST.lower() + ".example.com",
+                                                                 "awsInstanceID": st.get("server_iid", INST)},
+                                         "disks": [{"deviceName": "\\\\?\\PhysicalDrive0", "bytes": 1}]},
+                    "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS",
+                                            "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
+                   ] if st["agent"] else []
+        if q == "items[0].dataReplicationInfo.dataReplicationState":
+            out(servers[0]["dataReplicationInfo"]["dataReplicationState"] if servers else "None")
+        elif q:
+            out("")
+        else:
+            out({"items": servers})
+    elif (svc, op) == ("drs", "describe-replication-configuration-templates"):
+        out({"items": [{"replicationConfigurationTemplateID": "rct-0"}]})
+    elif (svc, op) == ("iam", "get-instance-profile"):
+        out("1")
+    elif (svc, op) == ("drs", "get-replication-configuration"):
+        out({**st["repl"], "sourceServerID": SID})
+    elif (svc, op) == ("drs", "update-replication-configuration"):
+        r = st["repl"]
+        r["stagingAreaSubnetId"] = opt(a, "--staging-area-subnet-id", r["stagingAreaSubnetId"])
+        r["dataPlaneRouting"] = opt(a, "--data-plane-routing", r["dataPlaneRouting"])
+        if "--no-create-public-ip" in a:
+            r["createPublicIP"] = False
+        out({"stagingAreaSubnetId": r["stagingAreaSubnetId"], "dataPlaneRouting": r["dataPlaneRouting"]})
+    elif (svc, op) == ("drs", "get-launch-configuration"):
+        out(LT if q == "ec2LaunchTemplateID" else {**st["launch_cfg"], "ec2LaunchTemplateID": LT,
+                                                   "sourceServerID": SID})
+    elif (svc, op) == ("drs", "update-launch-configuration"):
+        c = st["launch_cfg"]
+        for flag, key, val in (("--no-copy-private-ip", "copyPrivateIp", False), ("--copy-tags", "copyTags", True),
+                               ("--post-launch-enabled", "postLaunchEnabled", True)):
+            if flag in a:
+                c[key] = val
+        c["launchDisposition"] = opt(a, "--launch-disposition", c.get("launchDisposition"))
+        c["targetInstanceTypeRightSizingMethod"] = opt(a, "--target-instance-type-right-sizing-method",
+                                                       c.get("targetInstanceTypeRightSizingMethod"))
+        out(c)
+    elif (svc, op) == ("ec2", "describe-instances"):
+        out("t3.large")
+    elif (svc, op) == ("ec2", "describe-launch-template-versions"):
+        data = st["lt_data"]
+        out(data if q == "LaunchTemplateVersions[0].LaunchTemplateData"
+            else {"LaunchTemplateVersions": [{"VersionNumber": st["lt_version"], "LaunchTemplateData": data}]})
+    elif (svc, op) == ("ec2", "create-launch-template-version"):
+        st["lt_version"] += 1
+        st["lt_pending"] = {**st["lt_data"], **json.loads(opt(a, "--launch-template-data"))}
+        out(str(st["lt_version"]))
+    elif (svc, op) == ("ec2", "modify-launch-template"):
+        st["lt_data"] = st.pop("lt_pending")
+        out({})
+    elif (svc, op) == ("drs", "list-launch-actions"):
+        out(st["actions"] if q else {"items": st["actions"]})
+    elif (svc, op) == ("drs", "put-launch-action"):
+        act = {"actionId": opt(a, "--action-id"), "actionCode": opt(a, "--action-code"),
+               "actionVersion": opt(a, "--action-version"), "active": "--active" in a,
+               "optional": "--optional" in a, "order": int(opt(a, "--order")), "category": opt(a, "--category"),
+               "name": opt(a, "--name"), "type": "SSM_COMMAND", "parameters": {}}
+        st["actions"] = [x for x in st["actions"] if x["actionId"] != act["actionId"]] + [act]
+        out(act)
+    elif (svc, op) == ("drs", "start-recovery"):
+        out("drsjob-0")
+    elif (svc, op) == ("drs", "describe-jobs"):
+        out("COMPLETED" if q == "items[0].status" else [{"action": "FSxN attach LUNs", "status": "SUCCEEDED"}])
+    elif (svc, op) == ("drs", "describe-job-log-items"):
+        out("i-0bbbbbbbbbbbbbbbb")
+    elif (svc, op) == ("lambda", "invoke"):
+        p = json.loads(opt(a, "--payload"))
+        act = p.get("action")
+        if act == "ontap_get" and p["path"].endswith("lun-maps"):
+            r = {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01",
+                              "initiators": [{"name": IQN}]}} for v in ("data", "log")]}
+        elif act == "ontap_get" and "consistency-groups" in p["path"]:
+            r = {"records": [{"name": "cg_app01", "volumes": [{"name": "app01_data"}, {"name": "app01_log"}]}]}
+        elif act == "ontap_get" and "interfaces" in p["path"]:
+            r = {"records": [{"ip": {"address": "198.51.100.10"}}, {"ip": {"address": "198.51.100.11"}}]}
+        elif act == "register_source":
+            rec = dict(st["record"] or {})
+            merged = {**rec, **(p.get("settings") or {}), "hostname": p["hostname"].split(".")[0].upper(),
+                      "iqn": p["iqn"], "instanceId": p["instanceId"]}
+            st["record"] = merged
+            r = {"host": merged}
+        else:
+            r = {}
+        with open(a[-1], "w") as f:
+            json.dump(r, f)
+        out({"StatusCode": 200})
+    else:
+        print(f"fake aws: unhandled call: {' '.join(argv)}", file=sys.stderr)
+        rc = 99
+
+    with open(path, "w") as f:
+        json.dump(st, f)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

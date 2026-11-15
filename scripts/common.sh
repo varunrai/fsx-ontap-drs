@@ -87,3 +87,23 @@ source_server_id() { # by hostname hint (case-insensitive, FQDN or short name), 
     [.items[] | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
       | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0].sourceServerID // empty'
 }
+
+source_server_by_instance() { # by EC2 instance id (unique), excluding disconnected servers
+  aws drs describe-source-servers --filters '{}' --output json | jq -r --arg i "$1" '
+    [.items[] | select(.sourceProperties.identificationHints.awsInstanceID == $i)
+      | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0].sourceServerID // empty'
+}
+
+ensure_replication_settings() { # <source-server-id> <dr-subnet-id>: staging in the DR subnet, private routing, no public IP
+  local cur
+  cur="$(aws drs get-replication-configuration --source-server-id "$1" --output json)"
+  if jq -e --arg s "$2" '.stagingAreaSubnetId == $s and .dataPlaneRouting == "PRIVATE_IP" and .createPublicIP == false' \
+      <<<"$cur" >/dev/null; then
+    log "replication settings already set ($1: staging $2, private routing)"; return 0
+  fi
+  log "per-server replication settings: staging in the DR subnet, private routing ($1)"
+  aws drs update-replication-configuration --source-server-id "$1" \
+    --staging-area-subnet-id "$2" --data-plane-routing PRIVATE_IP --no-create-public-ip \
+    --associate-default-security-group --replication-server-instance-type t3.medium \
+    --default-large-staging-disk-type GP3 --query '{staging:stagingAreaSubnetId,routing:dataPlaneRouting}' --output json
+}

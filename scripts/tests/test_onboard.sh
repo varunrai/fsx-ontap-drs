@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Hermetic tests for scripts/onboard.sh and the generalised install-drs-agent.sh / configure-drs.sh /
+# drs-test.sh. A stateful fake `aws` (tests/fake_aws.py) and a fake `terraform` sit first on PATH;
+# no AWS credentials or network are used. Every aws invocation is logged and asserted on.
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/tf" "$T/actions"
+ln -s "$ROOT/scripts/tests/fake_aws.py" "$T/bin/aws"
+# Module outputs only (examples/existing); lab-only outputs are served when FAKE_TF_LAB=1.
+cat >"$T/bin/terraform" <<'STUB'
+#!/usr/bin/env bash
+case "${@: -1}" in
+  region) printf us-east-1 ;; orchestrator_function) printf drs-fsxn-orchestrator ;; param_prefix) printf /drs-fsxn ;;
+  dr_subnet_id) printf subnet-0aaaaaaaaaaaaaaaa ;; isolated_security_group_id) printf sg-0bbbbbbbbbbbbbbbb ;;
+  recovery_instance_profile) printf drs-fsxn-recovery ;; post_launch_document) printf drs-fsxn-post-launch ;;
+  fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;
+  source_instance_id) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf i-0123456789abcdef0 || exit 1 ;;
+  source_hostname) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf APP01 || exit 1 ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$T/bin/terraform"
+
+INST=i-0123456789abcdef0 IQN=iqn.1991-05.com.microsoft:app01
+ARGS=(--instance-id "$INST" --hostname APP01 --iqn "$IQN" --cg cg_app01)
+LOG="$T/aws.log" STATE="$T/state.json"
+FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
+  "launch_cfg":{"copyPrivateIp":true,"copyTags":false,"launchDisposition":"STOPPED","targetInstanceTypeRightSizingMethod":"BASIC","postLaunchEnabled":false},
+  "lt_data":{"InstanceType":"c5.xlarge","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0cccccccccccccccc","Groups":["sg-0dddddddddddddddd"]}]},
+  "lt_version":1,"actions":[],
+  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true}}'
+ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,
+  "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
+  "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
+  "lt_data":{"InstanceType":"t3.large","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0aaaaaaaaaaaaaaaa","Groups":["sg-0bbbbbbbbbbbbbbbb"],"AssociatePublicIpAddress":false}],
+    "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
+  "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
+    "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
+  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false}}'
+MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ssm send-command .*AwsReplicationWindowsInstaller)'
+
+reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; }
+run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
+  timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
+    FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
+  RC=$?
+}
+fail=0
+ok() { echo "PASS $1"; }
+bad() { echo "FAIL $1"; sed 's/^/    | /' "$T/out" | tail -n 25; fail=1; }
+line_of() { grep -nE -m1 -- "$1" "$LOG" | cut -d: -f1; }
+no_mutations() { ! grep -qE "$MUTATING" "$LOG"; }
+
+# (a) --help
+reset "$FRESH"; run onboard.sh --help
+[[ $RC -eq 0 ]] && grep -q 'Usage:' "$T/out" && [[ ! -s "$LOG" ]] && ok "--help exits 0 with usage" || bad "--help (rc=$RC)"
+
+# (b) argument validation: exit 2 before any AWS call
+check_usage() { # name args...
+  reset "$FRESH"; run onboard.sh "${@:2}"
+  [[ $RC -eq 2 && ! -s "$LOG" ]] && ok "$1 exits 2, no aws call" || bad "$1 (rc=$RC, aws calls: $(wc -l <"$LOG"))"
+}
+check_usage "no args"
+check_usage "invalid instance id" --instance-id i-xyz --hostname APP01 --iqn "$IQN"
+check_usage "instance id with injection" --instance-id "i-0123456789abcdef0;ls" --hostname APP01 --iqn "$IQN"
+check_usage "hostname too long" --instance-id "$INST" --hostname ABCDEFGHIJKLMNOP --iqn "$IQN"
+check_usage "hostname with quote" --instance-id "$INST" --hostname "APP'01" --iqn "$IQN"
+check_usage "iqn without iqn. prefix" --instance-id "$INST" --hostname APP01 --iqn eui.0123
+check_usage "cg with injection" "${ARGS[@]:0:6}" --cg "cg'; Remove-Item C:\\"
+check_usage "missing hostname" --instance-id "$INST" --iqn "$IQN"
+check_usage "flag without value" --instance-id "$INST" --hostname APP01 --iqn
+check_usage "unknown flag" "${ARGS[@]}" --bogus x
+check_usage "settings not an object" "${ARGS[@]}" --settings '[1]'
+reset "$FRESH"; run preflight.sh i-nothex --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 2 && ! -s "$LOG" ]] && ok "preflight rejects invalid instance id" || bad "preflight invalid instance id (rc=$RC)"
+
+# (c) fully onboarded canned state: exit 0, no mutating call
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
+if [[ $RC -eq 0 ]] && no_mutations && grep -q 'fsx describe-file-systems' "$LOG"; then ok "onboarded state: rerun exits 0, no mutating calls"
+else bad "onboarded state (rc=$RC): $(grep -E "$MUTATING" "$LOG" | cut -c1-80 | tr '\n' ';')"; fi
+[[ "$(jq -r .lt_version "$STATE")" == 2 ]] && ok "onboarded state: no new launch template version" || bad "launch template version changed"
+
+# (d) preflight fail aborts before any mutating call
+reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && no_mutations && grep -q 'fsx_multi_az *FAIL' "$T/out" \
+  && ok "preflight fail aborts (rc=$RC), no mutating calls" || bad "preflight fail (rc=$RC)"
+
+# (e) fresh state: mutating calls in order preflight -> agent -> register_source -> launch template/trigger
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+p=$(line_of '^fsx describe-file-systems'); i=$(line_of 'ssm send-command .*AwsReplicationWindowsInstaller')
+r=$(line_of 'lambda invoke .*register_source'); u=$(line_of '^drs update-launch-configuration')
+c=$(line_of '^ec2 create-launch-template-version'); m=$(line_of '^ec2 modify-launch-template')
+a=$(line_of '^drs put-launch-action')
+if [[ $RC -eq 0 && -n "$p" && -n "$i" && -n "$r" && -n "$u" && -n "$c" && -n "$m" && -n "$a" ]] \
+   && (( p < i && i < r && r < u && u < c && c < m && m < a )); then ok "fresh state: order preflight($p) agent($i) register($r) launch($u,$c,$m) trigger($a)"
+else bad "fresh order (rc=$RC p=$p i=$i r=$r u=$u c=$c m=$m a=$a)"; fi
+grep -q -- '--devices' "$LOG" && ! grep -E 'ssm send-command' "$LOG" | grep -q 'APP01\|cg_app01\|iqn\.' \
+  && ok "user values never reach PowerShell source" || bad "user value in PowerShell source"
+jq -e '.lt_data.NetworkInterfaces[0].SubnetId == "subnet-0aaaaaaaaaaaaaaaa" and .lt_data.NetworkInterfaces[0].Groups == ["sg-0bbbbbbbbbbbbbbbb"]
+  and .lt_data.IamInstanceProfile.Name == "drs-fsxn-recovery" and .record.consistencyGroup == "cg_app01"
+  and (.actions | length) == 1 and .actions[0].actionCode == "drs-fsxn-post-launch"' "$STATE" >/dev/null \
+  && ok "fresh state: module outputs used (no lab outputs available)" || bad "fresh state result $(cat "$STATE")"
+
+# (f) rerun after the fresh run: idempotent
+: >"$LOG"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && no_mutations && [[ "$(jq -r .lt_version "$STATE")" == 2 && "$(jq '.actions|length' "$STATE")" == 1 ]] \
+  && ok "second run after fresh: exits 0, no mutating calls" || bad "second run (rc=$RC): $(grep -E "$MUTATING" "$LOG" | cut -c1-80 | tr '\n' ';')"
+
+# (g) a changed setting updates only the host record
+: >"$LOG"; run onboard.sh "${ARGS[@]}" --settings '{"allowFenceStop":true}'
+[[ $RC -eq 0 && $(grep -cE "$MUTATING" "$LOG") -eq 1 ]] && grep -q 'register_source' "$LOG" \
+  && ok "changed setting: only register_source is called" || bad "changed setting (rc=$RC)"
+
+# (h) overrides beat Terraform outputs; --drill runs drs-test.sh drill
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}" --isolated-sg-id sg-0eeeeeeeeeeeeeeee --drill
+[[ $RC -eq 0 ]] && grep -q 'create-launch-template-version.*sg-0eeeeeeeeeeeeeeee' "$LOG" \
+  && grep -q '^drs start-recovery --is-drill' "$LOG" && ok "--isolated-sg-id override and --drill" || bad "override/drill (rc=$RC)"
+
+# (i) lab scripts keep working with no arguments when TF_DIR has lab outputs
+reset "$FRESH"; EXTRA_ENV="FAKE_TF_LAB=1" run install-drs-agent.sh
+r1=$RC; EXTRA_ENV="FAKE_TF_LAB=1" run configure-drs.sh
+[[ $r1 -eq 0 && $RC -eq 0 ]] && grep -q "ssm send-command --instance-ids $INST" "$LOG" \
+  && grep -q 'update-replication-configuration .*subnet-0aaaaaaaaaaaaaaaa' "$LOG" && grep -q '^drs put-launch-action' "$LOG" \
+  && ok "lab path: install-drs-agent.sh and configure-drs.sh with no args" || bad "lab path (rc=$r1/$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
+[[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill' "$LOG" && ok "lab path: drs-test.sh drill" || bad "drs-test lab (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
+[[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
+
+# Fix round 1 / finding 1: a server with the same hostname but another instance id is ambiguous
+reset "$(jq -c '.server_iid = "i-0cccccccccccccccc"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && no_mutations && grep -q 'i-0cccccccccccccccc' "$T/out" && grep -q "$INST" "$T/out" && grep -qi ambiguous "$T/out" \
+  && ok "same hostname, other instance id: aborts (rc=$RC) before any mutating call" || bad "ambiguous hostname (rc=$RC)"
+
+# Finding 2: replication settings are enforced even when the agent install is skipped
+reset "$(jq -c '.repl = {stagingAreaSubnetId:"subnet-0cccccccccccccccc",dataPlaneRouting:"PUBLIC_IP",createPublicIP:true}' <<<"$ONBOARDED")"
+run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -cE "$MUTATING" "$LOG") -eq 1 && $(grep -c '^drs update-replication-configuration' "$LOG") -eq 1 ]] \
+  && ! grep -q AwsReplicationWindowsInstaller "$LOG" && grep -q 'update-replication-configuration .*subnet-0aaaaaaaaaaaaaaaa.*PRIVATE_IP' "$LOG" \
+  && ok "agent present, replication settings differ: one update-replication-configuration, no install" || bad "replication fix (rc=$RC)"
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && grep -q '^drs get-replication-configuration' "$LOG" && ! grep -q '^drs update-replication-configuration' "$LOG" \
+  && ok "replication settings already correct: read, no update" || bad "replication already correct (rc=$RC)"
+
+# Finding 3: generic HOST/SRC from the environment are ignored (Terraform default stays)
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run configure-drs.sh
+[[ $RC -eq 0 ]] && ! grep -q 'i-0dddddddddddddddd' "$LOG" && ok "configure-drs.sh ignores exported HOST/SRC" || bad "configure-drs HOST env (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run drs-test.sh drill
+[[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill --source-servers sourceServerID=s-0123456789abcdef0' "$LOG" \
+  && ok "drs-test.sh ignores exported HOST" || bad "drs-test HOST env (rc=$RC)"
+reset "$FRESH"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run install-drs-agent.sh
+[[ $RC -eq 0 ]] && grep -q "ssm send-command --instance-ids $INST" "$LOG" && ok "install-drs-agent.sh ignores exported HOST/SRC" \
+  || bad "install HOST env (rc=$RC)"
+
+exit $fail

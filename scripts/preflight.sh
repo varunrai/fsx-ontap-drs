@@ -14,6 +14,7 @@ USAGE
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -ge 1 && "$1" != -* ]] || { usage >&2; exit 2; }
 INSTANCE="$1"; shift
+[[ "$INSTANCE" =~ ^i-[0-9a-f]{8,17}$ ]] || { echo "invalid instance id '$INSTANCE'" >&2; usage >&2; exit 2; }
 FSX_ID="" CG="" IQN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
