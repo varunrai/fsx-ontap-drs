@@ -1,5 +1,6 @@
 resource "aws_sns_topic" "alerts" {
   name = "${var.name_prefix}-alerts"
+  tags = local.tags
 }
 
 resource "aws_sns_topic_subscription" "email" {
@@ -19,6 +20,7 @@ resource "aws_cloudwatch_event_rule" "instance_terminated" {
     "detail-type" = ["EC2 Instance State-change Notification"]
     detail        = { state = ["terminated"] }
   })
+  tags = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "instance_terminated" {
@@ -30,6 +32,7 @@ resource "aws_cloudwatch_event_rule" "sweep" {
   name                = "${var.name_prefix}-drill-sweep"
   description         = "Daily sweep of orphaned/expired FSxN drill clones"
   schedule_expression = "rate(1 day)"
+  tags                = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "sweep" {
@@ -62,4 +65,5 @@ resource "aws_cloudwatch_metric_alarm" "orchestrator_errors" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
+  tags                = local.tags
 }

@@ -1,0 +1,54 @@
+output "orchestrator_function" {
+  description = "Orchestrator Lambda name."
+  value       = aws_lambda_function.orchestrator.function_name
+}
+
+output "param_prefix" {
+  description = "SSM Parameter Store prefix for host records (<prefix>/host/<HOST>)."
+  value       = local.param_prefix
+}
+
+output "post_launch_document" {
+  description = "SSM Command document to register as the DRS post-launch action."
+  value       = aws_ssm_document.post_launch_trigger.name
+}
+
+output "attach_luns_document" {
+  description = "SSM Automation document that attaches the LUNs (started by the post-launch trigger)."
+  value       = aws_ssm_document.attach_luns.name
+}
+
+output "isolated_security_group_id" {
+  description = "Isolated SG (HTTPS only) to set as the DRS launch template default."
+  value       = aws_security_group.isolated.id
+}
+
+output "drill_security_group_id" {
+  description = "Drill iSCSI SG added by the orchestrator to drill instances (status page)."
+  value       = aws_security_group.drill_iscsi.id
+}
+
+output "recovery_instance_profile" {
+  description = "Instance profile for the DRS launch template."
+  value       = aws_iam_instance_profile.recovery.name
+}
+
+output "drs_operator_policy_arn" {
+  description = "Attach to identities that start DRS drills/recoveries."
+  value       = aws_iam_policy.drs_operator.arn
+}
+
+output "sns_topic_arn" {
+  description = "SNS topic for fail-closed and drill alerts."
+  value       = aws_sns_topic.alerts.arn
+}
+
+output "dr_subnet_id" {
+  description = "Subnet in the DR AZ for the DRS launch template and staging area (pass-through of the input)."
+  value       = var.dr_subnet_id
+}
+
+output "disk_report_policy_json" {
+  description = "IAM policy JSON that lets a source server publish its status-page disk report (<prefix>/disks/*). Attach it to the source servers' instance role."
+  value       = data.aws_iam_policy_document.disk_report.json
+}

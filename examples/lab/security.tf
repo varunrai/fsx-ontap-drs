@@ -12,22 +12,13 @@ resource "aws_security_group" "fsxn" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
-  for_each                     = { app = aws_security_group.app.id, drill = aws_security_group.drill_iscsi.id }
+  for_each                     = { app = aws_security_group.app.id }
   security_group_id            = aws_security_group.fsxn.id
   referenced_security_group_id = each.value
   ip_protocol                  = "tcp"
   from_port                    = 3260
   to_port                      = 3260
   description                  = "iSCSI from ${each.key}"
-}
-
-resource "aws_vpc_security_group_ingress_rule" "fsxn_mgmt_lambda" {
-  security_group_id            = aws_security_group.fsxn.id
-  referenced_security_group_id = aws_security_group.lambda.id
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
-  description                  = "ONTAP REST from orchestrator Lambda"
 }
 
 resource "aws_vpc_security_group_egress_rule" "fsxn_all" {
@@ -59,52 +50,4 @@ resource "aws_vpc_security_group_ingress_rule" "app_rdp" {
   from_port         = 3389
   to_port           = 3389
   description       = "RDP from admin"
-}
-
-resource "aws_security_group" "isolated" {
-  name        = "${var.name_prefix}-dr-isolated"
-  description = "DRS launch default: HTTPS only (SSM, AWS APIs). No iSCSI, AD or app access."
-  vpc_id      = aws_vpc.lab.id
-  tags        = { Name = "${var.name_prefix}-dr-isolated" }
-}
-
-resource "aws_vpc_security_group_egress_rule" "isolated_https" {
-  security_group_id = aws_security_group.isolated.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "SSM, DRS and AWS APIs"
-}
-
-resource "aws_security_group" "drill_iscsi" {
-  name        = "${var.name_prefix}-drill-iscsi"
-  description = "Added by the orchestrator to drill instances after the IQN change: iSCSI to FSxN only"
-  vpc_id      = aws_vpc.lab.id
-  tags        = { Name = "${var.name_prefix}-drill-iscsi" }
-}
-
-resource "aws_vpc_security_group_egress_rule" "drill_iscsi" {
-  security_group_id            = aws_security_group.drill_iscsi.id
-  referenced_security_group_id = aws_security_group.fsxn.id
-  ip_protocol                  = "tcp"
-  from_port                    = 3260
-  to_port                      = 3260
-  description                  = "iSCSI to FSxN"
-}
-
-resource "aws_security_group" "lambda" {
-  name        = "${var.name_prefix}-orchestrator"
-  description = "Orchestrator Lambda"
-  vpc_id      = aws_vpc.lab.id
-  tags        = { Name = "${var.name_prefix}-orchestrator" }
-}
-
-resource "aws_vpc_security_group_egress_rule" "lambda_https" {
-  security_group_id = aws_security_group.lambda.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  description       = "ONTAP REST and AWS APIs"
 }

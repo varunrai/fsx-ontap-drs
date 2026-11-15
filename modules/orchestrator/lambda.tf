@@ -1,18 +1,20 @@
 data "archive_file" "orchestrator" {
   type        = "zip"
-  source_dir  = "${path.module}/../lambda/src"
+  source_dir  = "${path.module}/../../src/orchestrator"
   output_path = "${path.module}/.build/orchestrator.zip"
-  excludes    = ["drs_fsxn/__pycache__"]
+  excludes    = ["tests", "drs_fsxn/__pycache__"]
 }
 
 resource "aws_cloudwatch_log_group" "orchestrator" {
   name              = "/aws/lambda/${var.name_prefix}-orchestrator"
   retention_in_days = 30
+  tags              = local.tags
 }
 
 resource "aws_cloudwatch_log_group" "guest" {
   name              = "/${var.name_prefix}/guest-attach"
   retention_in_days = 30
+  tags              = local.tags
 }
 
 resource "aws_lambda_function" "orchestrator" {
@@ -27,16 +29,16 @@ resource "aws_lambda_function" "orchestrator" {
   memory_size = 256
 
   vpc_config {
-    subnet_ids         = aws_subnet.private[*].id
+    subnet_ids         = var.lambda_subnet_ids
     security_group_ids = [aws_security_group.lambda.id]
   }
 
   environment {
     variables = {
-      ONTAP_HOST                  = local.ontap_management_ip
-      ONTAP_SECRET_ARN            = aws_secretsmanager_secret.ontap.arn
-      ONTAP_VERIFY_TLS            = "false"
-      SVM_NAME                    = aws_fsx_ontap_storage_virtual_machine.svm.name
+      ONTAP_HOST                  = var.fsxn_management_ip
+      ONTAP_SECRET_ARN            = var.ontap_secret_arn
+      ONTAP_VERIFY_TLS            = tostring(var.ontap_verify_tls)
+      SVM_NAME                    = var.svm_name
       PARAM_PREFIX                = local.param_prefix
       QOS_POLICY_NAME             = "drs_drill_qos"
       QOS_MAX_IOPS                = tostring(var.drill_qos_max_iops)
@@ -44,11 +46,13 @@ resource "aws_lambda_function" "orchestrator" {
       DRILL_TTL_HOURS             = tostring(var.drill_ttl_hours)
       ISOLATED_SECURITY_GROUP_IDS = aws_security_group.isolated.id
       DRILL_SECURITY_GROUP_IDS    = join(",", [aws_security_group.isolated.id, aws_security_group.drill_iscsi.id])
-      RECOVERY_SECURITY_GROUP_IDS = aws_security_group.app.id
+      RECOVERY_SECURITY_GROUP_IDS = join(",", var.recovery_security_group_ids)
       SNS_TOPIC_ARN               = aws_sns_topic.alerts.arn
       FENCE_WAIT_SECONDS          = "240"
     }
   }
+
+  tags = local.tags
 
   depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc]
 }
