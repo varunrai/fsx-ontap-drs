@@ -17,8 +17,18 @@ installed and AWS credentials for the target account. The scripts reach the serv
   for the exact installer call). `onboard.sh` installs the agent over SSM and cannot do it for such a server.
 - **MPIO claims iSCSI devices** (Multipath-IO installed, iSCSI bus type claimed by the Microsoft DSM).
 - The host IQN is mapped to its LUNs in an ONTAP igroup. One host per IQN; shared igroups and WSFC are unsupported.
-- Tag the instance `drs-fsxn:host=<HOSTNAME>` (the computer name, upper case). The scripts do not set this
-  tag. The orchestrator will only stop an instance that carries it, and the disk-report association targets it.
+- Tag the instance `drs-fsxn:host=<HOSTNAME>` (the computer name, upper case short name by convention):
+  ```bash
+  aws ec2 create-tags --resources i-0123456789abcdef0 --tags Key=drs-fsxn:host,Value=<HOSTNAME>
+  ```
+  The orchestrator's IAM role may stop an instance only if it carries this tag key (any value), and the
+  disk-report association targets it. `scripts/onboard.sh` and `scripts/preflight.sh` do **not** set or check
+  this tag today. If it is missing and, in a real recovery with `allowFenceStop=true`, the old source is still
+  running with iSCSI sessions, the stop is denied, Prepare fails and DRS marks the post-launch action failed;
+  production is unchanged and the recovery instance stays isolated (fail closed), but the recovery does not
+  complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and
+  the IQN rotation still fences it. See [safety-model.md](./safety-model.md#fail-closed-rules). A code fix
+  (onboarding sets the tag) is planned and this paragraph will be updated then.
 
 **FSx for NetApp ONTAP**
 - **Multi-AZ** deployment (`preflight` fails on anything else), in the same Region as the DR target.

@@ -43,9 +43,18 @@ and the DRS agent replicates only the boot disk (G-04).
 - Unknown or contradictory mode: nothing is attached, the instance stays isolated, the action fails and
   DRS marks the launch action failed.
 - Several volumes without an ONTAP consistency group: a drill does not start (G-09).
-- Recovery with live sessions from a running old source: fails unless the host record sets `allowFenceStop`;
-  then the old source is force-stopped before the IQN is rotated. Sessions from an instance EC2 reports as
-  stopped or terminated are stale and ignored (L-22).
+- Recovery with live sessions from a running old source: fails closed unless `allowFenceStop` is true, either
+  in the host record or as the `AllowFenceStop` Automation parameter (an explicit value overrides the host
+  record; `default` defers to it). When it is true, the old source is force-stopped before the IQN is rotated.
+  IAM allows that stop only on instances tagged `drs-fsxn:host` (any value; by convention the upper-case
+  short host name, for example `drs-fsxn:host=APP01`). `scripts/onboard.sh` and `scripts/preflight.sh` do not
+  set or check this tag today, so for an existing server it is a manual prerequisite
+  ([onboarding.md](./onboarding.md#prerequisites)). If the tag is missing and the old source is still running
+  with sessions, the stop is denied (AccessDenied), Prepare fails, the Automation fails and DRS marks the
+  action failed: production is unchanged and the recovery instance stays isolated, but that recovery does not
+  complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and
+  the IQN rotation still fences it. Sessions from an instance EC2 reports as stopped or terminated are stale
+  and ignored (L-22). A code fix (onboarding sets the tag) is planned and this paragraph will be updated then.
 - `verify_sessions` sees an IQN other than the assigned one: the instance is re-isolated and the action fails.
 - A failure only ever isolates DRS recovery instances. Calls for a source or production instance are rejected
   (B-22).
