@@ -14,6 +14,7 @@ HOST = os.environ.get("FAKE_HOST", "APP01")
 IQN = os.environ.get("FAKE_IQN", "iqn.1991-05.com.microsoft:app01")
 SID = "s-0123456789abcdef0"
 LT = "lt-0123456789abcdef0"
+INST = "i-0123456789abcdef0"
 
 
 def opt(args, name, default=None):
@@ -67,7 +68,8 @@ def main(argv):
             out(json.dumps(st["record"]))
     elif (svc, op) == ("drs", "describe-source-servers"):
         servers = [{"sourceServerID": SID,
-                    "sourceProperties": {"identificationHints": {"hostname": HOST.lower() + ".example.com"},
+                    "sourceProperties": {"identificationHints": {"hostname": HOST.lower() + ".example.com",
+                                                                 "awsInstanceID": st.get("server_iid", INST)},
                                          "disks": [{"deviceName": "\\\\?\\PhysicalDrive0", "bytes": 1}]},
                     "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS",
                                             "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
@@ -82,8 +84,15 @@ def main(argv):
         out({"items": [{"replicationConfigurationTemplateID": "rct-0"}]})
     elif (svc, op) == ("iam", "get-instance-profile"):
         out("1")
+    elif (svc, op) == ("drs", "get-replication-configuration"):
+        out({**st["repl"], "sourceServerID": SID})
     elif (svc, op) == ("drs", "update-replication-configuration"):
-        out({})
+        r = st["repl"]
+        r["stagingAreaSubnetId"] = opt(a, "--staging-area-subnet-id", r["stagingAreaSubnetId"])
+        r["dataPlaneRouting"] = opt(a, "--data-plane-routing", r["dataPlaneRouting"])
+        if "--no-create-public-ip" in a:
+            r["createPublicIP"] = False
+        out({"stagingAreaSubnetId": r["stagingAreaSubnetId"], "dataPlaneRouting": r["dataPlaneRouting"]})
     elif (svc, op) == ("drs", "get-launch-configuration"):
         out(LT if q == "ec2LaunchTemplateID" else {**st["launch_cfg"], "ec2LaunchTemplateID": LT,
                                                    "sourceServerID": SID})

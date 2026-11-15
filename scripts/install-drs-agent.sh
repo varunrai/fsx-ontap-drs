@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Install the AWS Replication Agent on the source, replicating ONLY the boot disk (G-04).
 # Usage: install-drs-agent.sh [instance-id] [hostname]
-# Inputs: argument > env (SRC, HOST, DR_SUBNET_ID) > Terraform output in TF_DIR (lab defaults).
+# Inputs: argument > env (DRS_FSXN_SRC, DRS_FSXN_HOST, DR_SUBNET_ID) > Terraform output in TF_DIR (lab defaults).
+# Generic HOST/SRC from the environment are ignored (shells and containers export HOST).
 . "$(dirname "$0")/common.sh"
 
-SRC="${1:-${SRC:-$(tf_out source_instance_id)}}"
-HOST="${2:-${HOST:-$(tf_out source_hostname)}}"
+SRC="${1:-${DRS_FSXN_SRC:-$(tf_out source_instance_id)}}"
+HOST="${2:-${DRS_FSXN_HOST:-$(tf_out source_hostname)}}"
 DR_SUBNET_ID="${DR_SUBNET_ID:-$(tf_out dr_subnet_id)}"
 [[ "$SRC" =~ ^i-[0-9a-f]{8,17}$ ]] || die "invalid instance id '$SRC'"
 require_region
@@ -44,17 +45,13 @@ run_ps "$SRC" "$PS"
 
 log "waiting for the source server to register"
 for i in $(seq 1 30); do
-  SID="$(source_server_id "$HOST")"
+  SID="$(source_server_by_instance "$SRC")"
   [[ -n "$SID" ]] && break
   sleep 20
 done
-[[ -n "$SID" ]] || die "source server did not register with DRS"
+[[ -n "$SID" ]] || die "source server for $SRC ($HOST) did not register with DRS"
 
-log "per-server replication settings: staging in the DR subnet, private routing ($SID)"
-aws drs update-replication-configuration --source-server-id "$SID" \
-  --staging-area-subnet-id "$DR_SUBNET_ID" --data-plane-routing PRIVATE_IP --no-create-public-ip \
-  --associate-default-security-group --replication-server-instance-type t3.medium \
-  --default-large-staging-disk-type GP3 --query '{staging:stagingAreaSubnetId,routing:dataPlaneRouting}' --output json
+ensure_replication_settings "$SID" "$DR_SUBNET_ID"
 
 log "verify replicated disks (expect exactly 1)"
 aws drs describe-source-servers --filters "{\"sourceServerIDs\":[\"$SID\"]}" \

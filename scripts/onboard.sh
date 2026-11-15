@@ -71,7 +71,7 @@ for v in FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LA
 done
 [[ -z "$missing" ]] || die "unresolved:$missing (pass the matching option or set TF_DIR to a deployed example)"
 # Child scripts read the same values (env beats their Terraform defaults).
-export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" HOST SRC="$INSTANCE" \
+export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" DRS_FSXN_HOST="$HOST" DRS_FSXN_SRC="$INSTANCE" \
   DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC
 HOST_KEY="${HOST^^}"   # the Lambda stores records under the upper-case short name
 
@@ -81,18 +81,32 @@ pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")
 bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || die "preflight reported a FAIL (see above); nothing was changed"
 
 log "2/4 DRS agent (boot disk only)"
-SERVER="$(aws drs describe-source-servers --filters '{}' --output json | jq -c --arg h "${HOST,,}" '
-  [.items[] | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
-    | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0] // empty')"
+# Match on the EC2 instance id (unique). A live server with the same short hostname but another
+# instance id would share the host record key and the hostname lookups of the other scripts: abort.
+SERVERS="$(aws drs describe-source-servers --filters '{}' --output json | jq -c --arg h "${HOST,,}" --arg i "$INSTANCE" '
+  [.items[] | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")
+    | ((.dataReplicationInfo.replicatedDisks // []) | length) as $r
+    | {sid: .sourceServerID, iid: (.sourceProperties.identificationHints.awsInstanceID // ""),
+       host: ((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]),
+       state: .dataReplicationInfo.dataReplicationState,
+       disks: (if $r > 0 then $r else ((.sourceProperties.disks // []) | length) end)}
+    | select(.iid == $i or .host == $h)]')"
+OTHER="$(jq -r --arg i "$INSTANCE" '[.[] | select(.iid != $i)] | .[0] // empty
+  | "\(.sid) (instance \(if .iid == "" then "unknown" else .iid end))"' <<<"$SERVERS")"
+[[ -z "$OTHER" ]] || die "hostname $HOST is ambiguous: DRS source server $OTHER already uses it, not $INSTANCE. Rename the host or disconnect the other source server first."
+SERVER="$(jq -c '.[0] // empty' <<<"$SERVERS")"
 if [[ -n "$SERVER" ]]; then
-  read -r SID STATE DISKS < <(jq -r '((.dataReplicationInfo.replicatedDisks // []) | length) as $r
-    | [.sourceServerID, .dataReplicationInfo.dataReplicationState,
-       (if $r > 0 then $r else ((.sourceProperties.disks // []) | length) end)] | @tsv' <<<"$SERVER")
+  read -r SID STATE DISKS < <(jq -r '[.sid, .state, .disks] | @tsv' <<<"$SERVER")
   (( DISKS <= 1 )) || die "source server $SID replicates $DISKS disks; expected the boot disk only (G-04). Reinstall the agent."
   log "agent already installed: $SID $STATE, $DISKS replicated disk(s); skipping install"
+  # The install path applies these; enforce them here too (e.g. a first run that timed out before registration).
+  ensure_replication_settings "$SID" "$DR_SUBNET_ID"
 else
   bash "$SCRIPT_DIR/install-drs-agent.sh" "$INSTANCE" "$HOST"
+  SID="$(source_server_by_instance "$INSTANCE")"
+  [[ -n "$SID" ]] || die "source server for $INSTANCE not found in DRS after the install"
 fi
+export DRS_FSXN_SID="$SID"
 
 log "3/4 host record $PREFIX/host/$HOST_KEY"
 settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"

@@ -8,14 +8,15 @@
 #    (allowFenceStop, snapshotSelection, ...) live in the host record (register_source).
 #  - instance type = the source's type (DRS's default template uses c5.xlarge, and right-sizing NONE
 #    keeps it; lab finding L-28). INSTANCE_TYPE overrides it.
-# Inputs: env > Terraform output in TF_DIR (lab defaults): HOST, SRC (only for the instance type), SID,
+# Inputs: env > Terraform output in TF_DIR (lab defaults): DRS_FSXN_HOST, DRS_FSXN_SRC (only for the
+#   instance type), DRS_FSXN_SID,
 #   DR_SUBNET_ID, ISOLATED_SG_ID, RECOVERY_INSTANCE_PROFILE, POST_LAUNCH_DOC.
 #   LAUNCH_SUBNET_ID overrides the target subnet (default: DR subnet; failback: production subnet).
 # Idempotent: each setting is read first and written only when it differs (no new template version).
 . "$(dirname "$0")/common.sh"
 
-HOST="${HOST:-$(tf_out source_hostname)}"
-SID="${SID:-$(source_server_id "$HOST")}"
+HOST="${DRS_FSXN_HOST:-$(tf_out source_hostname)}"   # generic HOST env is ignored
+SID="${DRS_FSXN_SID:-$(source_server_id "$HOST")}"
 [[ -n "$SID" && "$SID" != "None" ]] || die "source server for $HOST not found in DRS"
 DOC="${POST_LAUNCH_DOC:-$(tf_out post_launch_document)}"
 # LAUNCH_SUBNET_ID overrides the target subnet, e.g. the production subnet for a failback launch (T-21).
@@ -37,7 +38,7 @@ else
 fi
 
 LT="$(jq -r .ec2LaunchTemplateID <<<"$CFG")"
-TYPE="${INSTANCE_TYPE:-$(aws ec2 describe-instances --instance-ids "${SRC:-$(tf_out source_instance_id)}" \
+TYPE="${INSTANCE_TYPE:-$(aws ec2 describe-instances --instance-ids "${DRS_FSXN_SRC:-$(tf_out source_instance_id)}" \
   --query 'Reservations[0].Instances[0].InstanceType' --output text)}"
 DATA="$(jq -cn --arg subnet "$SUBNET" --arg sg "$SG" --arg prof "$PROF" --arg type "$TYPE" \
   '{InstanceType:$type, NetworkInterfaces:[{DeviceIndex:0,SubnetId:$subnet,Groups:[$sg],AssociatePublicIpAddress:false}],

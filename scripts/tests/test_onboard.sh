@@ -28,19 +28,21 @@ LOG="$T/aws.log" STATE="$T/state.json"
 FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "launch_cfg":{"copyPrivateIp":true,"copyTags":false,"launchDisposition":"STOPPED","targetInstanceTypeRightSizingMethod":"BASIC","postLaunchEnabled":false},
   "lt_data":{"InstanceType":"c5.xlarge","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0cccccccccccccccc","Groups":["sg-0dddddddddddddddd"]}]},
-  "lt_version":1,"actions":[]}'
+  "lt_version":1,"actions":[],
+  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true}}'
 ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,
   "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
   "lt_data":{"InstanceType":"t3.large","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0aaaaaaaaaaaaaaaa","Groups":["sg-0bbbbbbbbbbbbbbbb"],"AssociatePublicIpAddress":false}],
     "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
   "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
-    "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}]}'
+    "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
+  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false}}'
 MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ssm send-command .*AwsReplicationWindowsInstaller)'
 
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; }
 run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
+  timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
     FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
   RC=$?
 }
@@ -123,7 +125,32 @@ r1=$RC; EXTRA_ENV="FAKE_TF_LAB=1" run configure-drs.sh
   && ok "lab path: install-drs-agent.sh and configure-drs.sh with no args" || bad "lab path (rc=$r1/$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
 [[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill' "$LOG" && ok "lab path: drs-test.sh drill" || bad "drs-test lab (rc=$RC)"
-reset "$ONBOARDED"; EXTRA_ENV="HOST=APP01 SRC=$INST" run drs-test.sh drill
-[[ $RC -eq 0 ]] && ok "drs-test.sh drill with HOST/SRC env and no lab outputs" || bad "drs-test env (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
+[[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
+
+# Fix round 1 / finding 1: a server with the same hostname but another instance id is ambiguous
+reset "$(jq -c '.server_iid = "i-0cccccccccccccccc"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && no_mutations && grep -q 'i-0cccccccccccccccc' "$T/out" && grep -q "$INST" "$T/out" && grep -qi ambiguous "$T/out" \
+  && ok "same hostname, other instance id: aborts (rc=$RC) before any mutating call" || bad "ambiguous hostname (rc=$RC)"
+
+# Finding 2: replication settings are enforced even when the agent install is skipped
+reset "$(jq -c '.repl = {stagingAreaSubnetId:"subnet-0cccccccccccccccc",dataPlaneRouting:"PUBLIC_IP",createPublicIP:true}' <<<"$ONBOARDED")"
+run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -cE "$MUTATING" "$LOG") -eq 1 && $(grep -c '^drs update-replication-configuration' "$LOG") -eq 1 ]] \
+  && ! grep -q AwsReplicationWindowsInstaller "$LOG" && grep -q 'update-replication-configuration .*subnet-0aaaaaaaaaaaaaaaa.*PRIVATE_IP' "$LOG" \
+  && ok "agent present, replication settings differ: one update-replication-configuration, no install" || bad "replication fix (rc=$RC)"
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && grep -q '^drs get-replication-configuration' "$LOG" && ! grep -q '^drs update-replication-configuration' "$LOG" \
+  && ok "replication settings already correct: read, no update" || bad "replication already correct (rc=$RC)"
+
+# Finding 3: generic HOST/SRC from the environment are ignored (Terraform default stays)
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run configure-drs.sh
+[[ $RC -eq 0 ]] && ! grep -q 'i-0dddddddddddddddd' "$LOG" && ok "configure-drs.sh ignores exported HOST/SRC" || bad "configure-drs HOST env (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run drs-test.sh drill
+[[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill --source-servers sourceServerID=s-0123456789abcdef0' "$LOG" \
+  && ok "drs-test.sh ignores exported HOST" || bad "drs-test HOST env (rc=$RC)"
+reset "$FRESH"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run install-drs-agent.sh
+[[ $RC -eq 0 ]] && grep -q "ssm send-command --instance-ids $INST" "$LOG" && ok "install-drs-agent.sh ignores exported HOST/SRC" \
+  || bad "install HOST env (rc=$RC)"
 
 exit $fail

@@ -9,9 +9,10 @@
 #   drs-test.sh settings '<json>'          update host record settings, e.g. '{"allowFenceStop":true}'
 . "$(dirname "$0")/common.sh"
 
-# HOST/SRC from env (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
-HOST="${HOST:-$(tf_out source_hostname)}"
-SRC="${SRC:-$(tf_out source_instance_id)}"
+# DRS_FSXN_HOST/DRS_FSXN_SRC (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
+# Generic HOST/SRC from the environment are ignored: a stray exported HOST must never pick the server.
+HOST="${DRS_FSXN_HOST:-$(tf_out source_hostname)}"
+SRC="${DRS_FSXN_SRC:-$(tf_out source_instance_id)}"
 
 start_launch() { # $1 = --is-drill | --no-is-drill
   local sid job iid status i
