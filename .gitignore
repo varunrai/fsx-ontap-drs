@@ -227,3 +227,5 @@ terraform.tfvars
 tfplan
 .build/
 scripts/.launch-action-id-*
+# Child modules do not pin providers; the root (examples/*) lock file does.
+modules/*/.terraform.lock.hcl
