@@ -9,8 +9,9 @@
 #   drs-test.sh settings '<json>'          update host record settings, e.g. '{"allowFenceStop":true}'
 . "$(dirname "$0")/common.sh"
 
-HOST="$(tf_out source_hostname)"
-SRC="$(tf_out source_instance_id)"
+# HOST/SRC from env (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
+HOST="${HOST:-$(tf_out source_hostname)}"
+SRC="${SRC:-$(tf_out source_instance_id)}"
 
 start_launch() { # $1 = --is-drill | --no-is-drill
   local sid job iid status i
