@@ -113,6 +113,29 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(get(preflight.evaluate(healthy(igroup_lun_count=True)), "igroup_luns").status, "warn")
         self.assertEqual(get(preflight.evaluate(healthy(lif_reachable=[True, "no"])), "lif_reachable").status, "warn")
 
+    def test_whitespace_consistency_group_is_not_present(self):
+        for cg in ("", " ", "\t\n  "):
+            c = get(preflight.evaluate(healthy(volume_names=["a", "b"], consistency_group=cg)), "consistency_group")
+            self.assertEqual(c.status, "fail", repr(cg))
+        c = get(preflight.evaluate(healthy(volume_names=["a", "b"], consistency_group=" cg1 ")), "consistency_group")
+        self.assertEqual((c.status, c.detail), ("pass", "cg1"))
+
+    def test_summary_counts_unverified(self):
+        self.assertEqual(preflight.summary(preflight.evaluate(healthy())), [])
+        checks = preflight.evaluate(healthy(igroup_lun_count=None, volume_names=None))
+        self.assertEqual(preflight.summary(checks), ["2 check(s) unverified (WARN): verify them manually before onboarding"])
+
+    def test_all_unknown_is_not_success_but_exit_zero(self):
+        facts = {"fsx_deployment_type": "MULTI_AZ_1"}
+        checks = [c for c in preflight.evaluate(facts) if c.name != "fsx_multi_az"]
+        self.assertTrue(any("NOT a success" in line for line in preflight.summary(checks)))
+        p = self._run({k: v for k, v in healthy().items() if k != "fsx_deployment_type"} | {"fsx_deployment_type": None})
+        self.assertEqual(p.returncode, 1)  # undetermined deployment type is a FAIL
+        p = self._run(healthy(ssm_online=False, mpio_claimed=None, host_iqn=None, igroup_lun_count=None,
+                              volume_names=None, lif_reachable=None, drs_agent_state=None))
+        self.assertEqual(p.returncode, 0)  # warnings keep the existing exit-0 contract
+        self.assertIn("7 check(s) unverified", p.stdout)
+
     def test_wrong_typed_deployment_type_fails(self):
         self.assertEqual(get(preflight.evaluate(healthy(fsx_deployment_type=5)), "fsx_multi_az").status, "fail")
 

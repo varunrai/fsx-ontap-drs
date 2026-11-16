@@ -74,6 +74,8 @@ def evaluate(facts):
 
     vols = f.get("volume_names")
     cg = f.get("consistency_group")
+    if isinstance(cg, str):
+        cg = cg.strip()  # whitespace only is not a consistency group
     if not _is_opt(cg, str) or not (vols is None or (isinstance(vols, list) and all(isinstance(v, str) for v in vols))):
         out.append(_bad("consistency_group", "volume names or consistency group"))
     elif vols is None:
@@ -112,11 +114,24 @@ def ok(checks):
     return not any(c.status == "fail" for c in checks)
 
 
+def summary(checks):
+    """Closing lines. Warnings are unverified checks; they never change the exit code (exit 0 unless a FAIL)."""
+    unverified = sum(c.status == "warn" for c in checks)
+    lines = []
+    if unverified:
+        lines.append(f"{unverified} check(s) unverified (WARN): verify them manually before onboarding")
+    if not any(c.status == "pass" for c in checks):
+        lines.append("no check could be verified: this result is NOT a success")
+    return lines
+
+
 def main():
     checks = evaluate(json.load(sys.stdin))
     w = max(len(c.name) for c in checks)
     for c in checks:
         print(f"{c.name:<{w}}  {c.status.upper():<4}  {c.detail}")
+    for line in summary(checks):
+        print(line)
     return 0 if ok(checks) else 1
 
 
