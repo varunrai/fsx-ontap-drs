@@ -53,7 +53,7 @@ and the DRS agent replicates only the boot disk (G-04).
   action failed: production is unchanged and the recovery instance stays isolated, but that recovery does not
   complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and
   the IQN rotation still fences it. Sessions from an instance EC2 reports as stopped or terminated are stale
-  and ignored (L-22). A code fix (onboarding sets the tag) is planned and this paragraph will be updated then.
+  and ignored (L-22).
 - IAM limits what the Lambda role can do, but less than the fencing-stop tag condition suggests.
   `ec2:CreateTags` is limited to the tag keys `drs-fsxn:mode` and `drs-fsxn:host`, not to particular
   instances, so the role can still put `drs-fsxn:host` on any instance. `ec2:ModifyNetworkInterfaceAttribute`

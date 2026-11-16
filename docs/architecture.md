@@ -1,8 +1,9 @@
 # Plan – Drill-aware DRS post-launch action for FSxN iSCSI LUNs
 
 > Built, reviewed and lab-validated in two accounts before the repository refactor: drills, recovery
-> (incl. a network partition), failback, path loss and FSxN HA failover. The post-refactor re-validation is
-> pending (see the [README](../README.md#status)). Review and lab findings: [REVIEW.md](./validation/REVIEW.md).
+> (incl. a network partition), failback, path loss and FSxN HA failover. The post-refactor re-validation ran in
+> 2026-11 and its findings are tracked in [revalidation-2026-11.md](./validation/revalidation-2026-11.md)
+> (the fixes are not yet re-validated live). Review and lab findings: [REVIEW.md](./validation/REVIEW.md).
 > Gaps: [GAPS.md](./validation/GAPS.md). Tests: [TEST-PLAN.md](./validation/TEST-PLAN.md).
 > The safety layers and mode detection (§3-4) also have their own page: [safety-model.md](./safety-model.md).
 
@@ -182,7 +183,12 @@ Created by `register_source` (validated against ONTAP), updated on every recover
    - launch action.
 5. Manual: simulate `ssm:StartAutomationExecution` as the recovery role (L-27) and run a drill (`onboard --drill` starts the drill).
 
-No other change to the production server.
+No other change to the production server except the `drs-fsxn:host` tag that `onboard` sets on the instance. The tag
+enrols the server in the `<prefix>-DiskReport` SSM association, which every 30 minutes runs a PowerShell document on it
+(as SYSTEM, through SSM Agent): it rewrites the guest library `C:\ProgramData\FsxnDr\FsxnDr.ps1`, reads the iSCSI disks, drive
+letters and free space, and writes `<prefix>/disks/<instance-id>` with `ssm:PutParameter` (best effort; a failure is logged
+and ignored). It does not log in, log out, mount or write to any disk. It is read-only toward the disks and iSCSI
+sessions but not toward the server's file system (the library and `C:\ProgramData\FsxnDr\logs`).
 
 ## 7. Phased delivery
 

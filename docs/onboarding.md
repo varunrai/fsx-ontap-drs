@@ -1,11 +1,16 @@
 # Onboarding an existing server
 
 This guide adds drill-aware DR to a Windows EC2 server that already exists, using your existing Multi-AZ
-FSxN file system, VPC and subnets. Nothing is changed on the server except the DRS agent (boot disk only).
+FSxN file system, VPC and subnets. Two things change on the server: the DRS agent is installed (boot disk only), and
+the instance gets the EC2 tag `drs-fsxn:host`. That tag enrols the server in the 30-minute `DiskReport` SSM
+association, which runs a PowerShell document on it as SYSTEM: it rewrites `C:\ProgramData\FsxnDr\FsxnDr.ps1`,
+reads the iSCSI disks and drive letters, and tries to write `<prefix>/disks/<instance-id>` with `ssm:PutParameter`
+(best effort). It does not touch iSCSI sessions or disk contents, but it is not free of changes on the server
+(the library and log files under `C:\ProgramData\FsxnDr`).
 For a throw-away environment in a fresh account use the [lab guide](./lab-guide.md) instead.
 
-Everything is run from an operator machine with the AWS CLI, `jq`, Python 3 and Terraform (>= 1.5)
-installed and AWS credentials for the target account. The scripts reach the server through SSM Run Command.
+Everything is run from an operator machine with bash >= 4.4 (macOS ships 3.2: install a newer one), the AWS CLI,
+`jq`, Python 3 and Terraform (>= 1.5) installed and AWS credentials for the target account. The scripts reach the server through SSM Run Command.
 
 ## Prerequisites
 
