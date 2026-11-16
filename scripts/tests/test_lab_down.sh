@@ -94,4 +94,74 @@ grep -q '^terraform .*init' "$LOG" && ok "init runs when .terraform is missing" 
 reset "$(jq -c '.errors={"ec2 delete-security-group":"DependencyViolation) resource sg has a dependent object"}' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q '^retry later:' "$T/out" && ! grep -q '^FAILED' "$T/out" && ! grep -q 'already gone' "$T/out" \
   && ok "DependencyViolation: retry later, rc 0" || bad "dependency (rc=$RC)"
+# --- issue 36: SG polling, destroy retry, snapshot cleanup ---
+SNAPS2='[["snap-0aaaaaaaaaaaaaaaa",100,"completed"],["snap-0bbbbbbbbbbbbbbbb",100,"completed"],["snap-0cccccccccccccccc",50,"completed"]]'
+sgcount() { grep -c "^ec2 delete-security-group --group-id $1" "$LOG"; }
+
+# SG blocked twice, then deleted after polling
+reset "$(jq -c '.sg_block=2' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^retry later' "$T/out" && ! grep -q '^FAILED' "$T/out" && [[ $(sgcount sg-0222222222222222) -eq 3 ]] \
+  && grep -q 'deleted security group sg-0222222222222222' "$T/out" && ok "SG dependency, then deleted after polling" || bad "sg poll success (rc=$RC)"
+
+# SG still blocked after polls: retry later, no extra calls beyond polls
+reset "$(jq -c '.sg_block=100' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_POLLS=2" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q '^retry later:' "$T/out" && [[ $(sgcount sg-0222222222222222) -ge 3 ]] \
+  && ok "SG blocked after polls: retry later, rc 0" || bad "sg poll exhausted (rc=$RC)"
+
+# destroy fails once; step e is re-run and destroy retried once
+reset "$(jq -c '.sg_block=2' <<<"$FULL")"; : >"$T/failonce"; EXTRA_ENV="LAB_DOWN_POLLS=1 FAKE_TF_FAIL_ONCE=$T/failonce" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^FAILED' "$T/out" && [[ $(grep -c '^terraform .*destroy' "$LOG") -eq 2 ]] && [[ $(sgcount sg-0222222222222222) -eq 3 ]] \
+  && ok "destroy fails once: e re-run, destroy retried, rc 0" || bad "destroy retry (rc=$RC)"
+# snapshots: collected before the source server is deleted, exactly those deleted, after destroy
+reset "$(jq -c --argjson s "$SNAPS2" '.recovery_snapshots=["snap-0aaaaaaaaaaaaaaaa","snap-0bbbbbbbbbbbbbbbb"] | .snapshots=$s' <<<"$FULL")"; run lab-down.sh --yes
+rs=$(line_of '^drs describe-recovery-snapshots --source-server-id s-0123456789abcdef0'); x=$(line_of '^drs delete-source-server'); f=$(line_of '^terraform .*destroy'); ds=$(line_of '^ec2 delete-snapshot')
+[[ $RC -eq 0 && -n "$rs$x$f$ds" ]] && (( rs < x && f < ds )) && [[ $(grep -c '^ec2 delete-snapshot' "$LOG") -eq 2 ]] \
+  && grep -q 'delete-snapshot --snapshot-id snap-0aaaaaaaaaaaaaaaa' "$LOG" && grep -q 'delete-snapshot --snapshot-id snap-0bbbbbbbbbbbbbbbb' "$LOG" \
+  && ! grep -q 'delete-snapshot --snapshot-id snap-0cccccccccccccccc' "$LOG" && grep -q 'snap-0cccccccccccccccc' "$T/out" && grep -q 'purge-orphan-snapshots' "$T/out" \
+  && ok "snapshots collected before b; exactly those deleted after f; others only listed" || bad "snapshot cleanup (rc=$RC rs=$rs x=$x f=$f ds=$ds)"
+
+# not-found snapshot tolerated (DRS rotated it)
+reset "$(jq -c '.recovery_snapshots=["snap-0dddddddddddddddd","snap-0aaaaaaaaaaaaaaaa"]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^FAILED' "$T/out" && grep -q '^skipped: h) delete-snapshot snap-0dddddddddddddddd' "$T/out" && grep -q '^ok: h) delete-snapshot snap-0aaaaaaaaaaaaaaaa' "$T/out" \
+  && ok "snapshot NotFound tolerated" || bad "snapshot notfound (rc=$RC)"
+
+# real delete error: FAILED, rc 1
+reset "$(jq -c '.recovery_snapshots=["snap-0aaaaaaaaaaaaaaaa"] | .errors={"ec2 delete-snapshot":"UnauthorizedOperation) not allowed"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: h) delete-snapshot' "$T/out" && ok "snapshot delete error: FAILED rc 1" || bad "snapshot error (rc=$RC)"
+
+# collection error (not NotFound): FAILED rc 1, nothing deleted
+reset "$(jq -c '.recovery_snapshots=["snap-0aaaaaaaaaaaaaaaa"] | .errors={"drs describe-recovery-snapshots":"AccessDeniedException) not authorized"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: h) describe-recovery-snapshots' "$T/out" && ! grep -q '^ec2 delete-snapshot' "$LOG" \
+  && ok "snapshot collection error: FAILED rc 1" || bad "collect error (rc=$RC)"
+
+# malformed snapshot id is never used
+reset "$(jq -c '.recovery_snapshots=["snap-0aaaaaaaaaaaaaaaa;rm","not-a-snap"]' <<<"$FULL")"; run lab-down.sh --yes
+! grep -q '^ec2 delete-snapshot' "$LOG" && ok "invalid snapshot ids ignored" || bad "snapshot id regex"
+
+# no flag: orphans are never deleted
+reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && ok "no flag: orphan snapshots untouched" || bad "no flag orphans (rc=$RC)"
+
+# --purge-orphan-snapshots: zero servers and zero recovery instances -> deletes all tagged
+reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[]' <<<"$FULL")"; run lab-down.sh --yes --purge-orphan-snapshots
+[[ $RC -eq 0 ]] && [[ $(grep -c '^ec2 delete-snapshot' "$LOG") -eq 3 ]] && ok "purge with an empty region deletes the orphans" || bad "purge empty (rc=$RC)"
+# refused while another source server exists
+reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[] | .other_servers=1' <<<"$FULL")"; run lab-down.sh --yes --purge-orphan-snapshots
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && grep -q 'purge refused' "$T/out" && ok "purge refused: other source server" || bad "purge refuse servers (rc=$RC)"
+# refused while a recovery instance exists (lab one is terminated; add a foreign one that stays)
+reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=["i-0fffffffffffffff"] | .errors={"drs terminate-recovery-instances":"ResourceNotFoundException) not found"}' <<<"$FULL")"; run lab-down.sh --yes --purge-orphan-snapshots
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && grep -q 'purge refused' "$T/out" && ok "purge refused: recovery instance" || bad "purge refuse instances (rc=$RC)"
+# purge needs a region
+reset "$FULL" down; run lab-down.sh --yes --purge-orphan-snapshots
+[[ $RC -eq 1 ]] && grep -q '^FAILED: h) --purge-orphan-snapshots needs a region' "$T/out" && ok "purge without region: FAILED" || bad "purge no region (rc=$RC)"
+
+# no region: skipped message carries the hint
+reset "$FULL" down; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'pass --region <region> (or set AWS_REGION)' "$T/out" && ok "no region: hint printed" || bad "region hint (rc=$RC)"
+
+# dry-run lists the new step and flag
+reset "$FULL"; run lab-down.sh --dry-run --purge-orphan-snapshots
+grep -q '^h) delete the EBS snapshots' "$T/out" && grep -q 'purge-orphan-snapshots: delete' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step h and purge" || bad "dry-run h"
+run lab-down.sh --help
+grep -q -- '--purge-orphan-snapshots' "$T/out" && ok "usage lists the flag" || bad "usage"
 exit $fail

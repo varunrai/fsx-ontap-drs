@@ -84,14 +84,22 @@ scripts/lab-down.sh --yes            # destructive; without --yes it prints the 
 `CONFIRM=yes` is accepted instead of `--yes`. In order, it: terminates the DRS recovery instances of the lab
 source, disconnects and deletes its DRS source server, runs the Lambda `lab_cleanup` (a consistency group would
 block FSx volume deletion), deletes the SSM parameters under `<prefix>/host` and `<prefix>/disks`, deletes the
-DRS default replication and conversion security groups in the lab VPC, runs `terraform destroy`, and lists
-leftovers. Every step tolerates "not found", so it can be rerun.
+DRS default replication and conversion security groups in the lab VPC (polling while replication network
+interfaces drain), runs `terraform destroy` (on failure it re-runs the security-group step and retries once),
+deletes the EBS snapshots DRS made for the lab source server, and lists leftovers. Every step tolerates
+"not found", so it can be rerun.
 
 Things to know:
 
-- It **lists but never deletes** DRS-tagged EBS volumes and snapshots (tag `AWSElasticDisasterRecoveryManaged`).
-  The list covers every such resource in the Region, not only the lab's; review it, then delete manually.
+- The lab source server's snapshot ids are collected **before** the server is deleted (DRS cannot name them
+  afterwards) and exactly those are deleted after `terraform destroy`.
+- It **lists but never deletes** DRS-tagged EBS volumes, and lists any snapshots still present (tag
+  `AWSElasticDisasterRecoveryManaged`). The list covers every such resource in the Region, not only the lab's.
+- `--purge-orphan-snapshots` also deletes self-owned snapshots with that tag left by earlier runs. It does so
+  only when the Region has no DRS source servers and no recovery instances; otherwise it deletes nothing and
+  says why. It needs a Region (`--region`, `REGION` or `AWS_REGION`) and is never done without the flag.
+- Without Terraform outputs and without a Region the AWS steps are skipped; pass `--region <region>` to run them.
 - After a failback, a **reversed AZ-B recovery instance** may remain; terminate it manually in EC2.
-- If a security-group delete reports "retry later" (replication network interfaces still draining), rerun
+- If a security-group delete still reports "retry later" after polling (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`), rerun
   `scripts/lab-down.sh --yes` in a few minutes.
 - Check that billing resources (FSxN, NAT gateway, instances) are really gone afterwards.

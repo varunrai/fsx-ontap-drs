@@ -5,28 +5,37 @@
 #   b) disconnect + delete the DRS source server of the lab instance
 #   c) Lambda lab_cleanup (a consistency group blocks FSx volume deletion)
 #   d) delete SSM parameters under <prefix>/host and <prefix>/disks
-#   e) delete the DRS default replication/conversion security groups in the lab VPC
-#   f) terraform destroy
-#   g) LIST (never delete) leftover DRS-tagged EBS volumes and snapshots
+#   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
+#      (replication ENIs draining) is polled (LAB_DOWN_POLLS x LAB_DOWN_SLEEP) before falling back to "retry later"
+#   f) terraform destroy; if it fails and the VPC is known, step e runs once more and destroy is retried once
+#   h) delete exactly the EBS snapshot ids DRS reported for the lab source server (collected before step b with
+#      describe-recovery-snapshots, since the server cannot name them once deleted); not-found is tolerated.
+#      With --purge-orphan-snapshots, also delete every self-owned snapshot tagged AWSElasticDisasterRecoveryManaged,
+#      but only when the region has no DRS source servers and no recovery instances (otherwise delete nothing).
+#   g) LIST (never delete) leftover DRS-tagged EBS volumes and snapshots (runs after h, so it shows what remains)
 # Everything is derived from the lab Terraform outputs; nothing else is ever targeted.
 set -euo pipefail
 usage() {
   cat <<USAGE
-Usage: $0 [--yes] [--dry-run] [--region <region>]
+Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots]
   --yes        confirm the destructive teardown (or set CONFIRM=yes)
   --dry-run    print the planned steps and resolved names; call no aws/terraform command
   --region     AWS region (default: REGION, Terraform output, AWS_REGION)
+  --purge-orphan-snapshots
+               also delete DRS-tagged snapshots left by earlier runs, only if the region has no DRS
+               source servers and no recovery instances (needs a region); never done without this flag
 Without --yes the plan is printed and the script exits 2. Terraform outputs come from TF_DIR (default examples/lab).
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
-YES=false DRY=false
+YES=false DRY=false PURGE=false
 [[ "${CONFIRM:-}" == yes ]] && YES=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --yes) YES=true; shift ;;
     --dry-run) DRY=true; shift ;;
+    --purge-orphan-snapshots) PURGE=true; shift ;;
     --region) [[ $# -ge 2 && -n "$2" ]] || bad "--region needs a value"; REGION="$2"; shift 2 ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -48,7 +57,9 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists)"
   echo "d) delete SSM parameters under <prefix>/host and <prefix>/disks"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
-  echo "f) terraform destroy"
+  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
+  echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
+  $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs only if the region has no DRS source servers and no recovery instances"
   echo "g) list (never delete) leftover EBS volumes/snapshots tagged AWSElasticDisasterRecoveryManaged"
 }
 if $DRY; then print_plan; echo "dry-run: nothing was called"; exit 0; fi
@@ -84,7 +95,7 @@ step_result() {
 SRC="$(tf_out_opt source_instance_id)"
 VPC="$(tf_out_opt vpc_id)"
 CAN_AWS=true
-[[ -n "$REGION" ]] || { CAN_AWS=false; skipped "no region (no Terraform outputs, no --region/AWS_REGION): AWS steps"; }
+[[ -n "$REGION" ]] || { CAN_AWS=false; skipped "no region (no Terraform outputs): AWS steps; pass --region <region> (or set AWS_REGION) to run them"; }
 PREFIX="${PREFIX%/}"
 echo "lab-down: region=${REGION:-none} instance=${SRC:-none} vpc=${VPC:-none} function=${FN:-none} prefix=${PREFIX:-none}"
 
@@ -102,6 +113,19 @@ if $CAN_AWS && [[ -n "$SRC" ]]; then
   elif [[ $ARC -eq 0 ]]; then
     SID="$(jq -r --arg i "$SRC" '[.items[]? | select(.sourceProperties.identificationHints.awsInstanceID == $i)] | .[0].sourceServerID // empty' <<<"$AOUT")"
     [[ -n "$SID" ]] && SERVER_STATE="$(jq -r --arg s "$SID" '.items[] | select(.sourceServerID == $s) | .dataReplicationInfo.dataReplicationState // ""' <<<"$AOUT")"
+  fi
+fi
+
+# Collect the source server's own EBS snapshot ids now: once the server is deleted DRS cannot name them (step h).
+SNAPS=()
+if $CAN_AWS && $LOOKUP_OK && [[ -n "$SID" ]]; then
+  aws_try aws drs describe-recovery-snapshots --source-server-id "$SID" --output json
+  if [[ $ARC -eq 0 ]]; then
+    while IFS= read -r sn; do
+      [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] && SNAPS+=("$sn")
+    done < <(jq -r '.items[]?.ebsSnapshots[]?' <<<"$AOUT" 2>/dev/null | sort -u)
+  elif ! is_notfound; then
+    failed "h) describe-recovery-snapshots $SID ($AERR); its snapshots cannot be cleaned up" h
   fi
 fi
 
@@ -182,32 +206,31 @@ else
   done
 fi
 
-# e) DRS default replication/conversion security groups of the lab VPC
-if [[ -z "$VPC" ]] || ! $CAN_AWS; then
-  skipped "e) DRS security groups: no lab VPC"
-else
+# e) DRS default replication/conversion security groups of the lab VPC (also re-run after a failed destroy)
+sg_cleanup() {
+  if [[ -z "$VPC" ]] || ! $CAN_AWS; then skipped "e) DRS security groups: no lab VPC"; return; fi
   aws_try aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC" \
     --query 'SecurityGroups[].[GroupId,GroupName,Description]' --output json
-  if [[ $ARC -ne 0 ]]; then
-    step_result "e) describe-security-groups" e "" || true
-  else
-    SGS="$(jq -r '.[]? | select(((.[1] // "") + " " + (.[2] // "")) | test("(Replication|Conversion) Server Security Group"; "i")) | .[0]' <<<"$AOUT")"
-    if [[ -z "$SGS" ]]; then
-      skipped "e) no DRS replication/conversion security groups in $VPC"
+  if [[ $ARC -ne 0 ]]; then step_result "e) describe-security-groups" e "" || true; return; fi
+  local sgs sg n; sgs="$(jq -r '.[]? | select(((.[1] // "") + " " + (.[2] // "")) | test("(Replication|Conversion) Server Security Group"; "i")) | .[0]' <<<"$AOUT")"
+  if [[ -z "$sgs" ]]; then skipped "e) no DRS replication/conversion security groups in $VPC"; return; fi
+  while IFS= read -r sg; do
+    [[ "$sg" =~ ^sg-[0-9a-f]+$ ]] || continue
+    aws_try aws ec2 delete-security-group --group-id "$sg"
+    n=0
+    while [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR" && (( n < ${LAB_DOWN_POLLS:-30} )); do
+      n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"
+      aws_try aws ec2 delete-security-group --group-id "$sg"
+    done
+    if [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
+      echo "retry later: e) security group $sg still has dependencies (replication ENIs draining); rerun lab-down in a few minutes"
+      RETRY=true
     else
-      while IFS= read -r sg; do
-        [[ "$sg" =~ ^sg-[0-9a-f]+$ ]] || continue
-        aws_try aws ec2 delete-security-group --group-id "$sg"
-        if [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
-          echo "retry later: e) security group $sg still has dependencies (replication ENIs draining); rerun lab-down in a few minutes"
-          RETRY=true
-        else
-          step_result "e) delete-security-group $sg" e "deleted security group $sg" || true
-        fi
-      done <<<"$SGS"
+      step_result "e) delete-security-group $sg" e "deleted security group $sg" || true
     fi
-  fi
-fi
+  done <<<"$sgs"
+}
+sg_cleanup
 
 # f) terraform destroy
 err="$(mktemp)"; trc=0
@@ -216,11 +239,53 @@ if [[ $trc -ne 0 ]] && ! grep -Eiq 'No state file' "$err"; then
   failed "terraform state list failed ($(tr '\n' ' ' <"$err")); not treating it as already destroyed" f
 elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
   if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy"
+  elif [[ -n "$VPC" ]] && $CAN_AWS; then
+    echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"
+    sg_cleanup
+    if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy (after retry)"
+    else failed "terraform destroy failed" f; fi
   else failed "terraform destroy failed" f; fi
 else
   skipped "f) terraform state is empty: nothing to destroy"
 fi
 rm -f "$err"
+
+# h) DRS snapshots: exactly the ids collected for the lab source server, plus orphans only on request
+if ! $CAN_AWS; then
+  skipped "h) snapshots: no region"
+  $PURGE && failed "h) --purge-orphan-snapshots needs a region (pass --region <region> or set AWS_REGION)" h
+else
+  if [[ ${#SNAPS[@]} -eq 0 ]]; then skipped "h) no DRS snapshots were collected for the lab source server"; fi
+  for sn in "${SNAPS[@]}"; do
+    aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
+    step_result "h) delete-snapshot $sn" h "deleted snapshot $sn" || true
+  done
+  if $PURGE; then
+    aws_try aws drs describe-source-servers --query 'length(items)' --output text
+    nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
+    aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
+    nri="$AOUT"; rc2=$ARC; e2="$AERR"
+    if [[ $rc1 -ne 0 || $rc2 -ne 0 || ! "$nsrv" =~ ^[0-9]+$ || ! "$nri" =~ ^[0-9]+$ ]]; then
+      failed "h) purge: could not count DRS source servers/recovery instances ($e1 $e2); deleted nothing" h
+    elif [[ "$nsrv" -ne 0 || "$nri" -ne 0 ]]; then
+      echo "h) purge refused: $REGION still has $nsrv DRS source server(s) and $nri recovery instance(s); deleted nothing"
+    else
+      aws_try aws ec2 describe-snapshots --owner-ids self --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
+        --query 'Snapshots[].SnapshotId' --output text
+      if [[ $ARC -ne 0 ]]; then step_result "h) purge: describe-snapshots" h "" || true
+      else
+        orphans=0
+        for sn in ${AOUT//None/}; do
+          [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] || continue
+          orphans=$((orphans + 1))
+          aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
+          step_result "h) purge delete-snapshot $sn" h "purged orphan snapshot $sn" || true
+        done
+        [[ $orphans -gt 0 ]] || skipped "h) purge: no DRS-tagged snapshots in $REGION"
+      fi
+    fi
+  fi
+fi
 
 # g) leftovers: list only
 if $CAN_AWS; then
@@ -233,9 +298,10 @@ if $CAN_AWS; then
     --query 'Snapshots[].[SnapshotId,VolumeSize,State]' --output text
   if [[ $ARC -ne 0 ]]; then failed "g) describe-snapshots ($AERR)" g
   elif [[ -n "$AOUT" ]]; then sed 's/^/  snapshot /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"; else echo "  no snapshots"; fi
-  echo "  note: this lists every DRS-tagged volume/snapshot in $REGION, not only the lab's; delete manually after review."
+  echo "  note: this lists every DRS-tagged volume/snapshot in $REGION, not only the lab's; delete volumes manually after review."
+  echo "        snapshots from earlier runs: rerun with --purge-orphan-snapshots (only deletes when the region has no DRS source servers or recovery instances)."
 else
-  skipped "g) leftover listing: no region"
+  skipped "g) leftover listing: no region; pass --region <region> (or set AWS_REGION) to run the AWS steps and the leftover listing"
 fi
 
 if [[ ${#FAILS[@]} -gt 0 ]]; then
