@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Hermetic check that the PostLaunchTrigger SSM document starts with the isolated-SG guard,
+# before the guest library preamble and before Clear-FsxnPersistentTarget (I-2).
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MOD="$HERE/../../modules/orchestrator"
+fail=0
+ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }
+
+G="$MOD/ssm/post-launch-guard.ps1.tftpl"
+grep -q '${isolated_sg_name}' "$G" && grep -q '${isolated_sg_id}' "$G" && ok "guard templated with isolated SG name and id" || bad "guard template vars"
+grep -q 'api/token' "$G" && grep -q 'security-groups' "$G" && ok "guard reads IMDSv2 security groups" || bad "guard IMDS"
+grep -q 'exit 1' "$G" && ! grep -q 'Clear-Fsxn\|Set-Content\|Restart' "$G" && ok "guard exits non-zero and makes no changes" || bad "guard side effects"
+
+# The document concatenates guard, preamble, trigger commands in that order.
+S="$MOD/ssm.tf"
+LINE="$(grep -n 'runCommand = concat(local.post_launch_guard, local.guest_preamble' "$S" | cut -d: -f1)"
+CLR="$(grep -n 'Clear-FsxnPersistentTarget)' "$S" | cut -d: -f1)"
+[ -n "$LINE" ] && [ -n "$CLR" ] && [ "$LINE" -lt "$CLR" ] && ok "guard precedes preamble and Clear-FsxnPersistentTarget" || bad "guard ordering"
+grep -q 'isolated_sg_name *= *aws_security_group.isolated.name' "$S" && grep -q 'isolated_sg_id *= *aws_security_group.isolated.id' "$S" \
+  && ok "guard wired to the module's isolated SG" || bad "guard wiring"
+exit $fail

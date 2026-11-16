@@ -1,0 +1,19 @@
+# Guard: make NO change and exit non-zero unless this instance is in the isolated security group.
+# Production servers are never in that group, so a mistaken manual run against one is refused.
+$ErrorActionPreference = 'Stop'
+try {
+  $isoName = '${isolated_sg_name}'; $isoId = '${isolated_sg_id}'
+  $hdr = @{}
+  try { $tok = Invoke-RestMethod -Method Put -Uri 'http://169.254.169.254/latest/api/token' -Headers @{ 'X-aws-ec2-metadata-token-ttl-seconds' = '60' } -TimeoutSec 5; $hdr = @{ 'X-aws-ec2-metadata-token' = $tok } } catch { }
+  $meta = 'http://169.254.169.254/latest/meta-data/'
+  $names = @((Invoke-RestMethod -Uri ($meta + 'security-groups') -Headers $hdr -TimeoutSec 5) -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  $mac = ((Invoke-RestMethod -Uri ($meta + 'mac') -Headers $hdr -TimeoutSec 5)).Trim()
+  $ids = @((Invoke-RestMethod -Uri ($meta + 'network/interfaces/macs/' + $mac + '/security-group-ids') -Headers $hdr -TimeoutSec 5) -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if (($names -notcontains $isoName) -and ($ids -notcontains $isoId)) {
+    Write-Output ('trigger refused: this instance is not in the isolated security group ' + $isoName + ' (groups: ' + ($names -join ',') + '). No changes made.')
+    exit 1
+  }
+} catch {
+  Write-Output ('trigger refused: could not read instance security groups from IMDS (' + $_.Exception.Message + '). No changes made.')
+  exit 1
+}
