@@ -218,7 +218,7 @@ def main(argv):
                              for v in ("data", "log")] if p["params"].get("igroup.name") == "ig_app01" else [],
                  "num_records": 2}
         elif act == "ontap_get" and "consistency-groups" in p["path"]:
-            r = {"records": [{"name": "cg_app01", "volumes": [{"name": "app01_data"}, {"name": "app01_log"}]}]}
+            r = {"records": [{"name": "cg_app01", "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
         elif act == "ontap_get" and "interfaces" in p["path"]:
             r = {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
         elif act == "register_source":

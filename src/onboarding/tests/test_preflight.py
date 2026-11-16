@@ -53,6 +53,13 @@ class PreflightTest(unittest.TestCase):
         c = get(preflight.evaluate(healthy(volume_names=["a", "b"], consistency_group="cg1")), "consistency_group")
         self.assertEqual(c.status, "pass")
 
+    def test_explicit_cg_error_fails_even_for_single_volume(self):
+        c = get(preflight.evaluate(healthy(volume_names=["a"], consistency_group=None,
+                                           consistency_group_error="consistency group 'x' not found")),
+                "consistency_group")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("not found", c.detail)
+
     def test_single_volume_without_cg_passes(self):
         c = get(preflight.evaluate(healthy(volume_names=["a"], consistency_group=None)), "consistency_group")
         self.assertEqual(c.status, "pass")

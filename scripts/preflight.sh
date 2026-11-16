@@ -3,10 +3,13 @@
 # Gathers facts (AWS CLI, SSM, optional Lambda ontap_get) and hands them to onboarding.preflight.
 usage() {
   cat <<USAGE
-Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--iqn <iqn>] [--region <r>]
+Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <r>]
   <instance-id>   EC2 instance id of the existing server
   --fsx-id        FSx for ONTAP file system id (required)
-  --cg            consistency group name (otherwise discovered from ONTAP when available)
+  --cg            consistency group name; checked in ONTAP to exist and contain every host volume
+                  (otherwise discovered from ONTAP when available)
+  --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries
+                  (default: the Terraform output svm_name when available, else unscoped)
   --iqn           host IQN (otherwise read from the instance over SSM)
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
 USAGE
@@ -15,11 +18,12 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -ge 1 && "$1" != -* ]] || { usage >&2; exit 2; }
 INSTANCE="$1"; shift
 [[ "$INSTANCE" =~ ^i-[0-9a-f]{8,17}$ ]] || { echo "invalid instance id '$INSTANCE'" >&2; usage >&2; exit 2; }
-FSX_ID="" CG="" IQN=""
+FSX_ID="" CG="" IQN="" SVM=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fsx-id) FSX_ID="${2:-}"; shift 2 ;;
     --cg)     CG="${2:-}"; shift 2 ;;
+    --svm)    SVM="${2:-}"; shift 2 ;;
     --iqn)    IQN="${2:-}"; shift 2 ;;
     --region) REGION="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -29,6 +33,7 @@ done
 [[ -n "$FSX_ID" ]] || { usage >&2; exit 2; }
 
 . "$(dirname "$0")/common.sh"
+SVM="${SVM:-$(tf_out_opt svm_name)}"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 require_region
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
@@ -73,15 +78,18 @@ ontap_get() { # ontap_get <path> '<params json>' -> response body on stdout; non
   fi
   rm -f "$err"; printf '%s' "$body"
 }
+svm_scope() { # svm_scope '<params json>' -> the params plus svm.name when an SVM is known
+  jq -cn --arg s "$SVM" --argjson q "$1" '$q + (if $s == "" then {} else {"svm.name": $s} end)'
+}
 FACTS="$REPO_ROOT/src"
-LUNS=null VOLS=null CGN="${CG:-}" LIFS=null
+LUNS=null VOLS=null CGN="${CG:-}" CGERR="" LIFS=null
 if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   log "ONTAP facts via Lambda ontap_get"
-  if igroups="$(ontap_get /protocols/san/igroups "$(jq -cn --arg i "$IQN" '{"initiators.name": $i, fields: "name,uuid"}')")"; then
+  if igroups="$(ontap_get /protocols/san/igroups "$(svm_scope "$(jq -cn --arg i "$IQN" '{"initiators.name": $i, fields: "name,uuid"}')")")"; then
     maps='[]' mapsok=true
     while IFS= read -r g; do
       [[ -n "$g" ]] || continue
-      if m="$(ontap_get /protocols/san/lun-maps "$(jq -cn --arg g "$g" '{"igroup.name": $g, fields: "lun.name,igroup.name"}')")"; then
+      if m="$(ontap_get /protocols/san/lun-maps "$(svm_scope "$(jq -cn --arg g "$g" '{"igroup.name": $g, fields: "lun.name,igroup.name"}')")")"; then
         maps="$(jq -c --argjson m "$m" '. + [$m]' <<<"$maps")"
       else
         mapsok=false
@@ -94,14 +102,18 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
       LUNS="$(jq -c '.luns' <<<"$res")"; VOLS="$(jq -c '.volumes' <<<"$res")"
     fi
   fi
-  if [[ -z "$CGN" && "$VOLS" != null && "$VOLS" != "[]" ]]; then
-    if cgs="$(ontap_get /application/consistency-groups '{"fields":"name,volumes.name"}')"; then
-      CGN="$(jq -cn --argjson c "$cgs" --argjson v "$VOLS" '{cgs: $c, volumes: $v}' \
+  # Discovery, or verification of an explicit --cg: it must exist and contain every volume of the host.
+  if [[ "$VOLS" != null && "$VOLS" != "[]" ]]; then
+    if cgs="$(ontap_get /application/consistency-groups "$(svm_scope '{"fields":"name,volumes.name"}')")"; then
+      cgres="$(jq -cn --argjson c "$cgs" --argjson v "$VOLS" --arg n "$CG" '{cgs: $c, volumes: $v, name: $n}' \
         | PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts cg || true)"
+      if [[ -n "$cgres" ]]; then
+        CGN="$(jq -r '.name' <<<"$cgres")"; CGERR="$(jq -r '.error' <<<"$cgres")"
+      fi
     fi
   fi
   if [[ "$SSM_ONLINE" == true ]]; then
-    if lifresp="$(ontap_get /network/ip/interfaces '{"services":"data_iscsi","fields":"ip.address"}')"; then
+    if lifresp="$(ontap_get /network/ip/interfaces "$(svm_scope '{"services":"data_iscsi","fields":"ip.address"}')")"; then
       ips="$(PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts lifs <<<"$lifresp" || true)"  # IPv4 only (warns on stderr)
       if [[ -n "$ips" ]]; then
         LIFS="$(for ip in $ips; do
@@ -114,10 +126,11 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
 fi
 
 facts="$(jq -cn --arg dt "$DEPLOY" --argjson ssm "$SSM_ONLINE" --argjson mpio "$MPIO" --arg iqn "$IQN" \
-  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --argjson lifs "$LIFS" --arg drs "$DRS" '{
+  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" --argjson lifs "$LIFS" --arg drs "$DRS" '{
     fsx_deployment_type: (if $dt == "" then null else $dt end), ssm_online: $ssm, mpio_claimed: $mpio,
     host_iqn: (if $iqn == "" then null else $iqn end), igroup_lun_count: $luns, volume_names: $vols,
-    consistency_group: (if $cg == "" then null else $cg end), lif_reachable: $lifs,
+    consistency_group: (if $cg == "" then null else $cg end),
+    consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs,
     drs_agent_state: (if $drs == "" then null else $drs end)}')"
 
 PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight <<<"$facts"
