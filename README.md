@@ -102,7 +102,7 @@ source server with the same `onboard.sh`.
 - **Post-refactor re-validation (2026-11) passed.** A first live run found defects; they were fixed, and a second
   run on the final code confirmed the fixes: `lab-up`, `onboard` (idempotent rerun), a drill, a real recovery
   (fencing the old source) and a clean `lab-down`. The record, the findings and what was not covered (status page
-  against a live lab, the drill QoS cap, refusal paths of the new guards, one orphan DRS volume left after teardown)
+  against a live lab, the drill QoS cap, refusal paths of the new guards, a DRS volume that lingers for a while after teardown)
   are in [docs/validation/revalidation-2026-11.md](docs/validation/revalidation-2026-11.md).
 
 - **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
