@@ -19,6 +19,15 @@ from . import logic
 from .logic import DRILL, NOOP, RECOVERY, FailClosed
 
 
+def _aws_error(exc):
+    """(code, message) when exc is a botocore ClientError (duck-typed; botocore is not needed to import this
+    module), else None. Only the AWS error code and message text are returned."""
+    err = (getattr(exc, "response", None) or {}).get("Error") if isinstance(getattr(exc, "response", None), dict) else None
+    if not isinstance(err, dict):
+        return None
+    return str(err.get("Code", "Unknown")), str(err.get("Message", ""))
+
+
 def _ids(value):
     return [g for g in (value or "").split(",") if g]
 
@@ -280,9 +289,24 @@ class Orchestrator:
         disks = [{"serial": l["serial_number"], "sourceSerial": l["serial_number"], "lun": l["name"]} for l in luns]
         return self._plan(ctx, RECOVERY, new_iqn, disks)
 
+    def _fence_aws(self, operation, instance, fn, *args, **kwargs):
+        """Run an AWS call that the fencing decision depends on; an AWS API error fails closed."""
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            err = _aws_error(e)
+            if err is None:
+                raise
+            code, message = err
+            raise FailClosed(
+                f"fence: {operation} on old source {instance} failed ({code}: {message}); nothing was changed. "
+                "The old source needs the drs-fsxn:host tag and the orchestrator Lambda role must allow "
+                "ec2:StopInstances on it") from e
+
     def _fence_old_source(self, old_instance, old_iqn, allow_fence_stop):
         sessions = logic.sessions_for_iqn(self.ontap.iscsi_sessions(self.cfg.svm), old_iqn)
-        state = self.aws.instance_state(old_instance) if old_instance else "unknown"
+        state = self._fence_aws("DescribeInstances", old_instance, self.aws.instance_state, old_instance) \
+            if old_instance else "unknown"
         self._note(f"fence: old={old_instance} state={state} sessions={len(sessions)}")
         if not sessions:
             # IQN rotation is the fence; the old host has no LUN access when it returns (G-23).
@@ -296,7 +320,7 @@ class Orchestrator:
             raise FailClosed(f"old source {old_instance} still has {len(sessions)} iSCSI session(s); "
                              "set allowFenceStop=true (host record or automation parameter) to stop it")
         if old_instance and state not in ("stopped", "stopping", "terminated", "not-found"):
-            self.aws.stop_instance(old_instance, force=True)
+            self._fence_aws("StopInstances", old_instance, self.aws.stop_instance, old_instance, force=True)
             self._note(f"fence: stop requested for {old_instance}")
         deadline = self.clock() + self.cfg.fence_wait_seconds
         while sessions and self.clock() < deadline:
