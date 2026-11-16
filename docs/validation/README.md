@@ -20,6 +20,5 @@ Notes for readers:
   current commands are in [onboarding.md](../onboarding.md) and [lab-guide.md](../lab-guide.md).
 - Account ids and instance ids in the logs are placeholders.
 - The refactor into modules and examples changed Terraform variable and output names. The post-refactor lab
-  validation (a drill, a recovery, a clean teardown) is **pending**. Its record will be added as
-  `revalidation-2026-11.md` in this folder. Until it exists, treat the logs as evidence for the design and
-  the code at the time, not for the refactored repository.
+  run is recorded in [revalidation-2026-11.md](./revalidation-2026-11.md): the core path passed and three
+  defects remain open. The older logs are evidence for the design and the code at the time.

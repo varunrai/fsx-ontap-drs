@@ -99,10 +99,11 @@ source server with the same `onboard.sh`.
 - **Validated in a lab before the repository refactor.** The solution (drills, real recovery including a
   network partition with the old source still running, failback, iSCSI path loss, FSxN HA failover under I/O)
   was exercised in two AWS accounts. The evidence log is in [docs/validation/](docs/validation/).
-- **Re-validation after the refactor is pending.** The code was then restructured into the module, examples and
-  scripts in this repository (Terraform variable and output names changed). A post-refactor lab run (a drill,
-  a recovery, and a clean `lab-down`) has not been done yet; do not treat the refactored repository as
-  lab-proven until that record is added to `docs/validation/`.
+- **Post-refactor re-validation (2026-11) passed for the core path, with three defects to fix before a release.**
+  A live run covered `lab-up`, `onboard`, a drill, a real recovery and `lab-down`. The record, including the
+  open findings (preflight LUN checks, the fencing host tag, DRS security-group cleanup) and what was not
+  covered (status page against a live lab, QoS cap), is in
+  [docs/validation/revalidation-2026-11.md](docs/validation/revalidation-2026-11.md). No release is tagged yet.
 - **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
   onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
   and `terraform validate` for the module and both examples, and an identifier scrub gate.
