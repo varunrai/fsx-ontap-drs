@@ -29,6 +29,12 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
   takes the secret ARN as an input and never creates a secret.
 - **TLS verification** of the ONTAP REST endpoint defaults to `true` in the module (`ontap_verify_tls`). The
   lab example turns it off knowingly, for the self-signed certificate.
+- **Lab-only Lambda actions**: `lab_setup` and `lab_cleanup` mutate ONTAP (map LUNs, delete consistency
+  groups) and are refused unless the module input `enable_lab_actions` is `true` (Lambda environment variable
+  `ENABLE_LAB_ACTIONS`). It defaults to `false`; only `examples/lab` sets it. Leave it `false` everywhere else.
+- **Post-launch trigger guard**: the `PostLaunchTrigger` SSM document refuses (exit 1, no changes) unless the
+  instance is in the module's isolated security group, read from instance metadata. Its behaviour on real
+  DRS recovery instances has not been verified in a lab run yet.
 - **Instance metadata**: `scripts/configure-drs.sh` sets IMDSv2 (`HttpTokens: required`) in the DR launch template.
 - **The status page** binds to `127.0.0.1` only and is read-only.
 
