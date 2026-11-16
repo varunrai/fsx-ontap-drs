@@ -40,16 +40,37 @@ def luns_and_volumes(igroups, maps):
     return len(luns), sorted({n.split("/")[2] for n in luns})
 
 
+def _cg_volumes(rec):
+    return {v.get("name") for v in (rec.get("volumes") or []) if isinstance(v, dict)} if isinstance(rec, dict) else set()
+
+
 def consistency_group(cgs, volumes):
-    """Name of the first consistency group containing any of volumes, or "" if none/unknown."""
+    """Name of the first consistency group containing ALL of volumes, or "" if none/unknown."""
     recs = _records(cgs)
     if recs is None or not volumes:
         return ""
     for r in recs:
-        names = {v.get("name") for v in (r.get("volumes") or []) if isinstance(v, dict)} if isinstance(r, dict) else set()
-        if names & set(volumes) and isinstance(r.get("name"), str):
+        if set(volumes) <= _cg_volumes(r) and isinstance(r.get("name"), str):
             return r["name"]
     return ""
+
+
+def resolve_consistency_group(cgs, volumes, name=None):
+    """(consistency group name, error). Without name: discovery (error is always ""). With an explicit
+    name: it must exist and contain every volume, else ("", reason). If it cannot be verified (the
+    lookup failed or the volumes are unknown), the name is kept as given."""
+    if not name:
+        return consistency_group(cgs, volumes), ""
+    recs = _records(cgs)
+    if recs is None or not volumes:
+        return name, ""
+    for r in recs:
+        if isinstance(r, dict) and r.get("name") == name:
+            missing = sorted(set(volumes) - _cg_volumes(r))
+            if missing:
+                return "", f"consistency group {name!r} does not contain volume(s): {', '.join(missing)}"
+            return name, ""
+    return "", f"consistency group {name!r} not found on the SVM"
 
 
 def lif_ips(resp):
@@ -73,7 +94,8 @@ def main(argv):
         n, vols = luns_and_volumes(data.get("igroups"), data.get("maps") or [])
         print(json.dumps({"luns": n, "volumes": vols}))
     elif cmd == "cg":
-        print(consistency_group(data.get("cgs"), data.get("volumes") or []))
+        cg, err = resolve_consistency_group(data.get("cgs"), data.get("volumes") or [], data.get("name") or None)
+        print(json.dumps({"name": cg, "error": err}))
     elif cmd == "lifs":
         good, dropped = lif_ips(data)
         for d in dropped:

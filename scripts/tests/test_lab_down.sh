@@ -142,9 +142,19 @@ reset "$(jq -c '.recovery_snapshots=["snap-0aaaaaaaaaaaaaaaa;rm","not-a-snap"]' 
 reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[]' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && ok "no flag: orphan snapshots untouched" || bad "no flag orphans (rc=$RC)"
 
+# M-8: an explicit --region that differs from the Terraform region aborts before any change
+reset "$FULL"; run lab-down.sh --yes --region eu-west-1
+[[ $RC -eq 2 ]] && grep -q 'eu-west-1' "$T/out" && grep -q 'us-east-1' "$T/out" && ! grep -qE '^(aws|drs|ec2|ssm|lambda|sts)|terraform .*destroy|terraform .*apply' "$LOG" \
+  && ok "region mismatch: rc 2, no aws call, no destroy" || bad "region mismatch (rc=$RC)"
+reset "$FULL"; EXTRA_ENV="REGION=eu-west-1" run lab-down.sh --yes
+[[ $RC -eq 2 ]] && ! grep -q 'terraform .*destroy' "$LOG" && ok "REGION env mismatch aborts too" || bad "REGION env mismatch (rc=$RC)"
+reset "$FULL"; run lab-down.sh --yes --region us-east-1
+[[ $RC -eq 0 ]] && grep -q '^terraform .*destroy' "$LOG" && ok "matching --region is accepted" || bad "matching region (rc=$RC)"
+
+# M-7: the purge counts source servers with --filters '{}'
 # --purge-orphan-snapshots: zero servers and zero recovery instances -> deletes all tagged
 reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[]' <<<"$FULL")"; run lab-down.sh --yes --purge-orphan-snapshots
-[[ $RC -eq 0 ]] && [[ $(grep -c '^ec2 delete-snapshot' "$LOG") -eq 3 ]] && ok "purge with an empty region deletes the orphans" || bad "purge empty (rc=$RC)"
+[[ $RC -eq 0 ]] && grep -q "^drs describe-source-servers --filters {} --query length(items)" "$LOG" && [[ $(grep -c '^ec2 delete-snapshot' "$LOG") -eq 3 ]] && ok "purge with an empty region deletes the orphans (count passes --filters)" || bad "purge empty (rc=$RC)"
 # refused while another source server exists
 reset "$(jq -c --argjson s "$SNAPS2" '.snapshots=$s | .agent=false | .recovery_instances=[] | .other_servers=1' <<<"$FULL")"; run lab-down.sh --yes --purge-orphan-snapshots
 [[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && grep -q 'purge refused' "$T/out" && ok "purge refused: other source server" || bad "purge refuse servers (rc=$RC)"

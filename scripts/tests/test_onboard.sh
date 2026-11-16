@@ -15,6 +15,7 @@ case "${@: -1}" in
   dr_subnet_id) printf subnet-0aaaaaaaaaaaaaaaa ;; isolated_security_group_id) printf sg-0bbbbbbbbbbbbbbbb ;;
   recovery_instance_profile) printf drs-fsxn-recovery ;; post_launch_document) printf drs-fsxn-post-launch ;;
   fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;
+  svm_name) [[ "${FAKE_TF_SVM:-}" == 1 ]] && printf svm1 || exit 1 ;;
   source_instance_id) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf i-0123456789abcdef0 || exit 1 ;;
   source_hostname) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf APP01 || exit 1 ;;
   *) exit 1 ;;
@@ -130,6 +131,13 @@ reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
 [[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
 
+# M-5: drs-test.sh settings finds the host record under the upper-case short key for any DRS_FSXN_HOST spelling
+for h in app01 App01.corp.example.com APP01; do
+  reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=$h DRS_FSXN_SRC=$INST" run drs-test.sh settings '{"allowFenceStop":true}'
+  [[ $RC -eq 0 ]] && grep -q '^ssm get-parameter --name /drs-fsxn/host/APP01 ' "$LOG" \
+    && ok "drs-test.sh settings with DRS_FSXN_HOST=$h reads host/APP01" || bad "settings $h (rc=$RC)"
+done
+
 # F-2: the fencing host tag is set by onboard, idempotently, upper-case
 reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 && $(grep -c '^ec2 create-tags' "$LOG") -eq 1 ]] \
@@ -164,8 +172,22 @@ reset "$(jq -c '.no_igroup = true' <<<"$ONBOARDED")"; run preflight.sh "$INST" -
 [[ $RC -eq 1 ]] && grep -q 'igroup_luns *FAIL' "$T/out" && ok "preflight: no igroup for the IQN fails igroup_luns" || bad "no igroup (rc=$RC)"
 reset "$(jq -c '.ontap_fail = ["interfaces"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 grep -q 'lif_reachable *WARN' "$T/out" && ! grep -q 'Test-NetConnection' "$STATE" && ok "preflight: LIF lookup failure leaves reachability unknown" || bad "lif failure"
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
+grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-groups' "$LOG" && ok "preflight: explicit --cg is looked up and passes when it covers the volumes" || bad "preflight --cg"
+# M-6: an unknown --cg fails; a CG covering only some of the volumes fails (explicit or discovered)
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_manual
-grep -q 'consistency_group *PASS *cg_manual' "$T/out" && ! grep -q 'consistency-groups' "$LOG" && ok "preflight: --cg is used as given" || bad "preflight --cg"
+[[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*cg_manual.*not found' "$T/out" && ok "preflight: unknown --cg fails" || bad "unknown --cg (rc=$RC)"
+reset "$(jq -c '.cg_vols = ["data"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL' "$T/out" && ok "preflight: discovered CG covering a subset of the volumes is not accepted" || bad "subset CG (rc=$RC)"
+reset "$(jq -c '.cg_vols = ["data"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
+[[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*app01_log' "$T/out" && ok "preflight: explicit --cg covering a subset fails" || bad "subset explicit CG (rc=$RC)"
+# M-6: --svm (or the Terraform output svm_name) scopes igroup, lun-map, CG and LIF queries
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --svm svmx
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svmx"' "$LOG") -eq 4 ]] && ok "preflight --svm: svm.name in igroup, lun-map, CG and LIF queries" || bad "--svm scoping (rc=$RC, $(grep -c '"svm.name":"svmx"' "$LOG"))"
+reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_SVM=1" run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svm1"' "$LOG") -eq 4 ]] && ok "preflight: svm_name Terraform output is the default SVM" || bad "svm default (rc=$RC)"
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+! grep -q 'svm.name' "$LOG" && ok "preflight: no SVM known, queries unscoped" || bad "unscoped"
 
 # Invalid LIF addresses never reach PowerShell
 reset "$(jq -c '.lif_addrs = ["198.51.100.10", "1.2.3.4; Remove-Item C:\\", "256.1.1.1"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa

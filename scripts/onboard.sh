@@ -73,7 +73,7 @@ done
 # Child scripts read the same values (env beats their Terraform defaults).
 export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" DRS_FSXN_HOST="$HOST" DRS_FSXN_SRC="$INSTANCE" \
   DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC
-HOST_KEY="${HOST^^}"   # the Lambda stores records under the upper-case short name
+HOST_KEY="$(host_key "$HOST")"   # the Lambda stores records under the upper-case short name
 
 log "1/4 preflight $INSTANCE ($HOST)"
 pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")

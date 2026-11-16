@@ -12,6 +12,8 @@ reviewed strictly (see "Safety controls" below).
 
 ## Run the tests exactly as CI does
 
+The scripts need bash >= 4.4 (macOS ships 3.2; `scripts/common.sh` stops with a clear message on older versions).
+
 CI (`.github/workflows/ci.yml`) runs these on every pull request. Run them from the repository root.
 
 ```bash

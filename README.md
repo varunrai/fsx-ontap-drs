@@ -99,11 +99,19 @@ source server with the same `onboard.sh`.
 - **Validated in a lab before the repository refactor.** The solution (drills, real recovery including a
   network partition with the old source still running, failback, iSCSI path loss, FSxN HA failover under I/O)
   was exercised in two AWS accounts. The evidence log is in [docs/validation/](docs/validation/).
-- **Post-refactor re-validation (2026-11) passed for the core path, with three defects to fix before a release.**
-  A live run covered `lab-up`, `onboard`, a drill, a real recovery and `lab-down`. The record, including the
-  open findings (preflight LUN checks, the fencing host tag, DRS security-group cleanup) and what was not
-  covered (status page against a live lab, QoS cap), is in
-  [docs/validation/revalidation-2026-11.md](docs/validation/revalidation-2026-11.md). No release is tagged yet.
+- **Post-refactor re-validation (2026-11) passed for the core path, with defects that are now fixed in code but not yet
+  re-validated live.** A live run covered `lab-up`, `onboard`, a drill, a real recovery and `lab-down`. No release is
+  tagged yet. The record and what was not covered (status page against a live lab, QoS cap) is in
+  [docs/validation/revalidation-2026-11.md](docs/validation/revalidation-2026-11.md).
+
+  | Finding | Status |
+  |---|---|
+  | F-1 preflight LUN and consistency-group checks | Fixed in #41; not yet re-validated live |
+  | F-2 fencing host tag not set by `onboard` | Fixed in #41 and #42; not yet re-validated live |
+  | F-3 DRS security group blocks `terraform destroy` | Fixed in #40; not yet re-validated live |
+  | F-4, F-5 leftover listing and DRS snapshots in `lab-down` | Addressed in #40; not yet re-validated live |
+  | F-6, F-7 status page and QoS cap not exercised | Open, not covered |
+  | F-8 `allowFenceStop` documentation | Fixed in #43; not yet re-validated live |
 - **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
   onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
   and `terraform validate` for the module and both examples, and an identifier scrub gate.

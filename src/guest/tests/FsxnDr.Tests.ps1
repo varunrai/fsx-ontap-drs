@@ -74,18 +74,18 @@ Describe 'ConvertFrom-FsxnPersistentTargetList (L-14)' {
             'Microsoft iSCSI Initiator Version 10.0 Build 20348', '',
             'Total of 2 peristent targets',
             '    Target Name           : iqn.1992-08.com.netapp:sn.abc:vs.4',
-            '    Address and Socket    : 10.50.10.209 3260',
+            '    Address and Socket    : 198.51.100.10 3260',
             '    Session Type          : Data',
             '    Initiator Name        : ROOT\ISCSIPRT\0000_0',
             '    Port Number           : <Any Port>',
             '    Target Name           : iqn.1992-08.com.netapp:sn.abc:vs.4',
-            '    Address and Socket    : 10.50.11.98 3260',
+            '    Address and Socket    : 198.51.100.11 3260',
             '    Initiator Name        : ROOT\ISCSIPRT\0000_0',
             '    Port Number           : 2',
             'The operation completed successfully.')
         $r = ConvertFrom-FsxnPersistentTargetList -Lines $lines
         $r.Count | Should -Be 2
-        $r[0].Address | Should -Be '10.50.10.209'
+        $r[0].Address | Should -Be '198.51.100.10'
         $r[0].Socket | Should -Be '3260'
         $r[0].InitiatorName | Should -Be 'ROOT\ISCSIPRT\0000_0'
         $r[0].Port | Should -Be '*'

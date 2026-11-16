@@ -50,6 +50,29 @@ class CgTest(unittest.TestCase):
     def test_finds_cg_by_volume(self):
         self.assertEqual(ontap_facts.consistency_group(CGS, ["app01_log"]), "cg_app01")
 
+    def test_subset_cg_is_not_accepted(self):
+        cgs = {"records": [{"name": "cg_part", "volumes": [{"name": "app01_data"}]}]}
+        self.assertEqual(ontap_facts.consistency_group(cgs, ["app01_data", "app01_log"]), "")
+
+    def test_superset_cg_is_accepted(self):
+        cgs = {"records": [{"name": "cg_big", "volumes": [{"name": "app01_data"}, {"name": "app01_log"}, {"name": "x"}]}]}
+        self.assertEqual(ontap_facts.consistency_group(cgs, ["app01_data", "app01_log"]), "cg_big")
+
+    def test_explicit_cg_must_exist_and_cover_volumes(self):
+        vols = ["app01_data", "app01_log"]
+        self.assertEqual(ontap_facts.resolve_consistency_group(CGS, vols, "cg_app01"), ("cg_app01", ""))
+        name, err = ontap_facts.resolve_consistency_group(CGS, vols, "cg_typo")
+        self.assertEqual(name, "")
+        self.assertIn("cg_typo", err)
+        self.assertIn("not found", err)
+        name, err = ontap_facts.resolve_consistency_group(CGS, ["app01_data", "other"], "cg_app01")
+        self.assertEqual(name, "")
+        self.assertIn("other", err)
+
+    def test_explicit_cg_unverifiable_is_kept(self):
+        self.assertEqual(ontap_facts.resolve_consistency_group(None, ["a"], "cg_x"), ("cg_x", ""))
+        self.assertEqual(ontap_facts.resolve_consistency_group(CGS, [], "cg_x"), ("cg_x", ""))
+
     def test_none_when_no_match_or_failure(self):
         self.assertEqual(ontap_facts.consistency_group(CGS, ["nope"]), "")
         self.assertEqual(ontap_facts.consistency_group(None, ["app01_log"]), "")
@@ -87,7 +110,14 @@ class CliTest(unittest.TestCase):
         self.assertEqual(json.loads(p.stdout), {"luns": None, "volumes": None})
 
     def test_cg_cli(self):
-        self.assertEqual(self._run("cg", {"cgs": CGS, "volumes": ["app01_data"]}).stdout.strip(), "cg_app01")
+        self.assertEqual(json.loads(self._run("cg", {"cgs": CGS, "volumes": ["app01_data"]}).stdout),
+                         {"name": "cg_app01", "error": ""})
+
+    def test_cg_cli_explicit_name(self):
+        p = self._run("cg", {"cgs": CGS, "volumes": ["app01_data"], "name": "cg_typo"})
+        out = json.loads(p.stdout)
+        self.assertEqual(out["name"], "")
+        self.assertIn("cg_typo", out["error"])
 
     def test_lifs_cli_warns_on_stderr(self):
         p = self._run("lifs", {"records": [{"ip": {"address": "198.51.100.10"}}, {"ip": {"address": "x; y"}}]})

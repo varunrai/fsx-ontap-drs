@@ -76,7 +76,10 @@ def evaluate(facts):
     cg = f.get("consistency_group")
     if isinstance(cg, str):
         cg = cg.strip()  # whitespace only is not a consistency group
-    if not _is_opt(cg, str) or not (vols is None or (isinstance(vols, list) and all(isinstance(v, str) for v in vols))):
+    cg_err = f.get("consistency_group_error")
+    if isinstance(cg_err, str) and cg_err.strip():
+        out.append(Check("consistency_group", "fail", cg_err.strip()))
+    elif not _is_opt(cg, str) or not (vols is None or (isinstance(vols, list) and all(isinstance(v, str) for v in vols))):
         out.append(_bad("consistency_group", "volume names or consistency group"))
     elif vols is None:
         out.append(_unknown("consistency_group", "volume layout"))
