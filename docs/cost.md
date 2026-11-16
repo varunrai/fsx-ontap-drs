@@ -32,6 +32,8 @@ These are the only figures in this repository. They are lab-era list prices and 
 ## Keep the lab cheap
 
 The Multi-AZ FSxN file system and the NAT gateway bill by the hour whether or not anything is running.
-**When you finish, run `scripts/lab-down.sh --yes`.** It destroys the lab, and it only *lists* leftover
-DRS-tagged EBS volumes and snapshots, which keep billing until you delete them by hand. Check the
+**When you finish, run `scripts/lab-down.sh --yes`.** It destroys the lab and deletes the EBS snapshots
+DRS made for the lab source server. It only *lists* other leftover DRS-tagged volumes and snapshots, which keep
+billing until you delete them; `--purge-orphan-snapshots` removes snapshots from earlier runs when the Region has
+no DRS source servers or recovery instances. Check the
 [lab guide](./lab-guide.md#tear-it-down) for the details.
