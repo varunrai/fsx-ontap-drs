@@ -36,8 +36,8 @@ python3 status-page/server.py --no-terraform --region <region> --function <orche
 ```
 
 Run `python3 status-page/server.py --help` for all options (`--port`, `--ttl`, `--dump`, `--param-prefix`,
-security-group options). Note: the server's built-in default for `--tf-dir` is a path from the previous
-repository layout; pass `--tf-dir examples/lab` (or `examples/existing`) explicitly, or use `--no-terraform`.
+security-group options). The default `--tf-dir` is `examples/lab`; pass `--tf-dir examples/existing` for
+an existing-environment deployment, or use `--no-terraform`.
 
 ## Local and read-only
 
