@@ -131,6 +131,13 @@ reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
 [[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
 
+# M-5: drs-test.sh settings finds the host record under the upper-case short key for any DRS_FSXN_HOST spelling
+for h in app01 App01.corp.example.com APP01; do
+  reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=$h DRS_FSXN_SRC=$INST" run drs-test.sh settings '{"allowFenceStop":true}'
+  [[ $RC -eq 0 ]] && grep -q '^ssm get-parameter --name /drs-fsxn/host/APP01 ' "$LOG" \
+    && ok "drs-test.sh settings with DRS_FSXN_HOST=$h reads host/APP01" || bad "settings $h (rc=$RC)"
+done
+
 # F-2: the fencing host tag is set by onboard, idempotently, upper-case
 reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 && $(grep -c '^ec2 create-tags' "$LOG") -eq 1 ]] \

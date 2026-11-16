@@ -81,7 +81,7 @@ case "${1:-}" in
     die "drill resources still present after 20 min" ;;
   settings)
     [[ -n "${2:-}" ]] || die "settings json required"
-    rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST" --query Parameter.Value --output text)"
+    rec="$(aws ssm get-parameter --name "$PREFIX/host/$(host_key "$HOST")" --query Parameter.Value --output text)"
     invoke_lambda "$(jq -cn --arg h "$HOST" --argjson r "$rec" --argjson s "$2" \
       '{action:"register_source",hostname:$h,instanceId:$r.instanceId,iqn:$r.iqn,settings:$s}')" | jq .host ;;
   *) sed -n '2,11p' "$0"; exit 1 ;;

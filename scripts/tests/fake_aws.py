@@ -72,6 +72,10 @@ def main(argv):
             rc = 254
         else:
             out(json.dumps(st["record"]))
+    elif (svc, op) == ("drs", "describe-source-servers") and "--filters" not in a:
+        # the CLI requires --filters here; every caller must pass it (an empty '{}' is fine)
+        print("aws: error: the following arguments are required: --filters", file=sys.stderr)
+        rc = 252
     elif (svc, op) == ("drs", "describe-source-servers"):
         servers = [{"sourceServerID": SID,
                     "sourceProperties": {"identificationHints": {"hostname": HOST.lower() + ".example.com",

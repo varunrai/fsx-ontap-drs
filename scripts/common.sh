@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Shared helpers. Source from other scripts: . "$(dirname "$0")/common.sh"
 set -euo pipefail
+# The scripts use bash 4.4 features (${var^^}, mapfile -d, safe empty-array expansion); macOS ships bash 3.2.
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) \
+  || { echo "ERROR: bash >= 4.4 is required (this is ${BASH_VERSION}); on macOS install a newer bash, for example with Homebrew" >&2; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
@@ -17,6 +20,9 @@ REGION="${REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
 [[ -n "$REGION" ]] && export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 FN="${DRS_FSXN_FN:-$(tf_out_opt orchestrator_function)}"
 PREFIX="${DRS_FSXN_PREFIX:-$(tf_out_opt param_prefix)}"
+
+# host_key <hostname>: the normalised upper-case short name the Lambda stores host records under (SSM <prefix>/host/<key>).
+host_key() { local h="${1%%.*}"; printf '%s' "${h^^}"; }
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }

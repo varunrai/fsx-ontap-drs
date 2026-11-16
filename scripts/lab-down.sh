@@ -72,7 +72,14 @@ if [[ -d "$TF_DIR" && ! -d "$TF_DIR/.terraform" ]]; then
   terraform -chdir="$TF_DIR" init -input=false >/dev/null 2>&1 \
     || { echo "FAILED: terraform init in $TF_DIR failed; cannot read state or outputs" >&2; exit 1; }
 fi
+EXPLICIT_REGION="${REGION:-}"   # --region / REGION, before common.sh merges in the Terraform output
 . "$HERE/common.sh"
+# terraform destroy always uses the Terraform region: an explicit region that differs would clean the wrong one.
+TF_REGION="$(tf_out_opt region)"
+if [[ -n "$EXPLICIT_REGION" && -n "$TF_REGION" && "$EXPLICIT_REGION" != "$TF_REGION" ]]; then
+  echo "lab-down: --region/REGION '$EXPLICIT_REGION' differs from the Terraform region '$TF_REGION'; terraform destroy would act in '$TF_REGION'. Nothing was changed; drop --region or use the same region." >&2
+  exit 2
+fi
 ok() { echo "ok: $*"; }
 skipped() { echo "skipped: $*"; }
 FAILS=() RETRY=false
@@ -256,12 +263,12 @@ if ! $CAN_AWS; then
   $PURGE && failed "h) --purge-orphan-snapshots needs a region (pass --region <region> or set AWS_REGION)" h
 else
   if [[ ${#SNAPS[@]} -eq 0 ]]; then skipped "h) no DRS snapshots were collected for the lab source server"; fi
-  for sn in "${SNAPS[@]}"; do
+  for sn in "${SNAPS[@]+"${SNAPS[@]}"}"; do
     aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
     step_result "h) delete-snapshot $sn" h "deleted snapshot $sn" || true
   done
   if $PURGE; then
-    aws_try aws drs describe-source-servers --query 'length(items)' --output text
+    aws_try aws drs describe-source-servers --filters '{}' --query 'length(items)' --output text
     nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
     aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
     nri="$AOUT"; rc2=$ARC; e2="$AERR"
