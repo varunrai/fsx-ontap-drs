@@ -8,8 +8,8 @@ Actions (event["action"]):
   teardown        - remove drill FlexClones/igroup/snapshot for an instance
   sweep           - scheduled cleanup of drills whose instance is gone (alerts on expired ones)
   register_source - onboarding: create/update the host record after validating its LUNs
-  lab_setup       - lab only: create LUNs, prod igroup, maps and optional consistency group
-  lab_cleanup     - lab only: delete the consistency group before `terraform destroy`
+  lab_setup       - lab only (ENABLE_LAB_ACTIONS=true): create LUNs, prod igroup, maps and optional consistency group
+  lab_cleanup     - lab only (ENABLE_LAB_ACTIONS=true): delete the consistency group before `terraform destroy`
   inspect         - test helper: iSCSI LIFs/sessions and drill resources
   ontap_get       - read-only ONTAP REST GET (single or batched) for diagnostics and the status page
 
@@ -35,6 +35,11 @@ def _build():
         verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() == "true",
     )
     return Orchestrator(cfg, ontap, aws)
+
+
+def _require_lab_actions(action):
+    if os.environ.get("ENABLE_LAB_ACTIONS") != "true":
+        raise ValueError(f"lab actions are disabled: '{action}' needs ENABLE_LAB_ACTIONS=true (lab deployments only)")
 
 
 def lambda_handler(event, context):
@@ -68,8 +73,10 @@ def lambda_handler(event, context):
             return orch.register_source(event["hostname"], event["instanceId"], event.get("iqn"),
                                         event.get("settings"))
         if action == "lab_setup":
+            _require_lab_actions(action)
             return orch.lab_setup(event["iqn"], event["igroup"], event["luns"], event.get("consistencyGroup"))
         if action == "lab_cleanup":
+            _require_lab_actions(action)
             return orch.lab_cleanup(event["consistencyGroup"])
         if action == "inspect":
             return orch.inspect(event.get("instanceId"))

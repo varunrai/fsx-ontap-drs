@@ -84,6 +84,12 @@ variable "ontap_verify_tls" {
   default     = true
 }
 
+variable "enable_lab_actions" {
+  description = "Enable the mutating lab-only Lambda actions lab_setup and lab_cleanup (they map LUNs to arbitrary initiators and delete consistency groups). Must stay false outside the lab; only examples/lab sets it true."
+  type        = bool
+  default     = false
+}
+
 # ------------------------------------------------------------ drills and alerts
 variable "drill_ttl_hours" {
   description = "Drill clones older than this raise an alert in the daily sweep."

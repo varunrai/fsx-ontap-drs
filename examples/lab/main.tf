@@ -23,6 +23,9 @@ module "orchestrator" {
   # The lab FSxN endpoint presents a self-signed certificate, so TLS verification is off here.
   ontap_verify_tls = false
 
+  # lab-bootstrap.sh and lab-down.sh call the mutating lab_setup and lab_cleanup actions. Lab only.
+  enable_lab_actions = true
+
   drill_ttl_hours    = var.drill_ttl_hours
   drill_qos_max_iops = var.drill_qos_max_iops
   drill_qos_max_mbps = var.drill_qos_max_mbps
