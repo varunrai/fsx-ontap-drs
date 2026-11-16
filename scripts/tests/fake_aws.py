@@ -80,7 +80,9 @@ def main(argv):
                     "dataReplicationInfo": {"dataReplicationState": "DISCONNECTED" if st.get("server_disconnected") else "CONTINUOUS",
                                             "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
                    ] if st["agent"] else []
-        if q == "items[0].dataReplicationInfo.dataReplicationState":
+        if q == "length(items)":
+            out(str(len(servers) + st.get("other_servers", 0)))
+        elif q == "items[0].dataReplicationInfo.dataReplicationState":
             out(servers[0]["dataReplicationInfo"]["dataReplicationState"] if servers else "None")
         elif q:
             out("")
@@ -88,7 +90,21 @@ def main(argv):
             out({"items": servers})
     elif (svc, op) == ("drs", "describe-recovery-instances"):
         ris = st.get("recovery_instances", [])
-        out(" ".join(ris) if ris else "None")
+        out(str(len(ris)) if q == "length(items)" else " ".join(ris) if ris else "None")
+    elif (svc, op) == ("drs", "describe-recovery-snapshots"):
+        if not st["agent"]:
+            print("An error occurred (ResourceNotFoundException) source server not found", file=sys.stderr)
+            rc = 254
+        else:
+            out({"items": [{"sourceServerID": SID, "ebsSnapshots": st.get("recovery_snapshots", [])}]})
+    elif (svc, op) == ("ec2", "delete-snapshot"):
+        sid = opt(a, "--snapshot-id")
+        if sid not in [x[0] for x in st.get("snapshots", [])]:
+            print("An error occurred (InvalidSnapshot.NotFound) the snapshot does not exist", file=sys.stderr)
+            rc = 254
+        else:
+            st["snapshots"] = [x for x in st["snapshots"] if x[0] != sid]
+            out({})
     elif (svc, op) == ("drs", "terminate-recovery-instances"):
         st["recovery_instances"] = []
         out({})
@@ -114,13 +130,18 @@ def main(argv):
         out({})
     elif (svc, op) == ("ec2", "describe-security-groups"):
         out(st.get("sgs", []))
+    elif (svc, op) == ("ec2", "delete-security-group") and st.get("sg_block", 0) > 0:
+        st["sg_block"] -= 1
+        print("An error occurred (DependencyViolation) resource sg has a dependent object", file=sys.stderr)
+        rc = 254
     elif (svc, op) == ("ec2", "delete-security-group"):
         st["sgs"] = [g for g in st.get("sgs", []) if g[0] != opt(a, "--group-id")]
         out({})
     elif (svc, op) == ("ec2", "describe-volumes"):
         out("\n".join("\t".join(map(str, v)) for v in st.get("volumes", [])))
     elif (svc, op) == ("ec2", "describe-snapshots"):
-        out("\n".join("\t".join(map(str, v)) for v in st.get("snapshots", [])))
+        rows = st.get("snapshots", [])
+        out(" ".join(v[0] for v in rows) if q == "Snapshots[].SnapshotId" else "\n".join("\t".join(map(str, v)) for v in rows))
     elif (svc, op) == ("drs", "describe-replication-configuration-templates"):
         out({"items": [{"replicationConfigurationTemplateID": "rct-0"}]})
     elif (svc, op) == ("iam", "get-instance-profile"):
