@@ -165,11 +165,17 @@ class Orchestrator:
         return plan
 
     def _prod_luns(self, *iqns):
+        # Union over all IQNs: a retry after a partial multi-igroup rotation has LUNs under both.
+        luns, seen = [], set()
         for iqn in iqns:
-            luns = [l for l in self.ontap.luns_for_iqn(self.cfg.svm, iqn)
-                    if not l["location"]["volume"]["name"].startswith(logic.DRILL_PREFIX)]
-            if luns:
-                return luns
+            for l in self.ontap.luns_for_iqn(self.cfg.svm, iqn):
+                key = (l["name"], l.get("igroup"))
+                if l["location"]["volume"]["name"].startswith(logic.DRILL_PREFIX) or key in seen:
+                    continue
+                seen.add(key)
+                luns.append(l)
+        if luns:
+            return luns
         raise FailClosed(f"no production LUNs mapped to {list(iqns)}")
 
     # ----------------------------------------------------------------- drill
@@ -272,8 +278,15 @@ class Orchestrator:
             if old_instance == iid:
                 raise FailClosed("host record points to this instance with a different IQN")
             luns = self._prod_luns(old_iqn, new_iqn)
+            names = sorted({l["igroup"] for l in luns})
+            for name in names:  # I-5: one host per IQN, no shared igroups; checked before any change
+                members = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
+                extra = members - {old_iqn, new_iqn}
+                if extra:
+                    raise FailClosed(f"igroup {name} holds unexpected initiator(s) {sorted(extra)}; "
+                                     "refusing to rotate (possible concurrent recovery); nothing was changed")
             self._fence_old_source(old_instance, old_iqn, allow_fence_stop)
-            for name in sorted({l["igroup"] for l in luns}):
+            for name in names:
                 g = self.ontap.igroup(svm, name)
                 members = {i["name"] for i in g.get("initiators", [])}
                 if new_iqn not in members:
@@ -281,6 +294,11 @@ class Orchestrator:
                 if old_iqn in members:
                     self.ontap.remove_igroup_initiator(g["uuid"], old_iqn)
                 self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
+            for name in names:
+                final = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
+                if final != {new_iqn}:
+                    raise FailClosed(f"igroup {name} initiators after rotation are {sorted(final)}, "
+                                     f"expected only {new_iqn}")
             self.aws.put_param(self.cfg.host_param(host), json.dumps(
                 {**rec, "iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
                  "previousIqn": old_iqn, "recoveredAt": int(self.clock())}))
@@ -463,13 +481,13 @@ class Orchestrator:
         for p in parent_volumes:
             for cg in self.ontap.cgs_for_volume(svm, p):
                 for s in self.ontap.cg_snapshots(cg["uuid"], tag):
-                    if s["name"] == tag:
+                    if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
                         self.ontap.delete_cg_snapshot(cg["uuid"], s["uuid"])
                         removed.append(f"cg-snapshot:{cg['name']}@{tag}")
         for p in parent_volumes:
             pv = self.ontap.volume(svm, p)
             for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
-                if s["name"] == tag:
+                if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
                     self.ontap.delete_snapshot(pv["uuid"], s["uuid"])
                     removed.append(f"snapshot:{p}@{tag}")
         return removed

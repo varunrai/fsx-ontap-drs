@@ -56,7 +56,9 @@ and the DRS agent replicates only the boot disk (G-04).
   and ignored (L-22). A code fix (onboarding sets the tag) is planned and this paragraph will be updated then.
 - `verify_sessions` sees an IQN other than the assigned one: the instance is re-isolated and the action fails.
 - A failure only ever isolates DRS recovery instances. Calls for a source or production instance are rejected
-  (B-22).
+  (B-22). One deliberate exception: if the DRS lookup itself raises (throttling or an outage), the instance is
+  treated as possibly ours and isolated, because isolation is the fail-safe direction. A production instance
+  passed to AttachLuns during a DRS API outage can therefore be isolated.
 - ONTAP GET requests wait up to 150 s for the management endpoint, which follows FSxN's active AZ (L-33).
   Write requests never retry.
 
