@@ -91,8 +91,9 @@ SERVERS="$(aws drs describe-source-servers --filters '{}' --output json | jq -c 
        state: .dataReplicationInfo.dataReplicationState,
        disks: (if $r > 0 then $r else ((.sourceProperties.disks // []) | length) end)}
     | select(.iid == $i or .host == $h)]')"
-OTHER="$(jq -r --arg i "$INSTANCE" '[.[] | select(.iid != $i)] | .[0] // empty
-  | "\(.sid) (instance \(if .iid == "" then "unknown" else .iid end))"' <<<"$SERVERS")"
+NOHINT="$(jq -r '[.[] | select(.iid == "")] | .[0].sid // empty' <<<"$SERVERS")"
+[[ -z "$NOHINT" ]] || die "DRS source server $NOHINT matches hostname $HOST but has no awsInstanceID hint, so it cannot be tied to $INSTANCE (it is not an EC2-identified source server, for example a manually installed or non-EC2 agent). Disconnect or delete it, or reinstall the agent on $INSTANCE, then rerun."
+OTHER="$(jq -r --arg i "$INSTANCE" '[.[] | select(.iid != $i)] | .[0] // empty | "\(.sid) (instance \(.iid))"' <<<"$SERVERS")"
 [[ -z "$OTHER" ]] || die "hostname $HOST is ambiguous: DRS source server $OTHER already uses it, not $INSTANCE. Rename the host or disconnect the other source server first."
 SERVER="$(jq -c '.[0] // empty' <<<"$SERVERS")"
 if [[ -n "$SERVER" ]]; then
@@ -104,11 +105,21 @@ if [[ -n "$SERVER" ]]; then
 else
   bash "$SCRIPT_DIR/install-drs-agent.sh" "$INSTANCE" "$HOST"
   SID="$(source_server_by_instance "$INSTANCE")"
-  [[ -n "$SID" ]] || die "source server for $INSTANCE not found in DRS after the install"
+  [[ -n "$SID" ]] || die "no DRS source server with awsInstanceID $INSTANCE after the install (a server registered without that hint cannot be matched; check describe-source-servers)"
 fi
 export DRS_FSXN_SID="$SID"
 
-log "3/4 host record $PREFIX/host/$HOST_KEY"
+log "3/4 fencing tag and host record $PREFIX/host/$HOST_KEY"
+# The fencing stop (ec2:StopInstances) is allowed only on instances carrying drs-fsxn:host (any value).
+cur_tag="$(aws ec2 describe-tags --filters "Name=resource-id,Values=$INSTANCE" "Name=key,Values=drs-fsxn:host" \
+  --query 'Tags[0].Value' --output text)"
+[[ "$cur_tag" == "None" ]] && cur_tag=""
+if [[ "$cur_tag" == "$HOST_KEY" ]]; then
+  log "tag drs-fsxn:host=$HOST_KEY already set on $INSTANCE; skipping"
+else
+  log "tagging $INSTANCE drs-fsxn:host=$HOST_KEY${cur_tag:+ (was $cur_tag)}"
+  aws ec2 create-tags --resources "$INSTANCE" --tags "Key=drs-fsxn:host,Value=$HOST_KEY"
+fi
 settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"
 rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"
 jq -e 'type == "object"' <<<"$rec" >/dev/null 2>&1 || rec='{}'

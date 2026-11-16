@@ -10,7 +10,7 @@ sys.path.insert(0, SRC)
 from onboarding import ontap_facts  # noqa: E402
 
 # Realistic ONTAP REST bodies: /protocols/san/igroups?fields=name,uuid
-IGROUPS = {"records": [{"uuid": "11111111-2222-3333-4444-555555555555", "name": "ig_app01",
+IGROUPS = {"records": [{"uuid": "11111111-2222-3333-4444-aaaaaaaaaaaa", "name": "ig_app01",
                         "_links": {"self": {"href": "/api/protocols/san/igroups/11111111"}}}],
            "num_records": 1, "_links": {"self": {"href": "/api/protocols/san/igroups"}}}
 # /protocols/san/lun-maps?igroup.name=ig_app01&fields=lun.name,igroup.name  (igroup has no initiators)

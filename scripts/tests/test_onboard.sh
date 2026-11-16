@@ -30,7 +30,7 @@ FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "lt_data":{"InstanceType":"c5.xlarge","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0cccccccccccccccc","Groups":["sg-0dddddddddddddddd"]}]},
   "lt_version":1,"actions":[],
   "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true}}'
-ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,
+ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
   "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
   "lt_data":{"InstanceType":"t3.large","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0aaaaaaaaaaaaaaaa","Groups":["sg-0bbbbbbbbbbbbbbbb"],"AssociatePublicIpAddress":false}],
@@ -38,7 +38,7 @@ ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,
   "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
     "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
   "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false}}'
-MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ssm send-command .*AwsReplicationWindowsInstaller)'
+MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ec2 create-tags|ssm send-command .*AwsReplicationWindowsInstaller)'
 
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; }
 run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
@@ -127,6 +127,49 @@ reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
 [[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill' "$LOG" && ok "lab path: drs-test.sh drill" || bad "drs-test lab (rc=$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
 [[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
+
+# F-2: the fencing host tag is set by onboard, idempotently, upper-case
+reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -c '^ec2 create-tags' "$LOG") -eq 1 ]] \
+  && grep -q "^ec2 create-tags --resources $INST --tags Key=drs-fsxn:host,Value=APP01\$" "$LOG" && [[ "$(jq -r .tag "$STATE")" == APP01 ]] \
+  && ok "tag missing: create-tags sets drs-fsxn:host" || bad "tag missing (rc=$RC)"
+: >"$LOG"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 create-tags' "$LOG" && grep -q 'already set' "$T/out" \
+  && ok "tag equal: skipped with a message, no create-tags" || bad "tag equal (rc=$RC)"
+reset "$(jq -c '.tag = "OLDNAME"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -c '^ec2 create-tags' "$LOG") -eq 1 && "$(jq -r .tag "$STATE")" == APP01 ]] && grep -q 'was OLDNAME' "$T/out" \
+  && ok "tag different: updated" || bad "tag different (rc=$RC)"
+reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN" --cg cg_app01
+[[ "$(jq -r .tag "$STATE")" == APP01 ]] && ok "tag value is upper-case for a lower-case --hostname" || bad "tag case (rc=$RC, $(jq -r .tag "$STATE"))"
+reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"
+! grep -q '^ec2 create-tags' "$LOG" && ok "preflight fail: no tag is set" || bad "tag set despite preflight fail"
+
+# Source server without an awsInstanceID hint: accurate message, no mutation
+reset "$(jq -c '.server_iid = ""' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && no_mutations && grep -q 'no awsInstanceID hint' "$T/out" && ! grep -qi 'ambiguous' "$T/out" \
+  && ok "source server without awsInstanceID: accurate message" || bad "no awsInstanceID (rc=$RC)"
+
+# F-1: preflight against realistic ONTAP shapes (igroup by initiator, lun-maps by igroup name, no initiators in maps)
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 ]] && grep -q 'igroup_luns *PASS *2 LUN' "$T/out" && grep -q 'consistency_group *PASS *cg_app01' "$T/out" \
+  && grep -q 'lif_reachable *PASS' "$T/out" && ! grep -q 'unverified' "$T/out" \
+  && grep -q '"initiators.name":"iqn[^"]*"' "$LOG" && grep -q '"igroup.name":"ig_app01"' "$LOG" && ! grep -q 'igroup.initiators' "$LOG" \
+  && ok "preflight: LUNs, consistency group and LIFs found with real ONTAP shapes" || bad "preflight facts (rc=$RC)"
+reset "$(jq -c '.ontap_fail = ["lun-maps"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 ]] && grep -q 'ONTAP GET /protocols/san/lun-maps failed' "$T/out" && grep -q 'igroup_luns *WARN' "$T/out" \
+  && grep -q 'check(s) unverified' "$T/out" && ok "preflight: failed ONTAP call is logged, fact unknown, warns" || bad "preflight failure (rc=$RC)"
+reset "$(jq -c '.no_igroup = true' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 1 ]] && grep -q 'igroup_luns *FAIL' "$T/out" && ok "preflight: no igroup for the IQN fails igroup_luns" || bad "no igroup (rc=$RC)"
+reset "$(jq -c '.ontap_fail = ["interfaces"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+grep -q 'lif_reachable *WARN' "$T/out" && ! grep -q 'Test-NetConnection' "$STATE" && ok "preflight: LIF lookup failure leaves reachability unknown" || bad "lif failure"
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_manual
+grep -q 'consistency_group *PASS *cg_manual' "$T/out" && ! grep -q 'consistency-groups' "$LOG" && ok "preflight: --cg is used as given" || bad "preflight --cg"
+
+# Invalid LIF addresses never reach PowerShell
+reset "$(jq -c '.lif_addrs = ["198.51.100.10", "1.2.3.4; Remove-Item C:\\", "256.1.1.1"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 ]] && grep -q 'invalid iSCSI LIF address' "$T/out" && ! jq -r '.cmds[]' "$STATE" | grep -q 'Remove-Item\|256\.1' \
+  && [[ $(jq -r '.cmds[]' "$STATE" | grep -c Test-NetConnection) -eq 1 ]] && grep -q 'lif_reachable *PASS *1 LIF' "$T/out" \
+  && ok "invalid LIF addresses dropped with a warning, only the valid one tested" || bad "lif validation (rc=$RC)"
 
 # Fix round 1 / finding 1: a server with the same hostname but another instance id is ambiguous
 reset "$(jq -c '.server_iid = "i-0cccccccccccccccc"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
