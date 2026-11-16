@@ -168,6 +168,12 @@ def main(argv):
         c["targetInstanceTypeRightSizingMethod"] = opt(a, "--target-instance-type-right-sizing-method",
                                                        c.get("targetInstanceTypeRightSizingMethod"))
         out(c)
+    elif (svc, op) == ("ec2", "describe-tags"):
+        out(st.get("tag") or "None")
+    elif (svc, op) == ("ec2", "create-tags"):
+        tags = opt(a, "--tags")
+        st["tag"] = tags.split("Value=", 1)[1]
+        out({})
     elif (svc, op) == ("ec2", "describe-instances"):
         out("t3.large")
     elif (svc, op) == ("ec2", "describe-launch-template-versions"):
@@ -199,13 +205,22 @@ def main(argv):
     elif (svc, op) == ("lambda", "invoke"):
         p = json.loads(opt(a, "--payload"))
         act = p.get("action")
-        if act == "ontap_get" and p["path"].endswith("lun-maps"):
-            r = {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01",
-                              "initiators": [{"name": IQN}]}} for v in ("data", "log")]}
+        failing = [x for x in st.get("ontap_fail", []) if act == "ontap_get" and x in p["path"]]
+        if failing:
+            r = {"errorMessage": "ONTAP GET failed: simulated"}
+        elif act == "ontap_get" and p["path"].endswith("igroups"):
+            # real shape: only the requested fields (name,uuid), filtered by initiators.name
+            r = {"records": [] if st.get("no_igroup") or p["params"].get("initiators.name") != IQN else
+                 [{"uuid": "11111111-2222-3333-4444-aaaaaaaaaaaa", "name": "ig_app01"}], "num_records": 1}
+        elif act == "ontap_get" and p["path"].endswith("lun-maps"):
+            # real shape: igroup carries name/uuid only, never initiators; filtered by igroup.name
+            r = {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01"}}
+                             for v in ("data", "log")] if p["params"].get("igroup.name") == "ig_app01" else [],
+                 "num_records": 2}
         elif act == "ontap_get" and "consistency-groups" in p["path"]:
             r = {"records": [{"name": "cg_app01", "volumes": [{"name": "app01_data"}, {"name": "app01_log"}]}]}
         elif act == "ontap_get" and "interfaces" in p["path"]:
-            r = {"records": [{"ip": {"address": "198.51.100.10"}}, {"ip": {"address": "198.51.100.11"}}]}
+            r = {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
         elif act == "register_source":
             rec = dict(st["record"] or {})
             merged = {**rec, **(p.get("settings") or {}), "hostname": p["hostname"].split(".")[0].upper(),
@@ -218,7 +233,7 @@ def main(argv):
             r = {}
         with open(a[-1], "w") as f:
             json.dump(r, f)
-        out({"StatusCode": 200})
+        out({"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200})
     else:
         print(f"fake aws: unhandled call: {' '.join(argv)}", file=sys.stderr)
         rc = 99

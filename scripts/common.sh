@@ -34,8 +34,12 @@ invoke_lambda() {
   cat "$out"; rm -f "$out"
 }
 
+# require_instance_id <id>: ids reach AWS CLI filter shorthand (Key=InstanceIds,Values=...), so check the shape first.
+require_instance_id() { [[ "${1:-}" =~ ^i-[0-9a-f]+$ ]] || die "invalid instance id '${1:-}' (expected i-<hex>)"; }
+
 wait_ssm_online() {
   local iid="$1" i
+  require_instance_id "$iid"
   for i in $(seq 1 90); do
     [[ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" \
       --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" == "Online" ]] && return 0
@@ -47,6 +51,7 @@ wait_ssm_online() {
 # run_doc <instance> <document> '<parameters json>' -> waits and prints stdout
 run_doc() {
   local iid="$1" doc="$2" params="$3" cid status i
+  require_instance_id "$iid"
   cid="$(aws ssm send-command --instance-ids "$iid" --document-name "$doc" --parameters "$params" \
     --query Command.CommandId --output text)"
   for i in $(seq 1 180); do

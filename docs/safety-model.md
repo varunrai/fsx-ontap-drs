@@ -47,9 +47,8 @@ and the DRS agent replicates only the boot disk (G-04).
   in the host record or as the `AllowFenceStop` Automation parameter (an explicit value overrides the host
   record; `default` defers to it). When it is true, the old source is force-stopped before the IQN is rotated.
   IAM allows that stop only on instances tagged `drs-fsxn:host` (any value; by convention the upper-case
-  short host name, for example `drs-fsxn:host=APP01`). `scripts/onboard.sh` and `scripts/preflight.sh` do not
-  set or check this tag today, so for an existing server it is a manual prerequisite
-  ([onboarding.md](./onboarding.md#prerequisites)). If the tag is missing and the old source is still running
+  short host name, for example `drs-fsxn:host=APP01`). `scripts/onboard.sh` sets this tag idempotently; set it by hand only for a
+  server onboarded another way ([onboarding.md](./onboarding.md#prerequisites)). If the tag is missing and the old source is still running
   with sessions, the stop is denied (AccessDenied), Prepare fails, the Automation fails and DRS marks the
   action failed: production is unchanged and the recovery instance stays isolated, but that recovery does not
   complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and

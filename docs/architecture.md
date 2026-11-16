@@ -172,7 +172,7 @@ Created by `register_source` (validated against ONTAP), updated on every recover
 
 ### 6.2 Onboarding a production server
 
-Steps 2-4 are automated by `scripts/preflight.sh` and `scripts/onboard.sh`; the tag in step 1 is set by you (see [onboarding.md](./onboarding.md)):
+Steps 1-4 are automated by `scripts/preflight.sh` and `scripts/onboard.sh` (the tag in step 1 is set by `onboard`; see [onboarding.md](./onboarding.md)):
 
 1. Tag the instance `drs-fsxn:host=<HOST>` (fencing may only stop tagged instances; the disk-report
    association targets the tag; DRS copies it to drill/recovery instances).
