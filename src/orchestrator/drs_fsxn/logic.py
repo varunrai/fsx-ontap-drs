@@ -43,6 +43,18 @@ def decide_mode(is_drill, initiated_by, override="auto"):
                 f"cannot determine launch type (isDrill={is_drill}, initiatedBy={initiated_by}); "
                 "re-run with an explicit mode override after manual verification"
             )
+        if override != "auto":
+            allowed = None  # None: the present signal does not constrain the override
+            if is_drill is True or initiated_by == "START_DRILL":
+                allowed = DRILL
+            elif is_drill is False or initiated_by in RECOVERY_INITIATORS:
+                allowed = RECOVERY
+            elif initiated_by == "DIAGNOSTIC":
+                allowed = NOOP  # neither a drill nor a recovery override is acceptable
+            if allowed is not None and override != allowed:
+                raise FailClosed(
+                    f"override '{override}' contradicts the available DRS signal "
+                    f"(isDrill={is_drill}, initiatedBy={initiated_by})")
         return override, f"operator override '{override}' (DRS signals unavailable)"
 
     if initiated_by == "DIAGNOSTIC":
