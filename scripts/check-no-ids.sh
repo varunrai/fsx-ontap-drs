@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Scrub gate: fail if real-looking AWS identifiers or e-mail addresses are present.
-# Usage: scripts/check-no-ids.sh [path...]   (default: .)
+# Usage: scripts/check-no-ids.sh [path...]
+#   No paths inside a git work tree: scan only tracked files, so git-ignored local
+#   files (tfvars, tfstate) are never scanned or printed. No paths outside git: scan the cwd.
+#   Explicit paths are scanned as given.
 # Exit 0 when clean; exit 1 and print file:line:match for every hit.
 #
 # Detects: 12-digit numbers, i-/vol-/fs-/s-/sg-/subnet-/vpc-/snap-/eni-/rtb- ids, ARNs with account ids, e-mails.
@@ -12,7 +15,16 @@
 #     i-0bbbbbbbbbbbbbbbb). One differing character makes it a hit.
 #   - anything under .git/, .terraform/ or .superpowers/ (git-ignored scratch)
 set -u
-[ $# -eq 0 ] && set -- .
+if [ $# -eq 0 ]; then
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    cd "$(git rev-parse --show-toplevel)" || exit 2
+    mapfile -d '' -t _tracked < <(git ls-files -z)
+    [ ${#_tracked[@]} -eq 0 ] && exit 0
+    set -- "${_tracked[@]}"
+  else
+    set -- .
+  fi
+fi
 
 PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs|sg|subnet|vpc|snap|eni|rtb)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 

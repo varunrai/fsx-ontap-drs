@@ -22,7 +22,7 @@ No build step and no dependencies: vanilla JS + SVG + CSS animations, plus a Pyt
 ```bash
 cd status-page
 python3 server.py --demo        # simulated scenarios, no AWS needed → http://127.0.0.1:8787/?demo=1
-python3 server.py               # live: reads ../terraform outputs, uses your AWS credentials
+python3 server.py               # live: reads ../examples/lab outputs (override with --tf-dir), uses your AWS credentials
 ```
 
 Live mode without the lab Terraform state:

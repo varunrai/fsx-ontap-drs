@@ -22,7 +22,7 @@ python3 -m unittest discover -s src/onboarding/tests
 
 # Shell: syntax check, then the hermetic tests (no AWS calls)
 bash -n scripts/*.sh scripts/tests/*.sh
-for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done
+(set -e; for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done)
 
 # Pester (PowerShell Core with Pester 5+)
 pwsh -c "Invoke-Pester src/guest/tests -CI"
@@ -46,7 +46,9 @@ Python 3.12 and Ubuntu are what CI uses. Run `terraform fmt -recursive` before c
 `scripts/check-no-ids.sh` fails if it finds real-looking AWS account ids, resource ids (`i-`, `vol-`, `fs-`,
 `sg-`, `subnet-`, `vpc-` ...), ARNs with account ids or e-mail addresses. Use the synthetic placeholders
 `123456789012`, `i-0123456789abcdef0` and `example.com`. This applies to code, tests, docs, issues, pull
-requests and commit messages. Also never commit credentials, private keys, `terraform.tfvars` or Terraform
+requests and commit messages. Run `scripts/check-no-ids.sh` with no arguments before pushing: inside a git
+repository it scans only tracked files, so git-ignored local files (tfvars, state) are never read or printed.
+Pass explicit paths to scan anything else. Also never commit credentials, private keys, `terraform.tfvars` or Terraform
 state (they are git-ignored; keep it that way).
 
 ## Safety controls

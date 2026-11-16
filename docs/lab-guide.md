@@ -71,6 +71,10 @@ The test driver is `scripts/drs-test.sh`:
 | `CONFIRM=yes scripts/drs-test.sh recovery` | Start a **real** recovery (modifies the production igroup) |
 | `scripts/drs-test.sh settings '{"allowFenceStop":true}'` | Update host-record settings |
 
+> **Before a real recovery:** if the old source may still be running, set `allowFenceStop` to true first
+> (`scripts/drs-test.sh settings '{"allowFenceStop":true}'`). Otherwise the recovery fails closed at the prepare step and raises an alert. That is safe (production is
+> untouched) but surprising, and the recovery does not complete. See [safety-model.md](./safety-model.md).
+
 The lab test procedures and expected results are in [validation/TEST-PLAN.md](./validation/TEST-PLAN.md).
 Watch it with the [status page](./status-page.md).
 

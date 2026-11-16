@@ -172,7 +172,7 @@ Created by `register_source` (validated against ONTAP), updated on every recover
 
 ### 6.2 Onboarding a production server
 
-Steps 1-4 are automated by `scripts/preflight.sh` and `scripts/onboard.sh` (the tag in step 1 is set by `onboard`; see [onboarding.md](./onboarding.md)):
+`scripts/onboard.sh` alone performs steps 1-4 (it runs `scripts/preflight.sh` first and aborts on any FAIL; see [onboarding.md](./onboarding.md)). Step 5 is not automated: `preflight.sh` checks the server, FSxN and ONTAP, not the recovery role's IAM permissions.
 
 1. Tag the instance `drs-fsxn:host=<HOST>` (fencing may only stop tagged instances; the disk-report
    association targets the tag; DRS copies it to drill/recovery instances).
@@ -180,20 +180,20 @@ Steps 1-4 are automated by `scripts/preflight.sh` and `scripts/onboard.sh` (the 
 3. `register_source` with hostname, instance ID, IQN and settings.
 4. `scripts/configure-drs.sh`: launch template (source instance type, DR subnet, isolated SG, recovery profile)
    - launch action.
-5. Pre-flight: simulate `ssm:StartAutomationExecution` as the recovery role (L-27) and run a drill.
+5. Manual: simulate `ssm:StartAutomationExecution` as the recovery role (L-27) and run a drill (`onboard --drill` starts the drill).
 
 No other change to the production server.
 
 ## 7. Phased delivery
 
-| Phase | Deliverable                                                                  | Status                                       |
-| ----- | ---------------------------------------------------------------------------- | -------------------------------------------- |
-| 0     | Customer answers ([GAPS.md §4](./validation/GAPS.md#4-open-questions-for-the-customer)) | open                                         |
-| 1     | Lab Terraform + bootstrap                                                    | ✅                                           |
-| 2     | Verify DRS/ONTAP behaviour                                                   | ✅ (findings L-1…L-35)                       |
-| 3     | Orchestrator, guest library, trigger, Automation                             | ✅                                           |
-| 4     | Drill end-to-end, production unaffected                                      | ✅ drills 5–7                                |
-| 5     | Recovery + fencing; failback                                                 | ✅ T-19, T-21                                |
-| 6     | Resilience tests (partition, path loss, HA failover, reboots, consistency)   | ✅ all but T-13/T-17c                        |
-| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                           | open ([REVIEW.md §4](./validation/REVIEW.md#4-pending)) |
-| 7     | Optimize, publish as a standalone repository                                         | open                                         |
+| Phase | Deliverable                                                                             | Status                                                  |
+| ----- | --------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| 0     | Customer answers ([GAPS.md §4](./validation/GAPS.md#4-open-questions-for-the-customer)) | open                                                    |
+| 1     | Lab Terraform + bootstrap                                                               | ✅                                                      |
+| 2     | Verify DRS/ONTAP behaviour                                                              | ✅ (findings L-1…L-35)                                  |
+| 3     | Orchestrator, guest library, trigger, Automation                                        | ✅                                                      |
+| 4     | Drill end-to-end, production unaffected                                                 | ✅ drills 5–7                                           |
+| 5     | Recovery + fencing; failback                                                            | ✅ T-19, T-21                                           |
+| 6     | Resilience tests (partition, path loss, HA failover, reboots, consistency)              | ✅ all but T-13/T-17c                                   |
+| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                                      | open ([REVIEW.md §4](./validation/REVIEW.md#4-pending)) |
+| 7     | Optimize, publish as a standalone repository                                            | open                                                    |

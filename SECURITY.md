@@ -34,7 +34,7 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
 
 ## Known hardening items still open
 
-These are not implemented in v0.1.0 and are tracked as GitHub issues labelled `security`:
+These are not implemented in v0.1.0 and are tracked, or will be, as GitHub issues labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity) (no such issues are open yet, so the list below is the record):
 
 - CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret.
 - A least-privilege ONTAP role for the orchestrator instead of `fsxadmin`.

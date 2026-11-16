@@ -45,6 +45,8 @@ run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
   timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
     FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
   RC=$?
+  # Record every aws "service operation" made by onboard.sh runs, for the allowlist check at the end.
+  [[ "$1" == onboard.sh ]] && awk 'NF>=2 {print $1, $2}' "$LOG" >>"$T/onboard_ops"
 }
 fail=0
 ok() { echo "PASS $1"; }
@@ -196,4 +198,35 @@ reset "$FRESH"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd"
 [[ $RC -eq 0 ]] && grep -q "ssm send-command --instance-ids $INST" "$LOG" && ok "install-drs-agent.sh ignores exported HOST/SRC" \
   || bad "install HOST env (rc=$RC)"
 
+# Allowlist: every aws "service operation" any onboard.sh run (incl. preflight, install-drs-agent, configure-drs,
+# --drill) may make. Anything outside this set (ec2 reboot/terminate, drs terminate/delete, lambda delete, ...)
+# fails the test. ssm send-command is allowed only because the agent installer and preflight's read-only
+# ONTAP queries use it.
+ONBOARD_ALLOWED_OPS='drs describe-job-log-items
+drs describe-jobs
+drs describe-replication-configuration-templates
+drs describe-source-servers
+drs get-launch-configuration
+drs get-replication-configuration
+drs list-launch-actions
+drs put-launch-action
+drs start-recovery
+drs update-launch-configuration
+drs update-replication-configuration
+ec2 create-launch-template-version
+ec2 create-tags
+ec2 describe-instances
+ec2 describe-launch-template-versions
+ec2 describe-tags
+ec2 modify-launch-template
+fsx describe-file-systems
+iam get-instance-profile
+lambda invoke
+ssm describe-instance-information
+ssm get-command-invocation
+ssm get-parameter
+ssm send-command'
+unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
+if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
+else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi
 exit $fail

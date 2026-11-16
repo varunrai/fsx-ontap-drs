@@ -34,4 +34,18 @@ expect "other fs id flagged"    1 "fs-$FSH"
 expect "other vol id flagged"   1 "vol-$FSH"
 expect "repeated sg ok"         0 "sg-0bbbbbbbbbbbbbbbb"
 expect "repeated sg+digit flagged" 1 "sg-$AAB"
+
+# Default mode (no path args) inside a git work tree scans tracked files only.
+R="$T/repo"; mkdir -p "$R"
+( cd "$R" && git init -q && git config user.email t@example.com && git config user.name t \
+  && printf 'secret.tfvars\n' >.gitignore && printf 'clean content\n' >ok.txt \
+  && printf 'id = i-%s\n' "$H" >secret.tfvars && git add .gitignore ok.txt && git commit -qm init )
+out=$(cd "$R" && bash "$GATE" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q "$H" && ! printf '%s' "$out" | grep -q secret.tfvars; then
+  echo "PASS default mode ignores git-ignored files (not scanned, not printed)"; else echo "FAIL default mode ignored file (rc=$rc out=$out)"; fail=1; fi
+printf 'id = i-%s\n' "$H" >"$R/tracked.txt"; ( cd "$R" && git add tracked.txt )
+out=$(cd "$R" && bash "$GATE" 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q tracked.txt; then echo "PASS default mode flags tracked file"; else echo "FAIL default mode tracked (rc=$rc)"; fail=1; fi
+out=$(cd "$R" && bash "$GATE" secret.tfvars 2>&1); rc=$?
+if [ "$rc" -ne 0 ]; then echo "PASS explicit path still scans ignored file"; else echo "FAIL explicit path (rc=$rc)"; fail=1; fi
 exit $fail

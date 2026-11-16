@@ -2,7 +2,7 @@
 """Local, read-only status server for the DRS x FSxN DR solution.
 
   python3 server.py --demo                 # simulated data, no AWS access needed
-  python3 server.py                        # live: config from ../terraform outputs, your AWS credentials
+  python3 server.py                        # live: config from ../examples/lab outputs, your AWS credentials
   python3 server.py --function X --fsx-id fs-... --svm svm1 --region ap-southeast-1 ...
 
 Serves ./web and GET /api/status on 127.0.0.1 only (never expose it: the JSON describes
@@ -105,13 +105,14 @@ def make_handler(cache):
     return Handler
 
 
-def main():
+def make_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--demo", action="store_true", help="serve the page with simulated data only")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--ttl", type=int, default=15, help="live cache seconds (default 15)")
     p.add_argument("--no-browser", action="store_true")
-    p.add_argument("--tf-dir", default=os.path.join(HERE, "..", "terraform"))
+    p.add_argument("--tf-dir", default=os.path.join(HERE, "..", "examples", "lab"),
+                   help="Terraform dir to read outputs from (default: ../examples/lab, relative to this file)")
     p.add_argument("--no-terraform", action="store_true", help="do not read terraform outputs")
     p.add_argument("--region")
     p.add_argument("--function", help="orchestrator Lambda name")
@@ -123,13 +124,17 @@ def main():
     p.add_argument("--drill-sg")
     p.add_argument("--prod-sg")
     p.add_argument("--dump", action="store_true", help="print one live status JSON and exit")
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = make_parser().parse_args()
 
     cache = None
     if not args.demo:
         cfg, missing = build_config(args)
         if missing:
-            sys.exit(f"missing live config {missing}: deploy ../terraform, pass flags, or use --demo")
+            sys.exit(f"missing live config {missing}: deploy ../examples/lab, pass flags, or use --demo")
         cache = Cache(cfg, args.ttl)
         if args.dump:
             print(json.dumps(cache.get(), indent=2))
