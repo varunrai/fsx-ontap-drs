@@ -22,7 +22,7 @@ python3 -m unittest discover -s src/onboarding/tests
 
 # Shell: syntax check, then the hermetic tests (no AWS calls)
 bash -n scripts/*.sh scripts/tests/*.sh
-for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done
+(set -e; for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done)
 
 # Pester (PowerShell Core with Pester 5+)
 pwsh -c "Invoke-Pester src/guest/tests -CI"

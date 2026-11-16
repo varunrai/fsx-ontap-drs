@@ -154,6 +154,10 @@ sessions, IQN, MPIO paths and disks, `scripts/drs-test.sh prod-check` confirms t
 and `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the clones to be removed.
 `prod-check` writes a marker line to `D:\drs-marker.txt` on the source, so use it only if that is acceptable.
 
+> **Before a real recovery:** if the old source may still be running, set `allowFenceStop` to true first
+> (`scripts/drs-test.sh settings '{"allowFenceStop":true}'`, or `onboard.sh --settings '{"allowFenceStop":true}'`). Otherwise the recovery fails closed at the prepare step and raises an alert. That is safe (production is
+> untouched) but surprising, and the recovery does not complete. See [safety-model.md](./safety-model.md).
+
 Recovery and failback use the same driver (`CONFIRM=yes scripts/drs-test.sh recovery`). A real recovery
 modifies production igroups; read [safety-model.md](./safety-model.md) and the procedures in
 [validation/TEST-PLAN.md](./validation/TEST-PLAN.md) first. Failback additionally needs the boot-disk-only agent
@@ -182,6 +186,10 @@ sets the `DRS_FSXN_*` variables for the scripts it calls, so you only need them 
 `POST_LAUNCH_DOC`, `DRS_FSXN_SID`, `INSTANCE_TYPE` and `LAUNCH_SUBNET_ID`.
 
 ## Rollback (un-onboard a server)
+
+> **Not verified in the lab:** the rollback behaviour below (what DRS removes together with a source server, and
+> what survives) is taken from the AWS DRS documentation and the design, not from a tested un-onboard run.
+> Check each item after you reverse it.
 
 There is no single un-onboard command. `onboard.sh` creates the pieces below; reverse each one you want
 gone. Nothing in onboarding changes ONTAP (igroups, LUNs and volumes are untouched; drill clones are removed

@@ -10,7 +10,7 @@ storage choices and change. Use the [AWS pricing pages](https://aws.amazon.com/p
 | Driver | What makes it cost | Applies to |
 |---|---|---|
 | FSx for NetApp ONTAP, Multi-AZ | SSD storage capacity, provisioned throughput capacity and IOPS, backups, capacity-pool tiering, snapshot space (hourly snapshots, drill consistency-group snapshots) | lab and production |
-| AWS DRS | Per replicating source server per hour, and the staging area: a replication server instance, staging EBS volumes and snapshots in the DR AZ | lab and production |
+| AWS DRS | Per replicating source server per hour (billing model *not verified in the lab*; check current AWS pricing), and the staging area: a replication server instance, staging EBS volumes and snapshots in the DR AZ | lab and production |
 | Drill and recovery instances | EC2 instance hours and EBS while a drill or recovery runs. Drills end when you terminate them; an unterminated drill keeps billing | lab and production |
 | NAT gateway | Hourly charge plus per-GB data processing, for DR-AZ egress to AWS APIs | lab (one NAT in the DR AZ); production uses NAT or endpoints |
 | VPC interface endpoints | Hourly charge per endpoint per AZ plus per-GB; an alternative to NAT | production option |
