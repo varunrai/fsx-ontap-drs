@@ -10,7 +10,7 @@ Usage: $0 [--yes] [--dry-run] [--region <region>]
   --dry-run    print the planned stages; call no aws/terraform command
   --region     AWS region for the bootstrap/onboard stages (default: REGION, Terraform output, AWS_REGION)
 Stages: terraform init, terraform apply, lab-bootstrap.sh, onboard.sh --cg cg_app01.
-Terraform dir: TF_DIR (default examples/lab). Stage scripts can be replaced with LAB_BOOTSTRAP / ONBOARD.
+Terraform dir: TF_DIR (default examples/lab). Stage scripts can be replaced with DRS_FSXN_LAB_BOOTSTRAP / DRS_FSXN_ONBOARD.
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
@@ -26,8 +26,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LAB_BOOTSTRAP="${LAB_BOOTSTRAP:-$HERE/lab-bootstrap.sh}"
-ONBOARD="${ONBOARD:-$HERE/onboard.sh}"
+LAB_BOOTSTRAP="${DRS_FSXN_LAB_BOOTSTRAP:-$HERE/lab-bootstrap.sh}"
+ONBOARD="${DRS_FSXN_ONBOARD:-$HERE/onboard.sh}"
 CG=cg_app01
 if $DRY; then
   echo "lab-up plan (Terraform dir: ${TF_DIR:-examples/lab})"

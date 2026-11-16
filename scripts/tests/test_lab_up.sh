@@ -7,7 +7,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 for n in bootstrap onboard; do
   printf '#!/usr/bin/env bash\necho "%s $*" >>"$FAKE_AWS_LOG"\n' "$n" >"$T/$n.sh"; chmod +x "$T/$n.sh"
 done
-export_env="LAB_BOOTSTRAP=$T/bootstrap.sh ONBOARD=$T/onboard.sh"
+export_env="DRS_FSXN_LAB_BOOTSTRAP=$T/bootstrap.sh DRS_FSXN_ONBOARD=$T/onboard.sh"
 
 reset "$FULL" down; run lab-up.sh --help
 [[ $RC -eq 0 && ! -s "$LOG" ]] && grep -q Usage "$T/out" && ok "--help rc 0" || bad "--help (rc=$RC)"
