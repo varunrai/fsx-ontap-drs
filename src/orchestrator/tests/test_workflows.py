@@ -380,6 +380,77 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([d["lun"] for d in plan["disks"]], ["/vol/app01_data/lun0"])
 
 
+class _FakeClientError(Exception):
+    """Same shape as botocore.exceptions.ClientError (botocore is not installed in CI)."""
+
+    def __init__(self, code, message="denied"):
+        super().__init__(f"An error occurred ({code})")
+        self.response = {"Error": {"Code": code, "Message": message}}
+
+
+class FenceFailureTests(unittest.TestCase):
+    def _denied(self, aws, code="UnauthorizedOperation"):
+        def stop(iid, force=True):
+            raise _FakeClientError(code)
+        aws.stop_instance = stop
+
+    def _live(self, **kw):
+        orch, ontap, aws = build(drill=False, rec_extra={"allowFenceStop": True}, **kw)
+        ontap.sessions = [SESSION_PROD_FROM_SRC]
+        return orch, ontap, aws
+
+    def test_denied_stop_fails_closed_without_changes(self):
+        orch, ontap, aws = self._live()
+        self._denied(aws)
+        with self.assertRaises(FailClosed) as cm:
+            orch.prepare(DR)
+        msg = str(cm.exception)
+        for part in (SRC, "StopInstances", "UnauthorizedOperation", "drs-fsxn:host"):
+            self.assertIn(part, msg)
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
+        self.assertFalse([c for c in ontap.calls if c[0] in PROD_MUTATIONS | {"map_lun"}])
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+        self.assertNotIn(DR, aws.tags)
+
+    def test_describe_failure_fails_closed(self):
+        orch, ontap, aws = self._live()
+
+        def state(iid):
+            raise _FakeClientError("UnauthorizedOperation")
+        aws.instance_state = state
+        with self.assertRaisesRegex(FailClosed, "DescribeInstances"):
+            orch.prepare(DR)
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
+
+    def test_non_aws_errors_are_not_converted(self):
+        orch, _, aws = self._live()
+
+        def stop(iid, force=True):
+            raise RuntimeError("boom")
+        aws.stop_instance = stop
+        with self.assertRaises(RuntimeError):
+            orch.prepare(DR)
+
+    def test_stop_succeeds_still_works(self):
+        orch, ontap, aws = self._live()
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [SRC])
+        self.assertNotIn(PROD_IQN, [i["name"] for i in ontap.igroups["ig_app01"]["initiators"]])
+
+    def test_handler_sends_one_failed_closed_notice(self):
+        import types
+        from unittest import mock
+        from drs_fsxn import handler
+        orch, ontap, aws = self._live()
+        self._denied(aws)
+        with mock.patch.object(handler, "_build", return_value=orch), \
+                self.assertRaises(FailClosed):
+            handler.lambda_handler({"action": "prepare", "instanceId": DR}, types.SimpleNamespace())
+        self.assertEqual(len(aws.notifications), 1)
+        self.assertIn("FAILED CLOSED", aws.notifications[0][0])
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
+
+
 class OnboardingTests(unittest.TestCase):
     def test_register_validates_luns_and_settings(self):
         orch, _, aws = build()
