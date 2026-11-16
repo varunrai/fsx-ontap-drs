@@ -40,6 +40,23 @@ class DecideModeTests(unittest.TestCase):
         with self.assertRaises(FailClosed):
             logic.decide_mode(True, None)
 
+    def test_override_contradicting_single_signal_fails_closed(self):
+        for args in [(True, None, "recovery"), (False, None, "drill"),
+                     (None, "START_DRILL", "recovery"),
+                     (None, "START_RECOVERY", "drill"), (None, "FAILBACK", "drill"),
+                     (None, "DIAGNOSTIC", "drill"), (None, "DIAGNOSTIC", "recovery")]:
+            with self.subTest(args=args), self.assertRaises(FailClosed):
+                logic.decide_mode(*args)
+
+    def test_override_consistent_with_single_signal_is_used(self):
+        for args, mode in [((True, None, "drill"), "drill"), ((False, None, "recovery"), "recovery"),
+                           ((None, "START_DRILL", "drill"), "drill"),
+                           ((None, "START_RECOVERY", "recovery"), "recovery"),
+                           ((None, "FAILBACK", "recovery"), "recovery"),
+                           ((None, None, "drill"), "drill"), ((None, None, "recovery"), "recovery")]:
+            with self.subTest(args=args):
+                self.assertEqual(logic.decide_mode(*args)[0], mode)
+
     def test_override_used_only_when_signals_missing(self):
         self.assertEqual(logic.decide_mode(True, None, "drill")[0], "drill")
         with self.assertRaises(FailClosed):
@@ -265,6 +282,17 @@ class DrillTests(unittest.TestCase):
         self.assertEqual(aws.sgs[DR], ["sg-iso"])
         self.assertIn("isolated (drill)", aws.notifications[-1][1])
 
+    def test_contain_isolates_when_drs_lookup_raises(self):
+        # M-1: deliberate fail-safe; if DRS cannot be queried the instance is treated as possibly ours.
+        orch, _, aws = build(drill=True)
+
+        def boom(iid):
+            raise RuntimeError("drs throttled")
+
+        aws.recovery_instance = boom
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+
     def test_unregistered_host_fails_closed(self):
         orch, _, aws = build(drill=True)
         del aws.params[HOST_PARAM]
@@ -368,6 +396,66 @@ class RecoveryTests(unittest.TestCase):
         orch.prepare(fb)
         self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", fb)}])
         self.assertEqual(rec_of(aws)["previousInstanceId"], DR)
+
+    def test_foreign_initiator_in_igroup_fails_closed_without_changes(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        ontap.igroups["ig_app01"]["initiators"].append({"name": "iqn.other:foreign"})
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "unexpected initiator"):
+            orch.prepare(DR)
+        self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
+    def test_interleaved_recoveries_second_fails_closed(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        dr2 = "i-0ddddddddddddddd"
+        aws.ri[dr2] = {**aws.ri[DR], "recoveryInstanceID": dr2}
+        # first recovery has added its IQN but not yet removed the old one when the second reads the igroup
+        ontap.igroups["ig_app01"]["initiators"].append({"name": logic.recovery_iqn("APP01", DR)})
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "unexpected initiator"):
+            orch.prepare(dr2)
+        self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
+    def test_rotation_verified_after_the_fact(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        real = ontap.add_igroup_initiator
+
+        def racing_add(u, iqn):  # another writer sneaks an initiator in during rotation
+            real(u, iqn)
+            ontap.igroups["ig_app01"]["initiators"].append({"name": "iqn.other:racer"})
+
+        ontap.add_igroup_initiator = racing_add
+        with self.assertRaisesRegex(FailClosed, "after rotation"):
+            orch.prepare(DR)
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
+    def test_retry_after_full_rotation_is_idempotent_before_record_update(self):
+        orch, ontap, aws = build(drill=False)
+        ontap.igroups["ig_app01"]["initiators"] = [{"name": logic.recovery_iqn("APP01", DR)}]
+        ontap.calls.clear()
+        orch.prepare(DR)
+        self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
+        self.assertEqual(rec_of(aws)["instanceId"], DR)
+
+    def test_retry_after_partial_multi_igroup_rotation_keeps_all_luns(self):
+        orch, ontap, aws = build(drill=False, volumes=("app01_data", "app01_log"))
+        aws.states[SRC] = "stopped"
+        new_iqn = logic.recovery_iqn("APP01", DR)
+        # second LUN lives in its own igroup; only the first igroup was rotated before the failure
+        ontap.maps = [m for m in ontap.maps if m["lun"]["name"] != "/vol/app01_log/lun0"]
+        ontap.create_igroup("svm1", "ig_app01_log", [PROD_IQN])
+        ontap.map_lun("svm1", "/vol/app01_log/lun0", "ig_app01_log", 1)
+        ontap.igroups["ig_app01"]["initiators"] = [{"name": new_iqn}]
+        plan = plan_of(orch.prepare(DR))
+        self.assertEqual(sorted(d["lun"] for d in plan["disks"]),
+                         ["/vol/app01_data/lun0", "/vol/app01_log/lun0"])
+        for g in ("ig_app01", "ig_app01_log"):
+            self.assertEqual(ontap.igroups[g]["initiators"], [{"name": new_iqn}])
 
     def test_drill_clone_never_selected_during_recovery(self):
         orch, ontap, aws = build(drill=True)
@@ -517,6 +605,32 @@ class TeardownTests(unittest.TestCase):
                                "comment": "not ours"})
         self.assertEqual(orch.sweep()["orphanSnapshots"], [])
         self.assertEqual(len(ontap.snaps[u]), 2)
+
+    def test_teardown_keeps_unmarked_cg_and_volume_snapshots(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        for c in ontap.cgs.values():
+            for sn in c["snaps"]:
+                sn["comment"] = "not ours"
+        for lst in ontap.snaps.values():
+            for sn in lst:
+                sn["comment"] = "not ours"
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if r.startswith(("cg-snapshot", "snapshot"))])
+        self.assertEqual(len(ontap.cgs["cg_app01"]["snaps"]), 1)
+        self.assertEqual(ontap.snaps[ontap.vols["app01_data"]["uuid"]][0]["name"], tag)
+
+    def test_teardown_keeps_unmarked_volume_snapshot(self):
+        orch, ontap, _ = build(drill=True)
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u][0]["comment"] = ""
+        out = orch.teardown(DR)
+        self.assertNotIn(f"snapshot:app01_data@{logic.drill_tag(DR)}", out["removed"])
+        self.assertEqual(len(ontap.snaps[u]), 1)
 
     def test_teardown_refuses_tampered_clone(self):
         orch, ontap, _ = build(drill=True)
