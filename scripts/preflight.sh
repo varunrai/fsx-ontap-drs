@@ -60,29 +60,55 @@ DRS=""
 [[ "$DRS" == "None" ]] && DRS=""
 
 # ONTAP-side facts: read-only Lambda ontap_get (needs the orchestrator deployed; otherwise left unknown -> warn).
+# Same query shapes as the orchestrator (ontap.py): igroups by initiator, lun-maps by igroup name (the igroup
+# object in a lun-map has only name/uuid, never its initiators), volumes from the /vol/<volume>/... LUN path.
+# A failed call is logged on one line to stderr and the fact stays unknown.
+ontap_get() { # ontap_get <path> '<params json>' -> response body on stdout; non-zero (and one log line) on failure
+  local body err rc=0
+  err="$(mktemp)"
+  body="$(invoke_lambda "$(jq -cn --arg p "$1" --argjson q "$2" '{action:"ontap_get", path:$p, params:$q}')" 2>"$err")" || rc=$?
+  if [[ $rc -ne 0 ]] || ! jq -e 'type == "object" and (has("error") | not)' <<<"$body" >/dev/null 2>&1; then
+    log "preflight: ONTAP GET $1 failed: $(head -c 200 "$err" | tr '\r\n' '  ' | sed 's/  */ /g') (fact left unknown)"
+    rm -f "$err"; return 1
+  fi
+  rm -f "$err"; printf '%s' "$body"
+}
+FACTS="$REPO_ROOT/src"
 LUNS=null VOLS=null CGN="${CG:-}" LIFS=null
 if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   log "ONTAP facts via Lambda ontap_get"
-  maps="$(invoke_lambda '{"action":"ontap_get","path":"/protocols/san/lun-maps","params":{"fields":"lun.name,igroup.name,igroup.initiators"}}' 2>/dev/null || true)"
-  if [[ -n "$maps" ]]; then
-    mine="$(jq -c --arg iqn "$IQN" '[(.records // [])[] | select([.igroup.initiators[]?.name] | index($iqn))]' <<<"$maps" 2>/dev/null || true)"
-    if [[ -n "$mine" ]]; then
-      LUNS="$(jq 'length' <<<"$mine")"
-      VOLS="$(jq -c '[.[].lun.name | split("/")[2]] | unique' <<<"$mine")"
+  if igroups="$(ontap_get /protocols/san/igroups "$(jq -cn --arg i "$IQN" '{"initiators.name": $i, fields: "name,uuid"}')")"; then
+    maps='[]' mapsok=true
+    while IFS= read -r g; do
+      [[ -n "$g" ]] || continue
+      if m="$(ontap_get /protocols/san/lun-maps "$(jq -cn --arg g "$g" '{"igroup.name": $g, fields: "lun.name,igroup.name"}')")"; then
+        maps="$(jq -c --argjson m "$m" '. + [$m]' <<<"$maps")"
+      else
+        mapsok=false
+      fi
+    done < <(jq -r '(.records // [])[].name' <<<"$igroups")
+    [[ "$mapsok" == true ]] || maps='[null]'
+    res="$(jq -cn --argjson i "$igroups" --argjson m "$maps" '{igroups: $i, maps: $m}' \
+      | PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts luns || true)"
+    if [[ -n "$res" ]]; then
+      LUNS="$(jq -c '.luns' <<<"$res")"; VOLS="$(jq -c '.volumes' <<<"$res")"
     fi
   fi
-  if [[ -z "$CGN" && "$VOLS" != null ]]; then
-    cgs="$(invoke_lambda '{"action":"ontap_get","path":"/application/consistency-groups","params":{"fields":"name,volumes.name"}}' 2>/dev/null || true)"
-    [[ -n "$cgs" ]] && CGN="$(jq -r --argjson v "$VOLS" '[(.records // [])[] | select([.volumes[]?.name] as $n | $v | any(. as $x | $n | index($x)))] | .[0].name // empty' <<<"$cgs" 2>/dev/null || true)"
+  if [[ -z "$CGN" && "$VOLS" != null && "$VOLS" != "[]" ]]; then
+    if cgs="$(ontap_get /application/consistency-groups '{"fields":"name,volumes.name"}')"; then
+      CGN="$(jq -cn --argjson c "$cgs" --argjson v "$VOLS" '{cgs: $c, volumes: $v}' \
+        | PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts cg || true)"
+    fi
   fi
   if [[ "$SSM_ONLINE" == true ]]; then
-    ips="$(invoke_lambda '{"action":"ontap_get","path":"/network/ip/interfaces","params":{"services":"data_iscsi","fields":"ip.address"}}' 2>/dev/null \
-      | jq -r '(.records // [])[].ip.address' 2>/dev/null || true)"
-    if [[ -n "$ips" ]]; then
-      LIFS="$(for ip in $ips; do
-        r="$(run_ps "$INSTANCE" "(Test-NetConnection $ip -Port 3260 -WarningAction SilentlyContinue).TcpTestSucceeded" | tr -d '\r\n ' || true)"
-        [[ "${r,,}" == "true" ]] && echo true || echo false
-      done | jq -s -c .)"
+    if lifresp="$(ontap_get /network/ip/interfaces '{"services":"data_iscsi","fields":"ip.address"}')"; then
+      ips="$(PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts lifs <<<"$lifresp" || true)"  # IPv4 only (warns on stderr)
+      if [[ -n "$ips" ]]; then
+        LIFS="$(for ip in $ips; do
+          r="$(run_ps "$INSTANCE" "(Test-NetConnection $ip -Port 3260 -WarningAction SilentlyContinue).TcpTestSucceeded" | tr -d '\r\n ' || true)"
+          [[ "${r,,}" == "true" ]] && echo true || echo false
+        done | jq -s -c .)"
+      fi
     fi
   fi
 fi

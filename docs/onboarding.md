@@ -17,18 +17,18 @@ installed and AWS credentials for the target account. The scripts reach the serv
   for the exact installer call). `onboard.sh` installs the agent over SSM and cannot do it for such a server.
 - **MPIO claims iSCSI devices** (Multipath-IO installed, iSCSI bus type claimed by the Microsoft DSM).
 - The host IQN is mapped to its LUNs in an ONTAP igroup. One host per IQN; shared igroups and WSFC are unsupported.
-- Tag the instance `drs-fsxn:host=<HOSTNAME>` (the computer name, upper case short name by convention):
+- The instance carries the tag `drs-fsxn:host=<HOSTNAME>` (upper case short computer name). `scripts/onboard.sh`
+  sets it for you (idempotent: it reads the current value and only writes when it is missing or different), so
+  the operator running `onboard` needs `ec2:DescribeTags` and `ec2:CreateTags` on the instance. The orchestrator's
+  IAM role may stop an instance only if it carries this tag key (any value), and the disk-report association
+  targets it. Only for a server onboarded another way (without `onboard.sh`), set it by hand:
   ```bash
   aws ec2 create-tags --resources i-0123456789abcdef0 --tags Key=drs-fsxn:host,Value=<HOSTNAME>
   ```
-  The orchestrator's IAM role may stop an instance only if it carries this tag key (any value), and the
-  disk-report association targets it. `scripts/onboard.sh` and `scripts/preflight.sh` do **not** set or check
-  this tag today. If it is missing and, in a real recovery with `allowFenceStop=true`, the old source is still
-  running with iSCSI sessions, the stop is denied, Prepare fails and DRS marks the post-launch action failed;
-  production is unchanged and the recovery instance stays isolated (fail closed), but the recovery does not
-  complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and
-  the IQN rotation still fences it. See [safety-model.md](./safety-model.md#fail-closed-rules). A code fix
-  (onboarding sets the tag) is planned and this paragraph will be updated then.
+  Without the tag, in a real recovery with `allowFenceStop=true` where the old source is still running with
+  iSCSI sessions, the stop is denied, Prepare fails and DRS marks the post-launch action failed; production is
+  unchanged and the recovery instance stays isolated (fail closed), but the recovery does not complete. See
+  [safety-model.md](./safety-model.md#fail-closed-rules).
 
 **FSx for NetApp ONTAP**
 - **Multi-AZ** deployment (`preflight` fails on anything else), in the same Region as the DR target.
@@ -98,6 +98,13 @@ anything failed.
 - A fact that cannot be determined is a **warning**, not a failure, so a run where the optional facts are
   unknown still exits 0. Read the warnings. The Multi-AZ check is stricter: if the deployment type cannot be
   read, it fails.
+- The summary ends with `N check(s) unverified (WARN)`. If no check passed at all it also prints `no check
+  could be verified: this result is NOT a success`; the exit code is still 0 unless a check failed (the
+  existing contract for warnings), so do not treat exit 0 alone as a green light.
+- The LUNs are found the way the orchestrator does: the igroups containing the host IQN, then the LUN maps of
+  those igroups (volume names come from the `/vol/<volume>/...` path). When an ONTAP call fails, one line with
+  the reason goes to stderr and that fact stays unknown. Addresses of iSCSI LIFs are validated as IPv4 before
+  they are used in the guest test; invalid ones are dropped with a warning.
 - `--iqn` and `--cg` let you supply values instead of discovering them.
 
 ### 3. Onboard
@@ -189,6 +196,6 @@ by the orchestrator when each drill instance terminates).
 | Host record `<prefix>/host/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/host/<HOSTNAME>` |
 | Disk reports `<prefix>/disks/<instance-id>` | `aws ssm delete-parameters --names ...` for the names under `<prefix>/disks` |
 | Orchestrator module (Lambda, SSM documents, security groups, IAM, SNS, EventBridge rules) | `terraform -chdir=examples/existing destroy`. This also removes the TCP 3260 rules it created when `create_recovery_iscsi_rules=true`. |
-| The `drs-fsxn:host` tag you set | Remove it from the instance. |
+| The `drs-fsxn:host` tag (set by `onboard`) | Remove it from the instance. |
 
 Destroying the module while a drill instance still exists leaves its clones behind: terminate drills first.
