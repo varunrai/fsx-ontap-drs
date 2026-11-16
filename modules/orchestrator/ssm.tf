@@ -101,6 +101,13 @@ resource "aws_ssm_document" "attach_luns" {
 # DRS post-launch action (SSM_COMMAND, runs on the launched instance). DRS has no documented
 # "launched instance ID" value for Automation parameters (lab finding L-11), so the instance reads its
 # own ID from IMDS, starts the Automation and returns its result, so DRS marks the launch accordingly.
+locals {
+  post_launch_guard = split("\n", trimspace(templatefile("${path.module}/ssm/post-launch-guard.ps1.tftpl", {
+    isolated_sg_name = aws_security_group.isolated.name
+    isolated_sg_id   = aws_security_group.isolated.id
+  })))
+}
+
 resource "aws_ssm_document" "post_launch_trigger" {
   name            = "${var.name_prefix}-PostLaunchTrigger"
   document_type   = "Command"
@@ -117,7 +124,8 @@ resource "aws_ssm_document" "post_launch_trigger" {
         # The replica's persistent logins are retried by the kernel initiator from boot with the old
         # IQN (lab incident L-17). Remove them and reboot (exit 3010 -> SSM reboots and re-runs this
         # script) before the Automation starts, so the trigger survives and no stale login exists.
-        runCommand = concat(local.guest_preamble, [
+        # The guard runs before the preamble (which writes to C:) so a refused run changes nothing.
+        runCommand = concat(local.post_launch_guard, local.guest_preamble, [
           "if ((Clear-FsxnPersistentTarget) -gt 0) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
           "$iid = Get-FsxnImdsInstanceId; $region = Get-FsxnImds 'placement/region'",
           "Import-Module AWSPowerShell -ErrorAction SilentlyContinue",

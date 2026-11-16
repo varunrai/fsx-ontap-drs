@@ -49,6 +49,7 @@ resource "aws_lambda_function" "orchestrator" {
       RECOVERY_SECURITY_GROUP_IDS = join(",", var.recovery_security_group_ids)
       SNS_TOPIC_ARN               = aws_sns_topic.alerts.arn
       FENCE_WAIT_SECONDS          = "240"
+      ENABLE_LAB_ACTIONS          = tostring(var.enable_lab_actions)
     }
   }
 

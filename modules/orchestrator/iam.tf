@@ -43,8 +43,22 @@ data "aws_iam_policy_document" "lambda" {
     resources = ["*"]
   }
   statement {
-    sid       = "Ec2DrModify"
-    actions   = ["ec2:ModifyNetworkInterfaceAttribute", "ec2:CreateTags"]
+    # Tags are limited to the keys the Lambda writes. This does not limit which instance is tagged.
+    sid       = "Ec2DrTag"
+    actions   = ["ec2:CreateTags"]
+    resources = ["*"]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "aws:TagKeys"
+      values   = ["drs-fsxn:mode", "drs-fsxn:host"]
+    }
+  }
+  statement {
+    # Not limited by tag: the DRS-applied tag on recovery instances is unverified, and EC2 evaluates
+    # ModifyNetworkInterfaceAttribute against the network interface, which carries no such tag.
+    # Only code (B-22) keeps this to DRS recovery instances; IAM does not.
+    sid       = "Ec2DrIsolate"
+    actions   = ["ec2:ModifyNetworkInterfaceAttribute"]
     resources = ["*"]
   }
   statement {

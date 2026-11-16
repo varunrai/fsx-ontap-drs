@@ -67,7 +67,8 @@ cd ../..
 `lambda_subnet_ids`, `dr_subnet_id`, `recovery_security_group_ids`, `fsxn_security_group_id`,
 `fsxn_management_ip`, `svm_name`, `ontap_secret_arn`, and optionally `fsx_file_system_id`,
 `ontap_verify_tls` (default `true`), `drill_ttl_hours`, `drill_qos_max_iops`, `drill_qos_max_mbps`,
-`alert_email`.
+`alert_email`. The module input `enable_lab_actions` (default `false`) enables the mutating lab-only Lambda
+actions `lab_setup` and `lab_cleanup`; leave it `false` outside the lab (`examples/existing` does).
 
 **`create_recovery_iscsi_rules`** (default `true`): the module adds an FSxN security group ingress rule for
 TCP 3260 from each group in `recovery_security_group_ids`, so a recovered instance can reach its LUNs.
