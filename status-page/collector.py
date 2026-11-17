@@ -506,6 +506,9 @@ def build_status(raw, cfg, now=None):
             view = instance_view(iid, role, rec, iid == prod_id)
             if view["state"] in ("terminated", "shutting-down") and not latest_wf.get(iid):
                 continue
+            # DRS keeps a recovery-instance record after EC2 has purged the instance: nothing to show (#71).
+            if view["state"] == "not-found" and role != "source":
+                continue
             # The attach Automation only legitimately runs on DRS-launched instances. A run against a
             # source/production instance is rejected by prepare (fail closed); it is reported as an event,
             # not as that instance's pipeline or health.
