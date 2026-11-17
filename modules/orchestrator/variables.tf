@@ -114,3 +114,44 @@ variable "alert_email" {
   type        = string
   default     = ""
 }
+
+# ------------------------------------------------------------ hosted status page (optional)
+variable "enable_status_page" {
+  description = "Deploy the optional hosted status page: a read-only Lambda behind a Function URL that serves the status UI and its redacted JSON. Phase 1 is unauthenticated (authorization_type NONE); every value it returns is redacted."
+  type        = bool
+  default     = false
+}
+
+variable "status_ontap_secret_arn" {
+  description = "ARN of a Secrets Manager secret ({\"username\", \"password\"}) for a READ-ONLY ONTAP user, used only by the status page Lambda. Do not reuse the orchestrator's admin secret. Required when enable_status_page is true."
+  type        = string
+  default     = ""
+}
+
+variable "fsxn_file_system_id" {
+  description = "FSxN file system ID (fs-...), read by the status page for metrics and describe calls. Required when enable_status_page is true."
+  type        = string
+  default     = ""
+}
+
+variable "status_cache_seconds" {
+  description = "How long the status page Lambda caches a collected status (seconds). Bounds the load the public page can put on ONTAP and the AWS APIs."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.status_cache_seconds >= 1
+    error_message = "status_cache_seconds must be at least 1."
+  }
+}
+
+variable "status_page_concurrency" {
+  description = "Reserved concurrent executions for the status page Lambda. Caps the load the unauthenticated page can generate."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.status_page_concurrency >= 1
+    error_message = "status_page_concurrency must be at least 1."
+  }
+}

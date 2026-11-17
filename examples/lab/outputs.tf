@@ -102,3 +102,8 @@ output "drill_security_group_id" {
   description = "Drill iSCSI SG added by the orchestrator to drill instances (status page)."
   value       = module.orchestrator.drill_security_group_id
 }
+
+output "status_page_url" {
+  description = "Hosted status page URL (phase 1: unauthenticated, data always redacted). null unless enable_status_page is true."
+  value       = module.orchestrator.status_page_url
+}

@@ -7,3 +7,6 @@ creator_tag = "your-username"
 # Source sizing (defaults): t3.large, 35 GiB gp3 C: (min 30)
 # source_instance_type  = "t3.large"
 # source_root_volume_gb = 35
+# Optional hosted status page (needs a Secrets Manager secret for a READ-ONLY ONTAP user):
+# enable_status_page      = true
+# status_ontap_secret_arn = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:ontap-readonly-AbCdEf"

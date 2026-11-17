@@ -1,0 +1,130 @@
+# Optional hosted status page: a read-only Lambda behind a Function URL (see status-page/). Everything here
+# is gated by var.enable_status_page. Handler, collector and redaction live in status-page/; the ONTAP
+# client is the orchestrator's (shipped at the zip root as ontap.py, which aws_boto.py imports).
+
+locals {
+  status_src_dir   = "${path.module}/../../status-page"
+  status_web_files = var.enable_status_page ? fileset("${path.module}/../../status-page/web", "*") : toset([])
+  status_py_files = {
+    "lambda_handler.py" = "${path.module}/../../status-page/lambda_handler.py"
+    "collector.py"      = "${path.module}/../../status-page/collector.py"
+    "aws_boto.py"       = "${path.module}/../../status-page/aws_boto.py"
+    "redact.py"         = "${path.module}/../../status-page/redact.py"
+    "ontap.py"          = "${path.module}/../../src/orchestrator/drs_fsxn/ontap.py"
+  }
+}
+
+# Zip layout: lambda_handler.py collector.py aws_boto.py redact.py ontap.py web/<static files>
+data "archive_file" "status" {
+  count       = var.enable_status_page ? 1 : 0
+  type        = "zip"
+  output_path = "${path.module}/.build/status-page.zip"
+
+  dynamic "source" {
+    for_each = local.status_py_files
+    content {
+      filename = source.key
+      content  = file(source.value)
+    }
+  }
+
+  dynamic "source" {
+    for_each = local.status_web_files
+    content {
+      filename = "web/${source.value}"
+      content  = file("${local.status_src_dir}/web/${source.value}")
+    }
+  }
+}
+
+resource "aws_cloudwatch_log_group" "status" {
+  count             = var.enable_status_page ? 1 : 0
+  name              = "/aws/lambda/${var.name_prefix}-status"
+  retention_in_days = 30
+  tags              = local.tags
+}
+
+resource "aws_lambda_function" "status" {
+  count            = var.enable_status_page ? 1 : 0
+  function_name    = "${var.name_prefix}-status"
+  role             = aws_iam_role.status[0].arn
+  runtime          = "python3.12"
+  handler          = "lambda_handler.lambda_handler"
+  filename         = data.archive_file.status[0].output_path
+  source_code_hash = data.archive_file.status[0].output_base64sha256
+  # The ONTAP read can wait up to ~40 s in the worst case (connect wait plus retries); stay above it.
+  timeout     = 60
+  memory_size = 256
+  # Caps what the unauthenticated page can cost or load.
+  reserved_concurrent_executions = var.status_page_concurrency
+
+  # Same subnets and security group as the orchestrator (that SG already reaches FSxN on 443 and the AWS APIs).
+  vpc_config {
+    subnet_ids         = var.lambda_subnet_ids
+    security_group_ids = [aws_security_group.lambda.id]
+  }
+
+  environment {
+    variables = {
+      STATUS_CONFIG = jsonencode({
+        region        = local.region
+        fsxId         = var.fsxn_file_system_id
+        svm           = var.svm_name
+        paramPrefix   = local.param_prefix
+        automationDoc = aws_ssm_document.attach_luns.name
+        securityGroups = {
+          isolated = [aws_security_group.isolated.id]
+          drill    = [aws_security_group.drill_iscsi.id]
+          prod     = var.recovery_security_group_ids
+        }
+      })
+      ONTAP_HOST              = var.fsxn_management_ip
+      ONTAP_VERIFY_TLS        = tostring(var.ontap_verify_tls)
+      STATUS_ONTAP_SECRET_ARN = var.status_ontap_secret_arn
+      STATUS_CACHE_SECONDS    = tostring(var.status_cache_seconds)
+    }
+  }
+
+  tags = local.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.status_ontap_secret_arn != ""
+      error_message = "status_ontap_secret_arn must be set (a read-only ONTAP user's secret) when enable_status_page is true."
+    }
+    precondition {
+      condition     = var.fsxn_file_system_id != ""
+      error_message = "fsxn_file_system_id must be set when enable_status_page is true."
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.status, aws_iam_role_policy_attachment.status_vpc]
+}
+
+# PHASE 1 ONLY: authorization_type = "NONE" makes the page publicly reachable without authentication.
+# This is acceptable only because every value the Lambda returns is redacted and it is read-only and
+# concurrency-capped. Phase 2 replaces this with token authentication; do not rely on NONE long term.
+resource "aws_lambda_function_url" "status" {
+  count              = var.enable_status_page ? 1 : 0
+  function_name      = aws_lambda_function.status[0].function_name
+  authorization_type = "NONE"
+}
+
+# A NONE Function URL still needs resource-policy permissions to be invocable.
+resource "aws_lambda_permission" "status_url" {
+  count                  = var.enable_status_page ? 1 : 0
+  statement_id           = "AllowPublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.status[0].function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "status_url_invoke" {
+  count                    = var.enable_status_page ? 1 : 0
+  statement_id             = "AllowInvokeViaFunctionUrl"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.status[0].function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}

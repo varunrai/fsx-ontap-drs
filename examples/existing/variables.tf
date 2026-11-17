@@ -74,7 +74,7 @@ variable "ontap_verify_tls" {
 }
 
 variable "fsx_file_system_id" {
-  description = "Optional FSxN file system ID, re-exported for the status page metrics."
+  description = "FSxN file system ID. Re-exported for the status page metrics and passed to the hosted status page; required when enable_status_page is true."
   type        = string
   default     = ""
 }
@@ -100,6 +100,19 @@ variable "drill_qos_max_mbps" {
 
 variable "alert_email" {
   description = "Optional e-mail subscribed to the SNS alert topic (empty = no subscription)."
+  type        = string
+  default     = ""
+}
+
+# ------------------------------------------------------------ hosted status page (optional)
+variable "enable_status_page" {
+  description = "Deploy the optional hosted status page (read-only Lambda behind a Function URL; phase 1 is unauthenticated, data always redacted)."
+  type        = bool
+  default     = false
+}
+
+variable "status_ontap_secret_arn" {
+  description = "ARN of a Secrets Manager secret (JSON keys username and password) for a READ-ONLY ONTAP user. Required when enable_status_page is true; do not reuse the orchestrator's admin secret."
   type        = string
   default     = ""
 }
