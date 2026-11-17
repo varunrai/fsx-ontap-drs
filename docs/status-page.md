@@ -117,27 +117,25 @@ Notes:
 The module never creates secrets. Create the user and the secret yourself, and do not reuse the orchestrator's
 admin credentials.
 
-Verified on a lab FSxN: the `fsxadmin` user cannot create a cluster-level user (`POST /api/security/accounts`
-with cluster scope and role `readonly` returned HTTP 403). Use an **SVM-scoped** user instead.
+Use the built-in cluster-level role `fsxadmin-readonly`. A custom ONTAP role cannot be created on FSx for
+ONTAP (`fsxadmin` got HTTP 403), and the generic cluster role `readonly` could not be assigned either.
 
 1. As `fsxadmin`, against the **cluster** management endpoint, create the user with the ONTAP REST API
    (HTTP 201):
 
    ```text
    POST /api/security/accounts
-   {"name": "<user>", "owner": {"name": "<svm>"},
+   {"name": "<user>",
     "applications": [{"application": "http", "authentication_methods": ["password"]}],
-    "role": {"name": "vsadmin-readonly"}, "password": "<password>"}
+    "role": {"name": "fsxadmin-readonly"}, "password": "<password>"}
    ```
 
-   Port 443 to FSxN is already allowed for the status Lambda's security group (the same group covers the SVM
-   endpoint). A source instance cannot reach the management endpoint by default, so run this from a host (or
-   Lambda) inside the VPC that the FSxN security group allows.
+   Port 443 to FSxN is already allowed for the status Lambda's security group. A source instance cannot reach
+   the management endpoint by default, so run this from a host (or Lambda) inside the VPC that the FSxN
+   security group allows.
 
-2. This user must connect to the SVM's **own** management endpoint, not the cluster endpoint. Find it with
-   `aws fsx describe-storage-virtual-machines` (`Endpoints.Management.IpAddresses`) and pass it as
-   `status_ontap_host`. If `status_ontap_host` is empty the Lambda uses `fsxn_management_ip`, which an
-   SVM-scoped user cannot use.
+2. Leave `status_ontap_host` empty. The Lambda then uses `fsxn_management_ip`, the cluster endpoint, which
+   this user connects to.
 
 3. Store its credentials in Secrets Manager as JSON with exactly these keys, and pass the secret ARN as
    `status_ontap_secret_arn`:
@@ -146,10 +144,15 @@ with cluster scope and role `readonly` returned HTTP 403). Use an **SVM-scoped**
    {"username": "<user>", "password": "<password>"}
    ```
 
-Verified results for this user against the SVM endpoint: HTTP 200 for all six reads the page makes
-(`network/ip/interfaces`, `protocols/san/iscsi/sessions`, `storage/volumes` with metric fields,
-`protocols/san/igroups`, `storage/luns`, `protocols/san/lun-maps`, each filtered by `svm.name`) and for
-`/cluster`; HTTP 403 for write attempts (`POST /storage/volumes`, `POST /security/accounts`).
+Verified results for this user against the cluster endpoint: HTTP 200 for `/cluster` and the six reads the page
+makes (`network/ip/interfaces`, `protocols/san/iscsi/sessions`, `storage/volumes` with metric fields,
+`protocols/san/igroups`, `storage/luns`, `protocols/san/lun-maps`, each filtered by `svm.name`); HTTP 403 for
+write attempts (`POST /storage/volumes`, `POST /security/accounts`). Through the hosted Lambda the response had
+no per-source errors, the same structure as the local server, and no identifiers.
+
+Alternative: an SVM-scoped user with role `vsadmin-readonly` (add `"owner": {"name": "<svm>"}` to the body above).
+It must connect to the SVM's own management endpoint (`aws fsx describe-storage-virtual-machines`,
+`Endpoints.Management.IpAddresses`), set as `status_ontap_host`. It was verified earlier with the same reads.
 
 Not tested: behaviour during an FSxN failover, timing on large clusters, and other FSxN versions.
 

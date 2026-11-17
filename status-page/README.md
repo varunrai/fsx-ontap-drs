@@ -123,18 +123,20 @@ How it behaves:
 - If the status secret uses a customer-managed KMS key, the role needs `kms:Decrypt` on it; the module does not grant it.
 
 ### Read-only ONTAP user and secret
-The module never creates secrets, and the status secret must not be the orchestrator's admin secret. Verified on a lab FSxN: `fsxadmin` cannot create a cluster-level user (`POST /api/security/accounts`, cluster scope, role `readonly`, returned HTTP 403), so use an **SVM-scoped** user. As `fsxadmin`, against the **cluster** management endpoint, call the ONTAP REST API (HTTP 201):
+The module never creates secrets, and the status secret must not be the orchestrator's admin secret. Use the built-in cluster-level role `fsxadmin-readonly`: a custom ONTAP role cannot be created on FSx for ONTAP (`fsxadmin` got HTTP 403), and the generic role `readonly` could not be assigned either. As `fsxadmin`, against the **cluster** management endpoint, call the ONTAP REST API (HTTP 201):
 
 ```text
 POST /api/security/accounts
-{"name": "<user>", "owner": {"name": "<svm>"},
+{"name": "<user>",
  "applications": [{"application": "http", "authentication_methods": ["password"]}],
- "role": {"name": "vsadmin-readonly"}, "password": "<password>"}
+ "role": {"name": "fsxadmin-readonly"}, "password": "<password>"}
 ```
 
-Port 443 from the status Lambda's security group is already allowed (the same group covers the SVM endpoint). A source instance cannot reach the management endpoint by default, so create the user from a host or Lambda inside the VPC that the FSxN security group allows.
+Port 443 from the status Lambda's security group is already allowed. A source instance cannot reach the management endpoint by default, so create the user from a host or Lambda inside the VPC that the FSxN security group allows.
 
-This user must connect to the SVM's own management endpoint (`aws fsx describe-storage-virtual-machines`, `Endpoints.Management.IpAddresses`), not the cluster endpoint: set it as `status_ontap_host` (empty means `fsxn_management_ip`). Against the SVM endpoint it got HTTP 200 for all six reads the page makes (`network/ip/interfaces`, `protocols/san/iscsi/sessions`, `storage/volumes` with metric fields, `protocols/san/igroups`, `storage/luns`, `protocols/san/lun-maps`, each filtered by `svm.name`) and for `/cluster`, and HTTP 403 for writes (`POST /storage/volumes`, `POST /security/accounts`).
+Leave `status_ontap_host` empty: the Lambda then uses `fsxn_management_ip`, the cluster endpoint, which this user connects to. Against it the user got HTTP 200 for `/cluster` and the six reads the page makes (`network/ip/interfaces`, `protocols/san/iscsi/sessions`, `storage/volumes` with metric fields, `protocols/san/igroups`, `storage/luns`, `protocols/san/lun-maps`, each filtered by `svm.name`), and HTTP 403 for writes (`POST /storage/volumes`, `POST /security/accounts`). Through the hosted Lambda the response had no per-source errors, the same structure as the local server, and no identifiers.
+
+Alternative: an SVM-scoped user with role `vsadmin-readonly` (add `"owner": {"name": "<svm>"}` to the body). It must connect to the SVM's own management endpoint (`aws fsx describe-storage-virtual-machines`, `Endpoints.Management.IpAddresses`), set as `status_ontap_host`. It was verified earlier with the same reads.
 
 Store `{"username": "<user>", "password": "<password>"}` in Secrets Manager and pass its ARN as `status_ontap_secret_arn`. Not tested: behaviour during an FSxN failover, timing on large clusters, and other FSxN versions.
 
@@ -182,7 +184,7 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 ## Pending
 | # | Item |
 |---|---|
-| S-1 | ✅ Phase 1 done: a separate read-only status Lambda with a **read-only ONTAP role** (see Hosting). It has **no authentication** yet (S-6), and the read-only ONTAP user (SVM-scoped, `vsadmin-readonly`) was verified on a lab FSxN; failover behaviour, large clusters and other FSxN versions are untested |
+| S-1 | ✅ Phase 1 done: a separate read-only status Lambda with a **read-only ONTAP role** (see Hosting). It has **no authentication** yet (S-6), and the read-only ONTAP user (cluster-level, `fsxadmin-readonly`) was verified on a lab FSxN; failover behaviour, large clusters and other FSxN versions are untested |
 | S-2 | ✅ Live mode validated (2026-11-15). Confirmed: session `connections[].interface`, volume `metric`, `/storage/luns` serials (= Windows `SerialNumber`), FSx CloudWatch metrics. Fixed: expected sessions default to 2 (as the orchestrator), and host volumes come from LUN maps (the host record `volumes` is a label → letter map). Finding: `/cluster/nodes` returns no records on FSxN, so nodes are derived from the LIFs. Seen live: drill, failed drill (fail-closed), recovery after a partition with a fenced old source, path loss. Not yet seen live: failback |
 | S-5 | Path state comes from ONTAP sessions: a dead path still shows for ~12 min until ONTAP drops the session (L-31/L-34) |
 | S-4 | Disk reports are not scoped per instance in IAM (any guest with the role may overwrite any `/disks/*` report); display-only data, so accepted for the lab |

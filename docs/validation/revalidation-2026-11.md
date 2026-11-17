@@ -72,7 +72,7 @@ Run on the code with the hosted status page merged (#59), in a fresh lab. Placeh
 Findings:
 
 - On FSx for ONTAP `fsxadmin` cannot create a cluster-level user (REST `POST /security/accounts` returned 403),
-  so the documented cluster-level `readonly` role does not work. An SVM-scoped user with role
+  so the generic cluster-level `readonly` role does not work (the built-in `fsxadmin-readonly` role does, see run 4). An SVM-scoped user with role
   `vsadmin-readonly`, connecting to the SVM management endpoint, works: account creation 201, the six reads
   the page makes and `/cluster` returned 200, two write attempts returned 403. Fixed in #59
   (`status_ontap_host`, docs corrected).
@@ -84,14 +84,35 @@ Findings:
 Not tested: behaviour during an FSxN failover, the per-attempt ONTAP timeout (10 s) on large clusters, other
 FSxN versions, and rendering in a browser.
 
+## Run 4: ONTAP roles on FSx for ONTAP (2026-11-17)
+
+Run on a lab to find which ONTAP roles can replace `fsxadmin`. Placeholders only; no ids.
+
+| Step | Result | Evidence |
+|---|---|---|
+| A. Custom ONTAP role | Finding | `fsxadmin` cannot create one: REST `POST /api/security/roles` (SVM-owned, with privileges) returned 403; a cluster-level user with the generic role `readonly` also returned 403 |
+| B. Orchestrator as an SVM-scoped `vsadmin` user | Finding | user created by `fsxadmin` (`POST /api/security/accounts`, owner = the SVM, 201); on the SVM endpoint it read volumes, igroups, LUNs, LUN maps, iSCSI sessions, interfaces and `/cluster/jobs` (200) and could not create accounts (403). A real drill failed closed at the first QoS step: `GET /storage/qos/policies` returned 403 in `ensure_qos_policy`; the instance was contained and notified, teardown left no drill volumes or igroups |
+| C. Status page as a cluster-level `fsxadmin-readonly` user | Pass | created by `fsxadmin` (`POST /api/security/accounts`, role `fsxadmin-readonly`, 201); on the cluster endpoint 200 for `/cluster` and the six page reads (filtered by `svm.name`), 403 for `POST /storage/volumes` and `POST /security/accounts` |
+| D. Hosted status Lambda with that user | Pass | `status_ontap_host` left empty (falls back to `fsxn_management_ip`); no per-source errors, same structure, no identifiers in the response |
+
+Conclusions:
+
+- The status page uses `fsxadmin-readonly` on the cluster endpoint, with no separate endpoint. The SVM-scoped
+  `vsadmin-readonly` user remains a working alternative.
+- The orchestrator stays on `fsxadmin`: the built-in SVM roles are refused on QoS policies. Not tested: moving
+  QoS policy creation into the admin-run onboarding step so the orchestrator only assigns an existing policy;
+  whether `vsadmin` could then do the rest of the drill flow is unknown.
+- The FSx admin password can be changed outside Terraform. The lab or orchestrator secret must then hold the
+  current password, or the orchestrator gets 401.
+
 ## Not covered by this run
 
 Failback, a network partition with the old source still running, iSCSI path loss and FSxN HA failover were
 validated before the refactor (see the other files in this folder) and were not repeated here. The drill QoS
 cap (F-7) was not confirmed. The hosted status page was verified in run 3, except the items listed there as
-not tested.
+not tested. Run 4 covered which ONTAP roles work.
 
 ## Next
 
 Tag `v0.1.0` with the open items above stated plainly in the release notes. Follow-ups: F-11 (resource-tag conditions), a live check of the
-drill QoS cap, and status page access tokens (#60).
+drill QoS cap, status page access tokens (#60), and the untested path to a narrower orchestrator role (QoS policy creation in onboarding).

@@ -73,4 +73,4 @@ and the DRS agent replicates only the boot disk (G-04).
 The IDs link each control to the lab evidence: G-01/G-02/G-03/G-23 and tests T-03, T-05, T-19, T-20 for
 isolation and fencing, G-05 and T-06 for mode detection, G-14 and T-15 for clean-up, and L-17/L-18 for the
 incident that forced the reboot-while-isolated step. Defense in depth that is **not yet implemented** (CHAP
-for production initiators, a least-privilege ONTAP role) is listed in [SECURITY.md](../SECURITY.md).
+for production initiators, a narrower orchestrator ONTAP role) is listed in [SECURITY.md](../SECURITY.md).

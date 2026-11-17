@@ -129,7 +129,7 @@ variable "status_ontap_secret_arn" {
 }
 
 variable "status_ontap_host" {
-  description = "Management endpoint the status Lambda connects to with its read-only ONTAP user; for an SVM-scoped user this is the SVM management IP. Empty means use fsxn_management_ip."
+  description = "Management endpoint the status Lambda connects to with its read-only ONTAP user; leave empty for a cluster-level fsxadmin-readonly user (uses fsxn_management_ip); for an SVM-scoped user set the SVM management IP."
   type        = string
   default     = ""
 }
