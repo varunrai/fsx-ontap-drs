@@ -1,0 +1,150 @@
+"""boto3 adapter for the status collector, for running inside the status-page Lambda.
+
+`BotoCli` is a drop-in for `collector.AwsCli`: `call(service, op, *args)` takes the same AWS-CLI-style
+arguments and returns the same JSON shapes; `ontap_get(requests)` reads ONTAP directly (the Lambda is in
+the VPC) instead of going through the orchestrator Lambda. Read-only: only the pairs in `_OPS` exist.
+
+boto3 and the ONTAP client are imported lazily, so tests and the local server need neither.
+"""
+
+import datetime as dt
+import json
+import os
+import threading
+
+# flag -> (boto3 kwarg, kind); kind: str | json | list (one or more values) | bool | time
+# (service, op) -> (boto3 method, paginated, flags)
+_OPS = {
+    ("ssm", "get-parameters-by-path"): ("get_parameters_by_path", True,
+                                        {"--path": ("Path", "str"), "--recursive": ("Recursive", "bool")}),
+    ("ssm", "describe-automation-executions"): ("describe_automation_executions", True,
+                                                {"--filters": ("Filters", "json")}),
+    ("ssm", "get-automation-execution"): ("get_automation_execution", False,
+                                          {"--automation-execution-id": ("AutomationExecutionId", "str")}),
+    ("drs", "describe-source-servers"): ("describe_source_servers", True, {}),
+    ("drs", "describe-recovery-instances"): ("describe_recovery_instances", True, {}),
+    ("drs", "describe-jobs"): ("describe_jobs", True, {"--filters": ("filters", "json")}),
+    ("fsx", "describe-file-systems"): ("describe_file_systems", False,
+                                       {"--file-system-ids": ("FileSystemIds", "list")}),
+    ("cloudwatch", "get-metric-data"): ("get_metric_data", True, {
+        "--metric-data-queries": ("MetricDataQueries", "json"), "--start-time": ("StartTime", "time"),
+        "--end-time": ("EndTime", "time"), "--scan-by": ("ScanBy", "str")}),
+    ("ec2", "describe-instances"): ("describe_instances", True, {"--filters": ("Filters", "json")}),
+    ("ec2", "describe-volumes"): ("describe_volumes", True, {"--filters": ("Filters", "json")}),
+    ("ec2", "describe-subnets"): ("describe_subnets", True, {"--subnet-ids": ("SubnetIds", "list")}),
+}
+
+
+def _iso_default(value):
+    """json.dumps default: boto3 returns datetimes where the CLI prints ISO-8601 strings."""
+    if isinstance(value, (dt.datetime, dt.date)):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_flags(service, op, flags, args):
+    """['--path', 'x', '--recursive'] -> {'Path': 'x', 'Recursive': True} per the op's flag table."""
+    kwargs, i = {}, 0
+    while i < len(args):
+        flag = args[i]
+        if flag not in flags:
+            raise RuntimeError(f"aws {service} {op}: unsupported argument {flag}")
+        name, kind = flags[flag]
+        i += 1
+        if kind == "bool":
+            kwargs[name] = True
+            continue
+        values = []
+        while i < len(args) and not args[i].startswith("--"):
+            values.append(args[i])
+            i += 1
+        if not values or (kind != "list" and len(values) > 1):
+            raise RuntimeError(f"aws {service} {op}: bad value for {flag}")
+        if kind == "list":
+            kwargs[name] = values
+        elif kind == "json":
+            kwargs[name] = json.loads(values[0])
+        elif kind == "time":
+            kwargs[name] = dt.datetime.fromisoformat(values[0].replace("Z", "+00:00"))
+        else:
+            kwargs[name] = values[0]
+    return kwargs
+
+
+def _merge_pages(pages):
+    """Paginated responses -> one response: list keys are concatenated; MetricDataResults by Id."""
+    merged = {}
+    for page in pages:
+        for key, value in page.items():
+            if key == "ResponseMetadata":
+                continue
+            if key == "MetricDataResults":
+                by_id = {r["Id"]: r for r in merged.setdefault(key, [])}
+                for res in value:
+                    cur = by_id.get(res["Id"])
+                    if cur is None:
+                        cur = by_id[res["Id"]] = {**res, "Values": [], "Timestamps": []}
+                        merged[key].append(cur)
+                    cur["Values"] += res.get("Values", [])
+                    cur["Timestamps"] += res.get("Timestamps", [])
+            elif isinstance(value, list):
+                merged.setdefault(key, []).extend(value)
+            else:
+                merged.setdefault(key, value)
+    return merged
+
+
+class BotoCli:
+    def __init__(self, region, session=None, ontap_factory=None, ontap_connect_wait=20):
+        self.region = region
+        self.ontap_connect_wait = ontap_connect_wait
+        self._session, self._clients = session, {}
+        self._ontap_factory = ontap_factory or self._default_ontap_factory
+        self._lock = threading.RLock()
+        self._secret = None
+
+    # ------------------------------------------------------------------ AWS
+    def _client(self, service):
+        with self._lock:  # called from the collector's worker threads; client creation is not thread-safe
+            if self._session is None:
+                import boto3  # lazy: tests and the local server do not need boto3
+                self._session = boto3.session.Session(region_name=self.region)
+            if service not in self._clients:
+                self._clients[service] = self._session.client(service)
+            return self._clients[service]
+
+    def call(self, service, op, *args):
+        spec = _OPS.get((service, op))
+        if spec is None:
+            raise RuntimeError(f"aws {service} {op}: unsupported")
+        method, paginated, flags = spec
+        kwargs = _parse_flags(service, op, flags, args)
+        client = self._client(service)
+        if paginated:
+            resp = _merge_pages(client.get_paginator(method).paginate(**kwargs))
+        else:
+            resp = getattr(client, method)(**kwargs)
+        return json.loads(json.dumps(resp, default=_iso_default))
+
+    # --------------------------------------------------------------- secret
+    def secret_bytes(self):
+        """Raw SecretString of the ONTAP secret (env STATUS_ONTAP_SECRET_ARN), fetched once and cached."""
+        with self._lock:
+            if self._secret is None:
+                arn = os.environ["STATUS_ONTAP_SECRET_ARN"]
+                client = self._client("secretsmanager")
+                self._secret = client.get_secret_value(SecretId=arn)["SecretString"].encode("utf-8")
+            return self._secret
+
+    # ---------------------------------------------------------------- ONTAP
+    def _default_ontap_factory(self):
+        from ontap import OntapClient  # in the Lambda zip the orchestrator's ontap.py sits at the root
+        creds = json.loads(self.secret_bytes())
+        return OntapClient(os.environ["ONTAP_HOST"], creds["username"], creds["password"],
+                           verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() in ("1", "true", "yes"),
+                           connect_wait=self.ontap_connect_wait)
+
+    def ontap_get(self, requests):
+        """GET-only ONTAP reads: [{"path", "params"}] -> [response, ...] (an ONTAP error propagates)."""
+        client = self._ontap_factory()
+        return [client.get(r["path"], **(r.get("params") or {})) for r in requests]
