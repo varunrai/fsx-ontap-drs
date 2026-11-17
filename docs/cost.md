@@ -35,5 +35,5 @@ The Multi-AZ FSxN file system and the NAT gateway bill by the hour whether or no
 **When you finish, run `scripts/lab-down.sh --yes`.** It destroys the lab and deletes the EBS snapshots
 DRS made for the lab source server. It only *lists* other leftover DRS-tagged volumes and snapshots, which keep
 billing until you delete them; `--purge-orphan-snapshots` removes snapshots from earlier runs when the Region has
-no DRS source servers or recovery instances. Check the
+no DRS source servers or recovery instances, and `--purge-orphan-volumes` does the same for unattached volumes. Check the
 [lab guide](./lab-guide.md#tear-it-down) for the details.

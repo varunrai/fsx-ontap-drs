@@ -12,23 +12,29 @@
 #      describe-recovery-snapshots, since the server cannot name them once deleted); not-found is tolerated.
 #      With --purge-orphan-snapshots, also delete every self-owned snapshot tagged AWSElasticDisasterRecoveryManaged,
 #      but only when the region has no DRS source servers and no recovery instances (otherwise delete nothing).
-#   g) LIST (never delete) leftover DRS-tagged EBS volumes and snapshots (runs after h, so it shows what remains)
+#   i) With --purge-orphan-volumes, delete every DRS-tagged EBS volume that is `available` (not attached), under the
+#      same guard as the snapshot purge: only when the region has no DRS source servers and no recovery instances.
+#      (DRS often removes such a volume itself after a delay, F-9; this only speeds that up.)
+#   g) LIST (never delete) leftover DRS-tagged EBS volumes and snapshots (runs after h and i, so it shows what remains)
 # Everything is derived from the lab Terraform outputs; nothing else is ever targeted.
 set -euo pipefail
 usage() {
   cat <<USAGE
-Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots]
+Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots] [--purge-orphan-volumes]
   --yes        confirm the destructive teardown (or set CONFIRM=yes)
   --dry-run    print the planned steps and resolved names; call no aws/terraform command
   --region     AWS region (default: REGION, Terraform output, AWS_REGION)
   --purge-orphan-snapshots
                also delete DRS-tagged snapshots left by earlier runs, only if the region has no DRS
                source servers and no recovery instances (needs a region); never done without this flag
+  --purge-orphan-volumes
+               also delete DRS-tagged EBS volumes in state "available" (not attached), under the same guard
+               (no DRS source servers, no recovery instances, needs a region); never done without this flag
 Without --yes the plan is printed and the script exits 2. Terraform outputs come from TF_DIR (default examples/lab).
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
-YES=false DRY=false PURGE=false
+YES=false DRY=false PURGE=false PURGE_VOL=false
 [[ "${CONFIRM:-}" == yes ]] && YES=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --yes) YES=true; shift ;;
     --dry-run) DRY=true; shift ;;
     --purge-orphan-snapshots) PURGE=true; shift ;;
+    --purge-orphan-volumes) PURGE_VOL=true; shift ;;
     --region) [[ $# -ge 2 && -n "$2" ]] || bad "--region needs a value"; REGION="$2"; shift 2 ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -60,6 +67,7 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs only if the region has no DRS source servers and no recovery instances"
+  $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available only if the region has no DRS source servers and no recovery instances"
   echo "g) list (never delete) leftover EBS volumes/snapshots tagged AWSElasticDisasterRecoveryManaged"
 }
 if $DRY; then print_plan; echo "dry-run: nothing was called"; exit 0; fi
@@ -294,6 +302,38 @@ else
   fi
 fi
 
+# i) orphan DRS volumes, only on request and under the same guard as the snapshot purge
+if $PURGE_VOL; then
+  if ! $CAN_AWS; then
+    failed "i) --purge-orphan-volumes needs a region (pass --region <region> or set AWS_REGION)" i
+  else
+    aws_try aws drs describe-source-servers --filters '{}' --query 'length(items)' --output text
+    nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
+    aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
+    nri="$AOUT"; rc2=$ARC; e2="$AERR"
+    if [[ $rc1 -ne 0 || $rc2 -ne 0 || ! "$nsrv" =~ ^[0-9]+$ || ! "$nri" =~ ^[0-9]+$ ]]; then
+      failed "i) volume purge: could not count DRS source servers/recovery instances ($e1 $e2); deleted nothing" i
+    elif [[ "$nsrv" -ne 0 || "$nri" -ne 0 ]]; then
+      echo "i) volume purge refused: $REGION still has $nsrv DRS source server(s) and $nri recovery instance(s); deleted nothing"
+    else
+      aws_try aws ec2 describe-volumes \
+        --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" "Name=status,Values=available" \
+        --query 'Volumes[].VolumeId' --output text
+      if [[ $ARC -ne 0 ]]; then step_result "i) volume purge: describe-volumes" i "" || true
+      else
+        orphans=0
+        for vol in ${AOUT//None/}; do
+          [[ "$vol" =~ ^vol-[0-9a-f]+$ ]] || continue
+          orphans=$((orphans + 1))
+          aws_try aws ec2 delete-volume --volume-id "$vol"
+          step_result "i) purge delete-volume $vol" i "purged orphan volume $vol" || true
+        done
+        [[ $orphans -gt 0 ]] || skipped "i) volume purge: no unattached DRS-tagged volumes in $REGION"
+      fi
+    fi
+  fi
+fi
+
 # g) leftovers: list only
 if $CAN_AWS; then
   echo "g) leftover DRS-managed EBS resources (NOT deleted; review, then delete them manually):"
@@ -305,7 +345,8 @@ if $CAN_AWS; then
     --query 'Snapshots[].[SnapshotId,VolumeSize,State]' --output text
   if [[ $ARC -ne 0 ]]; then failed "g) describe-snapshots ($AERR)" g
   elif [[ -n "$AOUT" ]]; then sed 's/^/  snapshot /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"; else echo "  no snapshots"; fi
-  echo "  note: this lists every DRS-tagged volume/snapshot in $REGION, not only the lab's; delete volumes manually after review."
+  echo "  note: this lists every DRS-tagged volume/snapshot in $REGION, not only the lab's; review before deleting."
+  echo "        unattached volumes: DRS usually removes them itself after a delay; or rerun with --purge-orphan-volumes (same guard as snapshots)."
   echo "        snapshots from earlier runs: rerun with --purge-orphan-snapshots (only deletes when the region has no DRS source servers or recovery instances)."
 else
   skipped "g) leftover listing: no region; pass --region <region> (or set AWS_REGION) to run the AWS steps and the leftover listing"
