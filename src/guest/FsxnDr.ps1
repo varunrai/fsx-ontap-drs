@@ -152,12 +152,22 @@ function Connect-FsxnTarget {
     param([Parameter(Mandatory)][string[]]$Targets, [int]$SessionsPerTarget = 2)
     $local = Get-FsxnLocalIPv4
     foreach ($t in $Targets) {
-        if (-not (Get-IscsiTargetPortal | Where-Object { $_.TargetPortalAddress -eq $t })) {
+        $existing = Get-IscsiTargetPortal | Where-Object { $_.TargetPortalAddress -eq $t }
+        # An inherited portal not bound to this instance's address never rediscovers targets (#73): recreate it.
+        if ($existing -and $existing.InitiatorPortalAddress -ne $local) {
+            try { Remove-IscsiTargetPortal -TargetPortalAddress $t -Confirm:$false -ErrorAction Stop }
+            catch { Write-FsxnLog "portal $t could not be removed: $_" 'WARN' }
+            $existing = $null
+        }
+        if (-not $existing) {
             try { New-IscsiTargetPortal -TargetPortalAddress $t -TargetPortalPortNumber 3260 -InitiatorPortalAddress $local -ErrorAction Stop | Out-Null }
             catch { Write-FsxnLog "portal $t unreachable: $_" 'WARN' }
         }
     }
     Update-IscsiTarget -ErrorAction SilentlyContinue | Out-Null
+    if (-not @(Get-IscsiTarget -ErrorAction SilentlyContinue).Count) {
+        foreach ($p in @(Get-IscsiTargetPortal)) { Update-IscsiTargetPortal -TargetPortalAddress $p.TargetPortalAddress -ErrorAction SilentlyContinue }
+    }
     # Get-IscsiTarget lists the SVM target once per discovery path; de-duplicate.
     foreach ($node in @(Get-IscsiTarget | Select-Object -ExpandProperty NodeAddress -Unique)) {
         foreach ($t in $Targets) {
