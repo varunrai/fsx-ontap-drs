@@ -39,6 +39,7 @@ _CONTENT_TYPES = {
     ".ico": "image/x-icon",
     ".txt": "text/plain; charset=utf-8",
 }
+_STATIC_NAMES = ("index.html", "app.js", "demo.js", "style.css")
 _TEXT_PREFIXES = ("text/", "application/json", "image/svg")
 _BASE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _ERROR_BODY = json.dumps({"error": "status collection failed"})
@@ -54,20 +55,29 @@ def _json_response(code, obj):
 
 
 def _static_allowlist(web_dir):
-    """{request path: (file path, content type)} for the regular files in web_dir right now."""
+    """{request path: (file path, content type)} for the allow-listed names that exist in web_dir right now."""
     allowed = {}
-    try:
-        names = os.listdir(web_dir)
-    except OSError:
-        return allowed
-    for name in names:
-        ctype = _CONTENT_TYPES.get(os.path.splitext(name)[1].lower())
+    for name in _STATIC_NAMES:
         full = os.path.join(web_dir, name)
-        if ctype and os.path.isfile(full) and not os.path.islink(full):
-            allowed["/" + name] = (full, ctype)
+        if os.path.isfile(full) and not os.path.islink(full):
+            allowed["/" + name] = (full, _CONTENT_TYPES[os.path.splitext(name)[1]])
     if "/index.html" in allowed:
         allowed["/"] = allowed["/index.html"]
     return allowed
+
+
+def _scrub_errors(status):
+    """Hosted path only: errors[] entries are "<source>: <exception text>"; keep just "<source>: unavailable".
+
+    Exception text can carry role names, paths and ONTAP strings that redaction cannot scrub.
+    """
+    if isinstance(status, dict) and "errors" in status:
+        cleaned = []
+        for entry in status.get("errors") or []:
+            source, sep, _ = str(entry).partition(": ")
+            cleaned.append(f"{source}: unavailable" if sep else "unavailable")
+        status = dict(status, errors=cleaned)
+    return status
 
 
 def _suspicious(path):
@@ -85,7 +95,7 @@ def make_handler(produce, key, web_dir, ttl=30, clock=time.time, redact_fn=redac
         raise ValueError("redaction key must be non-empty bytes")
 
     def produce_redacted():
-        return json.dumps(redact_fn(produce(), key))
+        return json.dumps(redact_fn(_scrub_errors(produce()), key))
 
     cache = collector.TtlCache(produce_redacted, ttl, clock=clock)
 

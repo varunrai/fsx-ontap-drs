@@ -1,6 +1,5 @@
 """Tests for lambda_handler.py (stdlib unittest; no AWS access, fake values only)."""
 
-import base64
 import hashlib
 import json
 import os
@@ -96,6 +95,25 @@ class ApiTest(HandlerCase):
         self.assertNotIn(FAKE_ID, resp["body"])
         self.assertNotIn("servers", resp["body"])
 
+    def test_errors_reduced_to_source_names(self):
+        def produce():
+            st = fake_status()
+            st["errors"] = ["ssm: AccessDenied for role fake-role-xyz at /fake/path/param",
+                            "ontap: GET /api/fake failed: 500 boom", "bare text fake-role-xyz"]
+            return st
+        body = self.handler(produce)(event("/api/status"), None)["body"]
+        self.assertNotIn("fake-role-xyz", body)
+        self.assertNotIn("/fake/path", body)
+        self.assertNotIn("boom", body)
+        self.assertEqual(json.loads(body)["errors"], ["ssm: unavailable", "ontap: unavailable", "unavailable"])
+
+    def test_empty_errors_stay_empty_list(self):
+        def produce():
+            st = fake_status()
+            st["errors"] = []
+            return st
+        self.assertEqual(json.loads(self.handler(produce)(event("/api/status"), None)["body"])["errors"], [])
+
     def test_query_string_ignored_for_routing(self):
         resp = self.handler()(event("/api/status", query="x=1"), None)
         self.assertEqual(resp["statusCode"], 200)
@@ -115,13 +133,22 @@ class StaticTest(HandlerCase):
         self.assertTrue(h(event("/demo.js"), None)["headers"]["Content-Type"].startswith("text/javascript"))
         self.assertTrue(h(event("/style.css"), None)["headers"]["Content-Type"].startswith("text/css"))
 
-    def test_binary_file_is_base64(self):
-        with open(os.path.join(self.web, "logo.png"), "wb") as f:
-            f.write(b"\x89PNG\x00\x01")
-        resp = self.handler()(event("/logo.png"), None)
-        self.assertIs(resp["isBase64Encoded"], True)
-        self.assertEqual(base64.b64decode(resp["body"]), b"\x89PNG\x00\x01")
-        self.assertEqual(resp["headers"]["Content-Type"], "image/png")
+    def test_only_the_four_known_files_are_served(self):
+        for name in ("foo.json", "notes.txt", "logo.png"):
+            with open(os.path.join(self.web, name), "w") as f:
+                f.write("stray")
+        h = self.handler()
+        for path in ("/foo.json", "/notes.txt", "/logo.png"):
+            self.assertEqual(h(event(path), None)["statusCode"], 404, path)
+        for path in ("/", "/index.html", "/app.js", "/demo.js", "/style.css"):
+            self.assertEqual(h(event(path), None)["statusCode"], 200, path)
+
+    def test_symlinked_allowlisted_file_404(self):
+        os.remove(os.path.join(self.web, "app.js"))
+        os.symlink(os.path.join(os.path.dirname(self.web), "secret"), os.path.join(self.web, "app.js"))
+        resp = self.handler()(event("/app.js"), None)
+        self.assertEqual(resp["statusCode"], 404)
+        self.assertNotIn("TOPSECRET", resp["body"])
 
     def test_unknown_path_404(self):
         self.assertEqual(self.handler()(event("/nope"), None)["statusCode"], 404)
@@ -138,11 +165,13 @@ class StaticTest(HandlerCase):
         os.mkdir(os.path.join(self.web, "sub"))
         self.assertEqual(self.handler()(event("/sub"), None)["statusCode"], 404)
 
-    def test_file_added_after_construction_is_served(self):
+    def test_allowlisted_file_added_after_construction_is_served(self):
+        os.remove(os.path.join(self.web, "demo.js"))
         h = self.handler()
-        with open(os.path.join(self.web, "extra.css"), "w") as f:
-            f.write("a{}")
-        self.assertEqual(h(event("/extra.css"), None)["statusCode"], 200)
+        self.assertEqual(h(event("/demo.js"), None)["statusCode"], 404)
+        with open(os.path.join(self.web, "demo.js"), "w") as f:
+            f.write("x")
+        self.assertEqual(h(event("/demo.js"), None)["statusCode"], 200)
 
 
 class MethodAndHeaderTest(HandlerCase):
