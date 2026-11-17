@@ -206,7 +206,7 @@ run lab-down.sh --help
 grep -q -- '--purge-orphan-volumes' "$T/out" && ok "usage lists the volume flag" || bad "usage vol"
 
 # --- #78: --extra-host ---
-X='i-0abcdef0123456789'; XS='s-0abcdef0123456789'
+X='i-0bbbbbbbbbbbbbbbb'; XS='s-0bbbbbbbbbbbbbbbb'
 EXTRA_STATE() { jq -c --arg x "$X" --arg s "$XS" '.extra_servers=[[$s,$x]] | .extra_recovery_snapshots=["snap-0bbbbbbbbbbbbbbbb"] | .snapshots += [["snap-0bbbbbbbbbbbbbbbb",100,"completed"]]' <<<"$FULL"; }
 reset "$(EXTRA_STATE)"; run lab-down.sh --yes --extra-host "$X:cg_app02"
 [[ $RC -eq 0 ]] && grep -q "disconnect-source-server --source-server-id $XS" "$LOG" && grep -q "delete-source-server --source-server-id $XS" "$LOG" \
