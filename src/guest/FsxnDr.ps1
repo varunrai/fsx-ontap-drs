@@ -9,7 +9,7 @@
       login    - (after the orchestrator opened iSCSI) log in; the orchestrator then verifies the sessions
       attach   - online disks, enforce letters, restart services
     The production source server needs no changes: safety comes from the isolated launch security
-    group, IQN-per-instance and IQN rotation on ONTAP (see GAPS.md G-01/G-23).
+    group, IQN-per-instance and IQN rotation on ONTAP (see docs/validation/evidence.md G-01/G-23).
 #>
 
 $script:FsxnDrRoot = 'C:\ProgramData\FsxnDr'

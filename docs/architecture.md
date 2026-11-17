@@ -1,10 +1,7 @@
 # Plan – Drill-aware DRS post-launch action for FSxN iSCSI LUNs
 
-> Built, reviewed and lab-validated in two accounts before the repository refactor: drills, recovery
-> (incl. a network partition), failback, path loss and FSxN HA failover. The post-refactor re-validation ran in
-> 2026-11 and its findings are tracked in [revalidation-2026-11.md](./validation/revalidation-2026-11.md)
-> (the fixes are not yet re-validated live). Review and lab findings: [REVIEW.md](./validation/REVIEW.md).
-> Gaps: [GAPS.md](./validation/GAPS.md). Tests: [TEST-PLAN.md](./validation/TEST-PLAN.md).
+> Built, reviewed and lab-validated in two accounts before the repository refactor, and re-validated live after it
+> (2026-11). Evidence, findings and open items: [validation/](./validation/README.md).
 > The safety layers and mode detection (§3-4) also have their own page: [safety-model.md](./safety-model.md).
 
 ## 1. Scope
@@ -198,12 +195,12 @@ sessions but not toward the server's file system (the library and `C:\ProgramDat
 
 | Phase | Deliverable                                                                             | Status                                                  |
 | ----- | --------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 0     | Customer answers ([GAPS.md §4](./validation/GAPS.md#4-open-questions-for-the-customer)) | open                                                    |
+| 0     | Customer answers ([validation README](./validation/README.md#questions-to-ask-a-customer-before-onboarding)) | open                                                    |
 | 1     | Lab Terraform + bootstrap                                                               | ✅                                                      |
 | 2     | Verify DRS/ONTAP behaviour                                                              | ✅ (findings L-1…L-35)                                  |
 | 3     | Orchestrator, guest library, trigger, Automation                                        | ✅                                                      |
 | 4     | Drill end-to-end, production unaffected                                                 | ✅ drills 5–7                                           |
 | 5     | Recovery + fencing; failback                                                            | ✅ T-19, T-21                                           |
 | 6     | Resilience tests (partition, path loss, HA failover, reboots, consistency)              | ✅ all but T-13/T-17c                                   |
-| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                                      | open ([REVIEW.md §4](./validation/REVIEW.md#4-pending)) |
+| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                                      | open ([open items](./validation/README.md#open-items)) |
 | 7     | Optimize, publish as a standalone repository                                            | open                                                    |
