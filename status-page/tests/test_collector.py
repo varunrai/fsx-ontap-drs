@@ -144,6 +144,14 @@ class BuildStatusTest(unittest.TestCase):
         self.assertEqual([(n["name"][-2:], n["state"], n["takeover"]) for n in f["nodes"]],
                          [("01", "up", "in_takeover"), ("02", "down", None)])
 
+    def test_purged_drill_instance_is_not_listed(self):
+        """#71: DRS keeps a recovery-instance record after EC2 purged the drill instance."""
+        raw = base_raw()
+        raw["instances"] = [i for i in raw["instances"] if i["InstanceId"] != DRILL]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertNotIn(DRILL, [i["instanceId"] for i in host["instances"]])
+        self.assertTrue(any(i["role"] == "source" for i in host["instances"]))
+
     def test_recovered_and_fenced(self):
         raw = base_raw()
         raw["hostParams"][0]["Value"] = json.dumps({"hostname": "APP01", "instanceId": REC,

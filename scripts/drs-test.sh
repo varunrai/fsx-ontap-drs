@@ -75,7 +75,16 @@ case "${1:-}" in
     log "terminating $2; waiting for teardown via EventBridge"
     for i in $(seq 1 40); do
       left="$(invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq '.drillVolumes | length')"
-      [[ "$left" == "0" ]] && { log "drill resources removed"; exit 0; }
+      if [[ "$left" == "0" ]]; then
+        # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal.
+        for j in $(seq 1 20); do
+          st="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" --query 'items[0].ec2InstanceState' --output text 2>/dev/null || true)"
+          [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]] && { aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 && log "recovery-instance record deleted"; break; }
+          [[ -z "$st" || "$st" == "None" ]] && break
+          sleep 15
+        done
+        log "drill resources removed"; exit 0
+      fi
       sleep 30
     done
     die "drill resources still present after 20 min" ;;
