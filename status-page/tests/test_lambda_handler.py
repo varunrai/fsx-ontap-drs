@@ -209,7 +209,7 @@ class MethodAndHeaderTest(HandlerCase):
 
 
 class LambdaEntryTest(unittest.TestCase):
-    ENV = {"STATUS_CONFIG": json.dumps({"region": "xx-test-1", "fsxId": "fs-00000000", "svm": "svm1",
+    ENV = {"STATUS_CONFIG": json.dumps({"region": "xx-test-1", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "svm1",
                                         "paramPrefix": "/p/", "automationDoc": "doc",
                                         "securityGroups": {"isolated": ["sg-1"], "drill": [], "prod": []}}),
            "STATUS_ONTAP_SECRET_ARN": "arn:fake"}

@@ -17,7 +17,7 @@ import test_collector as tc  # noqa: E402
 KEY = b"test-key-1"
 FAKE_ACCOUNT = "123456789012"
 FAKE_ARN = f"arn:aws:iam::{FAKE_ACCOUNT}:role/fake-role"
-FAKE_UUID = "11111111-2222-3333-4444-555555555555"
+FAKE_UUID = "11111111-2222-3333-4444-55555555555a"
 
 ID_RE = re.compile(r"\b(?:i|vol|sg|subnet|fs|s|drsjob)-[0-9a-f]+\b")
 MASKED_ID_RE = re.compile(r"\b(?:i|vol|sg|subnet|fs|s|drsjob)-[0-9a-f]{8}\b")
@@ -163,9 +163,9 @@ class FixRound1Test(unittest.TestCase):
         self.assertNotIn("FsxId1-", short["a"])
 
     def test_hostnames_are_not_mistaken_for_ids(self):
-        for host in ("sql-fs-01", "web-s-1a", "app-sg-bad", "dc-i-beef", "x-vol-deadbeef", "my-subnet-cafe1234"):
+        for host in ("sql-fs-01", "web-s-1a", "app-sg-bad", "dc-i-beef", "x-vol-cccccccc", "my-subnet-dddddddd"):
             self.assertEqual(redact_mod.redact({"h": host}, KEY), {"h": host}, host)
-        out = redact_mod.redact({"t": "i-0aaaaaaaaaaaaaaaa i-deadbeef (vol-0ffffffffffffffff) fs-0eeeeeeeeeeeeeeee."}, KEY)["t"]
+        out = redact_mod.redact({"t": "i-0aaaaaaaaaaaaaaaa i-eeeeeeee (vol-0ffffffffffffffff) fs-0eeeeeeeeeeeeeeee."}, KEY)["t"]
         self.assertRegex(out, r"^i-[0-9a-f]{8} i-[0-9a-f]{8} \(vol-[0-9a-f]{8}\) fs-[0-9a-f]{8}\.$")
         # wrong-length hex is not an AWS id form and is left alone
         self.assertEqual(redact_mod.redact({"t": "i-beef fs-1"}, KEY), {"t": "i-beef fs-1"})
