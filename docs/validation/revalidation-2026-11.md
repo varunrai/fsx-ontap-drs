@@ -32,7 +32,7 @@ second run on the final code** (see [Run 2](#run-2-confirmation-on-the-final-cod
 | F-3 | Important | `lab-down` does not remove the "DRS default Replication Server" security group that DRS creates in the VPC, so the first run fails with `DependencyViolation`. Deleting that group by hand lets the rerun finish. | Yes | Fixed in #40; **confirmed live in run 2** (`lab-down` exited 0 on its first run) |
 | F-4 | Minor | After a failed destroy and a rerun, the leftover listing is skipped ("no region") because Terraform outputs are gone, so orphaned DRS snapshots are not reported. | No | Fixed in #40; **confirmed live in run 2** (rerun with no outputs and `--region` works) |
 | F-5 | Minor | `lab-down` does not delete DRS snapshots (by design); five remained after the run. | No | Fixed in #40; **confirmed live in run 2** (exact snapshots deleted; `--purge-orphan-snapshots` removed the rest) |
-| F-6 | Gap | The status page was not exercised against a live lab (the lab was torn down first). | No, state it in the README | Open (not covered) |
+| F-6 | Gap | The status page was not exercised against a live lab (the lab was torn down first). | No, state it in the README | Closed: hosted page verified on a lab in [run 3](#run-3-hosted-status-page-on-a-lab-2026-11-17) (failover, large clusters and other FSxN versions still untested) |
 | F-7 | Gap | The drill QoS cap was not confirmed in this run. | No, state it in the README | Open (not covered) |
 | F-8 | Docs | A real recovery needs `allowFenceStop=true` set beforehand; make the failure message and guide step prominent. | No | Documented in #43; **confirmed live in run 2** (recovery succeeded first time with `allowFenceStop` set beforehand) |
 | F-9 | Minor | After the real recovery and `lab-down`, one 35 GiB DRS-tagged EBS volume stayed in state `available` (created during the recovery). `lab-down` never deletes volumes. It was gone the next day: DRS removes it itself after a delay, so it is a delayed cleanup, not a permanent leak. | No | Not a defect; an optional purge is tracked in the lab-down issue |
@@ -55,12 +55,43 @@ Run after the fix wave (PRs 40 to 43) and the final-review fixes (PRs 47 to 49) 
 | `lab-down --purge-orphan-snapshots` | Pass | region had no DRS servers or recovery instances; five orphan snapshots deleted; exit 0 with no Terraform outputs |
 | Leftovers | One volume, removed by DRS later | one 35 GiB DRS volume was `available` right after teardown and gone the next day (F-9) |
 
+## Run 3: hosted status page on a lab (2026-11-17)
+
+Run on the code with the hosted status page merged (#59), in a fresh lab. Placeholders only; no ids.
+
+| Step | Result | Evidence |
+|---|---|---|
+| `lab-up --yes` from an empty state | Pass | exit 0; 90 resources; DRS source onboarded |
+| Enable the hosted status page | Pass | Terraform added exactly 8 resources, changed and destroyed none |
+| Routes | Pass | `/` and the three static files 200; unknown path 404; path-traversal attempt 400; POST to the API 405; responses carry `no-store` and `nosniff` |
+| Redaction | Pass | a scan of the response for the lab's real instance id, file-system id, both LIF IPs, security-group, subnet and VPC ids, IQNs, ARNs and the account id found none; masked IPs and FSx node names appear instead; `errors` empty |
+| Structure against the local server | Pass | identical to `--dump --redact` output: 1 host, 2 volumes, 2 LUNs, 2 LIFs, 2 nodes, 6 events, 2 MPIO paths |
+| Timing | Pass | first (cold) request about 5-7 s; cached requests about 0.04 s |
+| Read-only ONTAP user | Finding, fixed | see below |
+
+Findings:
+
+- On FSx for ONTAP `fsxadmin` cannot create a cluster-level user (REST `POST /security/accounts` returned 403),
+  so the documented cluster-level `readonly` role does not work. An SVM-scoped user with role
+  `vsadmin-readonly`, connecting to the SVM management endpoint, works: account creation 201, the six reads
+  the page makes and `/cluster` returned 200, two write attempts returned 403. Fixed in #59
+  (`status_ontap_host`, docs corrected).
+- The source instance cannot reach the ONTAP management endpoint by default (only the Lambda security group
+  is allowed), so creating the user needed a temporary security-group rule, which was removed afterwards.
+- One `handler init failed` log line appeared right after the secret changed during apply, then requests
+  succeeded. Probably IAM propagation; not confirmed.
+
+Not tested: behaviour during an FSxN failover, the per-attempt ONTAP timeout (10 s) on large clusters, other
+FSxN versions, and rendering in a browser.
+
 ## Not covered by this run
 
 Failback, a network partition with the old source still running, iSCSI path loss and FSxN HA failover were
-validated before the refactor (see the other files in this folder) and were not repeated here.
+validated before the refactor (see the other files in this folder) and were not repeated here. The drill QoS
+cap (F-7) was not confirmed. The hosted status page was verified in run 3, except the items listed there as
+not tested.
 
 ## Next
 
-Tag `v0.1.0` with the open items above stated plainly in the release notes. Follow-ups: F-11 (resource-tag conditions), and a live check of the
-status page and the drill QoS cap.
+Tag `v0.1.0` with the open items above stated plainly in the release notes. Follow-ups: F-11 (resource-tag conditions), a live check of the
+drill QoS cap, and status page access tokens (#60).

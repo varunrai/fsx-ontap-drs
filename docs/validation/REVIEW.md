@@ -143,11 +143,11 @@ Found while deploying the lab and running 7 drills and a real recovery.
 | P-2 | Remaining lab tests: T-13 (single-volume host), T-17c (restricted operator identity); everything else passed 2026-11-15 | Small residual risk | TEST-PLAN §2 |
 | P-3 | More drills against the real workload | The G-01 fix held in 5 lab drills across 2 accounts, never against the real workload | L-17 |
 | P-4 | Decide the fencing policy (`allowFenceStop`) and who may run a real recovery | Recovery fails closed while a running source holds sessions | G-02, G-30 |
-| P-5 | Least-privilege ONTAP role for the Lambda, TLS verification, secret rotation | Lab uses `fsxadmin`, TLS verify off | G-13, A-5 |
+| P-5 | Least-privilege ONTAP role for the Lambda, TLS verification, secret rotation | Lab uses `fsxadmin`, TLS verify off. The status page already uses its own read-only, SVM-scoped user (`vsadmin-readonly`); the orchestrator still uses `fsxadmin` (G-13 stays open) | G-13, A-5 |
 | P-6 | VPC interface endpoints instead of NAT (production; the lab keeps one NAT in the DR AZ) | No internet egress, AZ-independent API access. Not a cost saving at small scale: ~$66–133/month for 7 endpoints vs. ~$43 per NAT | G-07 |
 | P-7 | DRS replication / orchestrator alarms paging an on-call | A stalled source (L-20) or failed drill must be noticed | G-29 |
 | P-8 | Runbooks: drill, recovery, failback, incident containment. Include: decide `allowFenceStop` before a recovery and stop a fenced-but-running old source (L-34); re-run the post-launch action after FSxN has failed over if ONTAP was unreachable (L-33); schedule patch reboots outside drill windows (L-30) | Operators need the fencing and containment steps | — |
-| P-9 | Status page: a separate read-only status function + ONTAP role before sharing it (live mode is validated) | Invoking the orchestrator cannot be limited to `ontap_get` | [status-page](../../status-page/README.md#pending) S-1 |
+| P-9 | Status page: phase 1 is merged and verified on a lab (a separate read-only status Lambda with its own read-only ONTAP user, redacted, off by default; see [run 3](revalidation-2026-11.md#run-3-hosted-status-page-on-a-lab-2026-11-17)). Access tokens are tracked in #60; until then enable it on lab/test accounts only | The page has no authentication, so the URL is the only secret | [status-page](../../status-page/README.md#pending) S-1, S-6 |
 | P-10 | Onboarding pre-flight script: `drs-fsxn:host` tag, agent `--devices`, host record, IAM simulation of the trigger role (L-27), launch template type (L-28) | Each of these failed silently once in the lab | PLAN §6.2 |
 
 ### 4.2 Design limits (accepted / out of scope)
