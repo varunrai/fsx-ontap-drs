@@ -102,9 +102,11 @@ Things to know:
   DRS usually removes an unattached volume itself after a delay (F-9).
 - `--purge-orphan-volumes` deletes DRS-tagged EBS volumes in state `available` (not attached), under the same
   guard as the snapshot purge: no DRS source servers, no recovery instances, a known Region, and the flag.
-- **Extra hosts and test volumes.** `lab-down` removes the DRS source server of the lab instance only. If you onboarded
-  other servers (see [onboarding.md](./onboarding.md)), remove their DRS source servers, recovery instances,
-  consistency groups and any FSx volumes created outside Terraform first, or `terraform destroy` stops at the SVM.
+- **Extra hosts.** `lab-down` removes the DRS source server of the lab instance only. For every other server you
+  onboarded (see [onboarding.md](./onboarding.md)) pass `--extra-host <instance-id>[:<consistency-group>]` (repeatable):
+  it terminates that host's recovery instances, deletes its source server and its snapshots, and cleans its
+  consistency group. Only the instances you name are touched. FSx volumes you created outside Terraform
+  must be deleted by hand first, or `terraform destroy` stops at the SVM.
 - `--purge-orphan-snapshots` also deletes self-owned snapshots with that tag left by earlier runs. It does so
   only when the Region has no DRS source servers and no recovery instances; otherwise it deletes nothing and
   says why. It needs a Region (`--region`, `REGION` or `AWS_REGION`) and is never done without the flag.

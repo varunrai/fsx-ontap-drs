@@ -21,12 +21,16 @@ set -euo pipefail
 usage() {
   cat <<USAGE
 Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots] [--purge-orphan-volumes]
+         [--extra-host <instance-id>[:<consistency-group>]]...
   --yes        confirm the destructive teardown (or set CONFIRM=yes)
   --dry-run    print the planned steps and resolved names; call no aws/terraform command
   --region     AWS region (default: REGION, Terraform output, AWS_REGION)
   --purge-orphan-snapshots
                also delete DRS-tagged snapshots left by earlier runs, only if the region has no DRS
                source servers and no recovery instances (needs a region); never done without this flag
+  --extra-host <instance-id>[:<consistency-group>]
+               also tear down another onboarded host: its DRS recovery instances and source server, its snapshots
+               and (when given) its consistency group. Repeatable. Only the instances you name are touched.
   --purge-orphan-volumes
                also delete DRS-tagged EBS volumes in state "available" (not attached), under the same guard
                (no DRS source servers, no recovery instances, needs a region); never done without this flag
@@ -34,7 +38,7 @@ Without --yes the plan is printed and the script exits 2. Terraform outputs come
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
-YES=false DRY=false PURGE=false PURGE_VOL=false
+YES=false DRY=false PURGE=false PURGE_VOL=false EXTRA_INSTS=() EXTRA_CGS=()
 [[ "${CONFIRM:-}" == yes ]] && YES=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,6 +47,12 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY=true; shift ;;
     --purge-orphan-snapshots) PURGE=true; shift ;;
     --purge-orphan-volumes) PURGE_VOL=true; shift ;;
+    --extra-host)
+      [[ $# -ge 2 && -n "$2" ]] || bad "--extra-host needs <instance-id>[:<consistency-group>]"
+      xi="${2%%:*}"; xc=""; [[ "$2" == *:* ]] && xc="${2#*:}"
+      [[ "$xi" =~ ^i-[0-9a-f]{8,17}$ ]] || bad "invalid instance id '$xi' in --extra-host"
+      [[ -z "$xc" || "$xc" =~ ^[A-Za-z0-9_]+$ ]] || bad "invalid consistency group '$xc' in --extra-host"
+      EXTRA_INSTS+=("$xi"); [[ -n "$xc" ]] && EXTRA_CGS+=("$xc"); shift 2 ;;
     --region) [[ $# -ge 2 && -n "$2" ]] || bad "--region needs a value"; REGION="$2"; shift 2 ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -59,6 +69,7 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "orchestrator Lambda:  ${DRS_FSXN_FN:-(terraform output orchestrator_function)}"
   echo "SSM prefix:           ${DRS_FSXN_PREFIX:-(terraform output param_prefix)}"
   echo "consistency group:    $CG"
+  ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists)"
@@ -119,8 +130,9 @@ if $CAN_AWS; then
   if [[ $ARC -ne 0 ]]; then echo "ERROR: AWS credentials are not valid or expired (sts get-caller-identity failed); nothing was changed" >&2; exit 1; fi
 fi
 
-SID="" SERVER_STATE=""      # DRS source server of the lab instance (any state)
-LOOKUP_OK=true
+SNAPS=() ALL_SIDS=()
+drs_teardown() {  # <instance-id>: steps a (recovery instances), b (source server) and the snapshot collection for h
+  local SRC="$1" SID="" SERVER_STATE="" LOOKUP_OK=true    # SID: DRS source server of the instance (any state)
 if $CAN_AWS && [[ -n "$SRC" ]]; then
   aws_try aws drs describe-source-servers --filters '{}' --output json
   if [[ $ARC -ne 0 ]] && ! is_notfound; then
@@ -132,7 +144,6 @@ if $CAN_AWS && [[ -n "$SRC" ]]; then
 fi
 
 # Collect the source server's own EBS snapshot ids now: once the server is deleted DRS cannot name them (step h).
-SNAPS=()
 if $CAN_AWS && $LOOKUP_OK && [[ -n "$SID" ]]; then
   aws_try aws drs describe-recovery-snapshots --source-server-id "$SID" --output json
   if [[ $ARC -eq 0 ]]; then
@@ -187,6 +198,10 @@ else
   aws_try aws drs delete-source-server --source-server-id "$SID"
   step_result "b) delete-source-server $SID" b "deleted source server $SID" || true
 fi
+  [[ -z "$SID" ]] || ALL_SIDS+=("$SID")
+}
+drs_teardown "$SRC"
+for x in "${EXTRA_INSTS[@]+"${EXTRA_INSTS[@]}"}"; do echo "extra host $x"; drs_teardown "$x"; done
 
 # c) lab_cleanup
 if [[ -z "$FN" ]] || ! $CAN_AWS; then
@@ -197,10 +212,12 @@ else
     if is_notfound; then skipped "c) lab_cleanup: Lambda $FN does not exist"
     else failed "c) lambda get-function ($AERR)" c; fi
   else
-    ARC=0; AERR="$( ( invoke_lambda "$(jq -cn --arg cg "$CG" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
-    # invoke_lambda dies with ERROR: on failure; success leaves only log noise
-    if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
-    step_result "c) lab_cleanup" c "lab_cleanup for $CG (a remaining consistency group would block terraform destroy)" || true
+    for cgn in "$CG" "${EXTRA_CGS[@]+"${EXTRA_CGS[@]}"}"; do
+      ARC=0; AERR="$( ( invoke_lambda "$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
+      # invoke_lambda dies with ERROR: on failure; success leaves only log noise
+      if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
+      step_result "c) lab_cleanup" c "lab_cleanup for $cgn (a remaining consistency group would block terraform destroy)" || true
+    done
   fi
 fi
 
@@ -357,5 +374,5 @@ if [[ ${#FAILS[@]} -gt 0 ]]; then
   exit 1
 fi
 $RETRY && echo "lab-down: some items need a retry later; rerun this script"
-if [[ -z "$SRC$VPC$SID" ]] && ! $RETRY; then echo "lab-down: everything was already gone"; fi
+if [[ -z "$SRC$VPC${ALL_SIDS[*]:-}" ]] && ! $RETRY; then echo "lab-down: everything was already gone"; fi
 exit 0
