@@ -18,6 +18,9 @@ import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import collector
+import redact as redact_mod
+
+LOCAL_REDACT_KEY = b"local-preview"  # fixed key: --redact is only a local preview of the hosted masking
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
@@ -54,8 +57,8 @@ def build_config(args):
 
 
 class Cache:
-    def __init__(self, cfg, ttl):
-        self.cfg, self.ttl = cfg, ttl
+    def __init__(self, cfg, ttl, redact_key=None):
+        self.cfg, self.ttl, self.redact_key = cfg, ttl, redact_key
         self.cli = collector.AwsCli(cfg["region"], function=cfg["function"])
         self._cache = collector.TtlCache(self._produce, ttl)
 
@@ -63,7 +66,8 @@ class Cache:
         return collector.build_status(collector.fetch_raw(self.cli, self.cfg), self.cfg)
 
     def get(self):
-        return self._cache.get()
+        status = self._cache.get()  # cached unredacted; masked per response
+        return redact_mod.redact(status, self.redact_key) if self.redact_key else status
 
 
 def make_handler(cache):
@@ -118,6 +122,8 @@ def make_parser():
     p.add_argument("--isolated-sg")
     p.add_argument("--drill-sg")
     p.add_argument("--prod-sg")
+    p.add_argument("--redact", action="store_true",
+                   help="mask ids/IPs/IQNs/ARNs in live output (preview of the hosted page; fixed local key)")
     p.add_argument("--dump", action="store_true", help="print one live status JSON and exit")
     return p
 
@@ -130,7 +136,7 @@ def main():
         cfg, missing = build_config(args)
         if missing:
             sys.exit(f"missing live config {missing}: deploy ../examples/lab, pass flags, or use --demo")
-        cache = Cache(cfg, args.ttl)
+        cache = Cache(cfg, args.ttl, LOCAL_REDACT_KEY if args.redact else None)
         if args.dump:
             print(json.dumps(cache.get(), indent=2))
             return
