@@ -79,7 +79,8 @@ case "${1:-}" in
         # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal.
         for j in $(seq 1 20); do
           st="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" --query 'items[0].ec2InstanceState' --output text 2>/dev/null || true)"
-          [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]] && { aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 && log "recovery-instance record deleted"; break; }
+          [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]] && { aws drs disconnect-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1; sleep 5
+            aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 && log "recovery-instance record deleted"; break; }
           [[ -z "$st" || "$st" == "None" ]] && break
           sleep 15
         done
