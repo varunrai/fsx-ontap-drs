@@ -43,7 +43,8 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
 These are not implemented in v0.1.0 and are tracked, or will be, as GitHub issues labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity) (no such issues are open yet, so the list below is the record):
 
 - CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret.
-- A least-privilege ONTAP role for the orchestrator instead of `fsxadmin`.
+- A narrower ONTAP role for the orchestrator. Custom roles cannot be created on FSx for ONTAP and the built-in
+  `vsadmin` is refused on QoS policies, so it stays on `fsxadmin` (the status page uses `fsxadmin-readonly`).
 - TLS verification against a CA-signed ONTAP certificate (instead of disabling verification for the default
   self-signed one).
 - CloudWatch alarms and runbooks for failed or stuck launches and drills.

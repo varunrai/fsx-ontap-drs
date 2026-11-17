@@ -108,7 +108,7 @@ source server with the same `onboard.sh`.
 - **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
   onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
   and `terraform validate` for the module and both examples, and an identifier scrub gate.
-- **Open hardening items** (CHAP for production initiators, a least-privilege ONTAP role, CA-signed TLS for
+- **Open hardening items** (CHAP for production initiators, a narrower orchestrator ONTAP role, CA-signed TLS for
   ONTAP and others) are listed in [SECURITY.md](SECURITY.md).
 
 ## Documents

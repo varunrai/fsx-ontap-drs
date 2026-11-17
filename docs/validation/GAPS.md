@@ -31,7 +31,7 @@
 | G-10 | Windows disk state / drive letters on clones and recovered LUNs | Medium | ✅ Closed | T-11: disks online, D:/E: restored on drills and recovery |
 | G-11 | Drill identity conflicts (hostname, AD, DNS) | High | ✅ Closed (network) · ⚠️ AD decision | Isolated + iSCSI-only SG, DNS registration off. Whether drills need AD is a customer decision |
 | G-12 | DRS point-in-time vs. ONTAP snapshot mismatch | Medium | 🧪 Unit-tested | `snapshotSelection=matchDrsPit` (single-volume hosts only); lab host is multi-volume (T-13) |
-| G-13 | ONTAP credential handling | Medium | ✅ Closed · ⚠️ least privilege | T-14: secret readable only by the Lambda, absent from guests and SSM history. Custom ONTAP role, TLS, rotation open |
+| G-13 | ONTAP credential handling | Medium | ✅ Closed · ⚠️ TLS, rotation | T-14: secret readable only by the Lambda, absent from guests and SSM history. Status page uses `fsxadmin-readonly`; the orchestrator stays on `fsxadmin` by necessity (run 4: custom roles cannot be created, `vsadmin` is refused on QoS policies). TLS, rotation open |
 | G-14 | Orphaned clones / snapshots after drills | Medium | ✅ Closed | T-15: 6 teardowns, ~40 s each, incl. recovery-queue purge + CG snapshot (L-16) |
 | G-15 | FSxN capacity used by clones | Medium | ✅ Closed | T-16: clones consume only what drills write; monitor SSD and snapshot space |
 | G-16 | MPIO behaviour during FSxN HA failover | Medium | ✅ Closed | T-18: active-path loss → ~34 s pause, no errors; node-by-node HA failover under 50 min of I/O → 0 errors |
@@ -62,8 +62,9 @@
 2. **Fencing policy** (G-02/G-30): who may set `allowFenceStop=true`, and whether it is the default
    for real recoveries.
 3. **AD for drills** (G-11): isolated drills have no AD; smoke tests that need AD require a drill AD.
-4. **Least-privilege ONTAP role** for the Lambda instead of `fsxadmin` (G-13), plus TLS verification
-   with a CA-signed certificate.
+4. **ONTAP role and TLS** (G-13). Status page: `fsxadmin-readonly` (verified). Orchestrator: `fsxadmin` by
+   necessity, because a custom role cannot be created and `vsadmin` is refused on QoS policies (run 4); moving
+   QoS policy creation to onboarding is untested. Still open: TLS verification with a CA-signed certificate.
 5. **VPC endpoints** instead of NAT for SSM/DRS/EC2/SNS/Secrets Manager (G-07): for no internet egress,
    not for cost.
 6. **Governance tags / policies** in the customer account (G-29).
@@ -162,8 +163,8 @@ multi-volume hosts always use a fresh CG snapshot). Default is `latest`.
 
 ### G-13 ONTAP credentials (Medium)
 Credentials live in Secrets Manager and are read only by the Lambda; guests never see them (T-14:
-IAM simulation, SSM history and guest scan). Open: least-privilege ONTAP role, TLS verification,
-rotation.
+IAM simulation, SSM history and guest scan). Status page uses `fsxadmin-readonly`; the orchestrator stays on `fsxadmin` by
+necessity (run 4). Open: TLS verification, rotation.
 
 ### G-14 Orphaned clones (Medium)
 EventBridge on EC2 termination → teardown: unmap, delete igroup and clones, **purge them from the SVM
