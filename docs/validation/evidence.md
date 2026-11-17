@@ -151,8 +151,8 @@ Live runs of the refactored repository (module, `examples/lab`, `scripts/`), fro
 | F-6 | The status page had not been exercised against a live lab | Closed by run 3; failover, large clusters and other FSxN versions still untested |
 | F-7 | The drill QoS cap was not confirmed after the refactor | Not covered |
 | F-8 | A real recovery needs `allowFenceStop=true` beforehand | Documented (#43), confirmed live |
-| F-9 | One DRS-tagged EBS volume stayed `available` after teardown | Not a defect: DRS removes it itself after a delay (optional purge: #51) |
-| F-10 | The trigger guard, mode override and igroup checks passed on real runs, but no live test tried to make them refuse | Not covered |
+| F-9 | One DRS-tagged EBS volume stayed `available` after teardown | Not a defect: DRS removes it itself after a delay; `lab-down --purge-orphan-volumes` (#51) deletes unattached ones under the snapshot-purge guard |
+| F-10 | The trigger guard, mode override and igroup checks passed on real runs, but no live test tried to make them refuse | Partly covered (run 6, #70): `prepare` on a non-DRS instance (auto and both overrides), `open_network`/`verify_sessions` on a source, an invalid override and a contradicting override on a live drill were all refused (FailClosed) and changed nothing. The two igroup refusals (foreign initiator in a drill igroup; drill IQN in another igroup) were not run live: they need ONTAP write access, and the management endpoint is not reachable from the hosts. Unit-tested only |
 | F-11 | `ModifyNetworkInterfaceAttribute` unrestricted, `CreateTags` limited by key only, igroup rotation read-then-write | Mitigated (#52): `CreateTags` is scoped to DRS-managed instances; the ENI carries no tags, so `ModifyNetworkInterfaceAttribute` cannot be tag-scoped; rotation re-checks before and after each add and rolls back on a concurrent writer. ONTAP REST has no atomic compare-and-set, so a very small window remains and the post-rotation check catches it |
 
 Run 3 and 4 details worth keeping:

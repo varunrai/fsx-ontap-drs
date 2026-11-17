@@ -4,7 +4,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 . "$ROOT/scripts/tests/lab_common.sh"
-DELETES='delete-volume|delete-snapshot|--force'
+DELETES='delete-volume|delete-snapshot|--force'  # the default run never deletes these
 
 reset "$FULL"; run lab-down.sh --help
 [[ $RC -eq 0 && ! -s "$LOG" ]] && grep -q Usage "$T/out" && ok "--help rc 0" || bad "--help (rc=$RC)"
@@ -174,4 +174,34 @@ reset "$FULL"; run lab-down.sh --dry-run --purge-orphan-snapshots
 grep -q '^h) delete the EBS snapshots' "$T/out" && grep -q 'purge-orphan-snapshots: delete' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step h and purge" || bad "dry-run h"
 run lab-down.sh --help
 grep -q -- '--purge-orphan-snapshots' "$T/out" && ok "usage lists the flag" || bad "usage"
+
+# --- #51: --purge-orphan-volumes ---
+VOLS3='[["vol-0aaaaaaaaaaaaaaaa",100,"available"],["vol-0bbbbbbbbbbbbbbbb",35,"in-use"],["vol-0cccccccccccccccc",35,"available"]]'
+idle() { jq -c --argjson v "$VOLS3" '.volumes=$v | .agent=false | .recovery_instances=[]' <<<"$FULL"; }
+# no flag: volumes never deleted
+reset "$(idle)"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-volume' "$LOG" && grep -q 'purge-orphan-volumes' "$T/out" && ok "no flag: volumes untouched, hint printed" || bad "no flag volumes (rc=$RC)"
+# flag + idle region: only available volumes deleted, in-use kept, after destroy and before the listing
+reset "$(idle)"; run lab-down.sh --yes --purge-orphan-volumes
+f=$(line_of '^terraform .*destroy'); dv=$(line_of '^ec2 delete-volume'); l=$(line_of '^ec2 describe-volumes --filters Name=tag-key,Values=AWSElasticDisasterRecoveryManaged --query Volumes\[\].\[')
+[[ $RC -eq 0 && $(grep -c '^ec2 delete-volume' "$LOG") -eq 2 ]] && grep -q 'delete-volume --volume-id vol-0aaaaaaaaaaaaaaaa' "$LOG" && grep -q 'delete-volume --volume-id vol-0cccccccccccccccc' "$LOG" \
+  && ! grep -q 'delete-volume --volume-id vol-0bbbbbbbbbbbbbbbb' "$LOG" && grep -q 'Name=status,Values=available' "$LOG" && (( f < dv )) \
+  && ok "volume purge: only unattached DRS-tagged volumes, after destroy" || bad "volume purge (rc=$RC f=$f dv=$dv l=$l)"
+# refused while a source server exists
+reset "$(jq -c '.other_servers=1' <<<"$(idle)")"; run lab-down.sh --yes --purge-orphan-volumes
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-volume' "$LOG" && grep -q 'volume purge refused' "$T/out" && ok "volume purge refused: other source server" || bad "vol refuse servers (rc=$RC)"
+# refused while a recovery instance exists
+reset "$(jq -c '.recovery_instances=["i-0fffffffffffffff"] | .errors={"drs terminate-recovery-instances":"ResourceNotFoundException) not found"}' <<<"$(idle)")"; run lab-down.sh --yes --purge-orphan-volumes
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 delete-volume' "$LOG" && grep -q 'volume purge refused' "$T/out" && ok "volume purge refused: recovery instance" || bad "vol refuse instances (rc=$RC)"
+# needs a region
+reset "$FULL" down; run lab-down.sh --yes --purge-orphan-volumes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: i) --purge-orphan-volumes needs a region' "$T/out" && ok "volume purge without region: FAILED" || bad "vol no region (rc=$RC)"
+# delete error is FAILED; NotFound is tolerated
+reset "$(jq -c '.errors={"ec2 delete-volume":"UnauthorizedOperation) not allowed"}' <<<"$(idle)")"; run lab-down.sh --yes --purge-orphan-volumes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: i) purge delete-volume' "$T/out" && ok "volume delete error: FAILED rc 1" || bad "vol delete error (rc=$RC)"
+# dry-run and usage mention it
+reset "$FULL"; run lab-down.sh --dry-run --purge-orphan-volumes
+grep -q '^i) --purge-orphan-volumes' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step i" || bad "dry-run i"
+run lab-down.sh --help
+grep -q -- '--purge-orphan-volumes' "$T/out" && ok "usage lists the volume flag" || bad "usage vol"
 exit $fail

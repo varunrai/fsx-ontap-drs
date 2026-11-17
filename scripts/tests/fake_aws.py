@@ -180,8 +180,18 @@ def main(argv):
     elif (svc, op) == ("ec2", "delete-security-group"):
         st["sgs"] = [g for g in st.get("sgs", []) if g[0] != opt(a, "--group-id")]
         out({})
+    elif (svc, op) == ("ec2", "delete-volume"):
+        vid = opt(a, "--volume-id")
+        if vid not in [x[0] for x in st.get("volumes", [])]:
+            print("An error occurred (InvalidVolume.NotFound) the volume does not exist", file=sys.stderr)
+            rc = 254
+        else:
+            st["volumes"] = [x for x in st["volumes"] if x[0] != vid]
+            out({})
     elif (svc, op) == ("ec2", "describe-volumes"):
-        out("\n".join("\t".join(map(str, v)) for v in st.get("volumes", [])))
+        rows = st.get("volumes", [])
+        out(" ".join(v[0] for v in rows if v[2] == "available") if q == "Volumes[].VolumeId"
+            else "\n".join("\t".join(map(str, v)) for v in rows))
     elif (svc, op) == ("ec2", "describe-snapshots"):
         rows = st.get("snapshots", [])
         out(" ".join(v[0] for v in rows) if q == "Snapshots[].SnapshotId" else "\n".join("\t".join(map(str, v)) for v in rows))

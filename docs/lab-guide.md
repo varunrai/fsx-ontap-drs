@@ -97,8 +97,14 @@ Things to know:
 
 - The lab source server's snapshot ids are collected **before** the server is deleted (DRS cannot name them
   afterwards) and exactly those are deleted after `terraform destroy`.
-- It **lists but never deletes** DRS-tagged EBS volumes, and lists any snapshots still present (tag
+- It **lists but never deletes** DRS-tagged EBS volumes by default, and lists any snapshots still present (tag
   `AWSElasticDisasterRecoveryManaged`). The list covers every such resource in the Region, not only the lab's.
+  DRS usually removes an unattached volume itself after a delay (F-9).
+- `--purge-orphan-volumes` deletes DRS-tagged EBS volumes in state `available` (not attached), under the same
+  guard as the snapshot purge: no DRS source servers, no recovery instances, a known Region, and the flag.
+- **Extra hosts and test volumes.** `lab-down` removes the DRS source server of the lab instance only. If you onboarded
+  other servers (see [onboarding.md](./onboarding.md)), remove their DRS source servers, recovery instances,
+  consistency groups and any FSx volumes created outside Terraform first, or `terraform destroy` stops at the SVM.
 - `--purge-orphan-snapshots` also deletes self-owned snapshots with that tag left by earlier runs. It does so
   only when the Region has no DRS source servers and no recovery instances; otherwise it deletes nothing and
   says why. It needs a Region (`--region`, `REGION` or `AWS_REGION`) and is never done without the flag.
