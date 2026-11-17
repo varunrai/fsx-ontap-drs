@@ -1,6 +1,6 @@
 # Status page — DRS × FSxN DR
 
-A small, local, read-only **NOC-style status page** for the drill-aware DRS + FSxN iSCSI solution.
+A small, read-only **NOC-style status page** for the drill-aware DRS + FSxN iSCSI solution. It runs locally with your AWS credentials, or, optionally, as a hosted Lambda with redacted data (see [Hosting](#hosting); the hosted page has **no authentication yet**).
 
 - **Hosts:** every protected host, with DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag and alerts.
 - **Live architecture diagram:** both AZs, the source/drill/recovery EC2 instances with their EBS boot disk, and the security-group state (isolated → drill-iscsi / prod).
@@ -15,7 +15,7 @@ A small, local, read-only **NOC-style status page** for the drill-aware DRS + FS
 - **FSxN panel:** SSD capacity, throughput vs. provisioned, IOPS and latency sparklines, iSCSI endpoints, every volume/clone with IOPS, latency and clone TTL.
 - **Event feed:** DRS jobs and post-launch runs from the last 24 h.
 
-No build step and no dependencies: vanilla JS + SVG + CSS animations, plus a Python stdlib server.
+No build step and no dependencies: vanilla JS + SVG + CSS animations, plus a Python stdlib server (the hosted Lambda uses boto3, which the Lambda runtime provides).
 
 ## Run
 
@@ -32,6 +32,7 @@ python3 server.py --no-terraform --region ap-southeast-1 --function <orchestrato
   --fsx-id fs-... --svm <svm> --automation-doc <attach-automation-doc> \
   [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...]
 python3 server.py ... --dump    # print one status JSON and exit (troubleshooting)
+python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
 
 URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident`, `&tour` (auto-cycle), `&host=APP01`.
@@ -60,7 +61,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | Drive letters, labels, NTFS size/free per LUN | Guest disk report in SSM `<prefix>/disks/<instance-id>` (see below) |
 | ONTAP LUN size/used/serial | `/storage/luns` (in the same batched `ontap_get`) |
 | Pipeline progress | `ssm describe-automation-executions` + `get-automation-execution` (step statuses) |
-| ONTAP LIFs, iSCSI sessions, volumes/clones, LUNs, igroups, LUN maps | **one** orchestrator Lambda invocation: `ontap_get` with a `requests` batch (GET only) |
+| ONTAP LIFs, iSCSI sessions, volumes/clones, LUNs, igroups, LUN maps | Local server: **one** orchestrator Lambda invocation, `ontap_get` with a `requests` batch (GET only). Hosted page: the same GET requests sent straight to ONTAP by the status Lambda, with a read-only ONTAP user (no orchestrator call) |
 
 How the collector derives state:
 - **MPIO paths:** ONTAP sessions are matched to an instance by initiator IP, then counted per target LIF (`connections[].interface.ip.address`). Expected = LIFs × `sessionsPerTarget` from the host record.
@@ -84,16 +85,62 @@ A failing source does not blank the page: it appears in the red "Partial data" b
 ### IAM for the operator running `server.py`
 `drs:Describe*`, `ssm:GetParametersByPath` (host records and disk reports), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:GetParametersByPath`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
 
-> ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills; for a wider audience see pending item S-1.
+> ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills. For a wider audience use the hosted page, whose role has no `lambda:Invoke*` (see [Hosting](#hosting) and S-1); the local server always invokes the orchestrator with the operator's credentials.
 
 ## Security
-- The server binds to **127.0.0.1 only**, and the page and API are read-only. Do not expose it: the JSON describes your DR topology (IPs, IQNs, instance IDs).
+- The local server binds to **127.0.0.1 only**, and the page and API are read-only. Do not expose it: the JSON describes your DR topology (IPs, IQNs, instance IDs). The hosted page serves a redacted copy instead (see Hosting).
 - All HTML output is escaped, and there are no third-party scripts or CDNs.
 
 ## Hosting
-Local by design: it runs with your credentials and costs nothing. Alternatives if the customer wants a shared page:
+The default is local: it runs with your credentials and costs nothing. For a shared page there are two options:
 - Static `web/` on any host in **demo mode only**, e.g. GitHub Pages for presentations.
-- A shared live page needs a server-side collector, e.g. a VPC Lambda + Function URL / ALB with auth. It is not built; see S-1.
+- The optional **hosted page**: a read-only Lambda behind a Function URL, in the orchestrator Terraform module. It is **off by default**.
+
+> ⚠️ **No authentication in this phase.** The Function URL is `authorization_type = "NONE"`: anyone with the link sees the (redacted) page. Treat the URL as a secret and do **not** enable the hosted page on a production account until the authentication phase (S-6) is done.
+
+### Enable it
+Module variables (`modules/orchestrator/variables.tf`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `enable_status_page` | `false` | Deploy the hosted page |
+| `status_ontap_secret_arn` | `""` | Secret `{"username","password"}` of a **read-only** ONTAP user; required when enabled |
+| `fsxn_file_system_id` | `""` | FSxN file system id; required when enabled (`examples/lab` passes its own, `examples/existing` uses `fsx_file_system_id`) |
+| `status_cache_seconds` | `30` | Cache lifetime (at least 1) |
+| `status_page_concurrency` | `5` | Reserved concurrent executions (at least 1) |
+
+`examples/lab` and `examples/existing` expose `enable_status_page` and `status_ontap_secret_arn`; set the other two on the module call.
+
+```bash
+terraform apply -var enable_status_page=true -var status_ontap_secret_arn=<read-only-secret-arn>
+terraform output status_page_url      # null while the page is off
+```
+
+How it behaves:
+- The Lambda runs **in the VPC** (the orchestrator's subnets and security group) and reads ONTAP directly with the read-only user. If the VPC uses VPC endpoints instead of a NAT gateway, it also needs endpoints for `fsx`, `monitoring` (CloudWatch), `secretsmanager`, `drs`, `ssm` and `ec2`.
+- Results are cached for 30 s, and reserved concurrency is capped at 5. The reservation counts against the account's Lambda concurrency quota; a low-limit account may reject it, so lower `status_page_concurrency` or raise the quota.
+- Only `index.html`, `app.js`, `demo.js` and `style.css` are served, plus `/api/status`. Other paths return 404, and only GET and HEAD are accepted. A failed collection or redaction returns a generic 502, never partial data.
+- If the status secret uses a customer-managed KMS key, the role needs `kms:Decrypt` on it; the module does not grant it.
+
+### Read-only ONTAP user and secret
+The module never creates secrets, and the status secret must not be the orchestrator's admin secret. Create a user with the cluster-level `readonly` role:
+
+```text
+security login create -user-or-group-name <user> -application http -authentication-method password -role readonly
+```
+
+Store `{"username": "<user>", "password": "<password>"}` in Secrets Manager and pass its ARN as `status_ontap_secret_arn`. The exact scope of `readonly` (that every GET the collector makes is permitted) **must be confirmed on a lab FSxN**; that live check has not been done yet.
+
+### IAM of the status Lambda
+Read-only, guarded by `scripts/tests/test_status_page_iam.sh`: `drs:DescribeSourceServers`, `drs:DescribeRecoveryInstances`, `drs:DescribeJobs`, `ssm:GetParametersByPath` (parameter prefix only), `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and `secretsmanager:GetSecretValue` on the status secret only. There is no `lambda:Invoke*`, so the hosted page cannot run orchestrator actions.
+
+### Redaction
+`redact.py` rewrites every string in the status (alert and event text included) before it leaves the Lambda.
+- **Masked:** IPs (as `10.255.x.x`), IQNs, EC2 instance / EBS volume / security group / subnet / FSx file system / DRS source server and job ids, FSx node names, `drl_` clone-name ids, account ids, ARNs, and SSM automation execution ids. Masks are deterministic (HMAC), so the page still matches the same id across fields.
+- **Visible:** host names, states, health, replication lag, sizes and usage, metrics, volume names and parent volume names.
+- **Errors** are reduced to `<source>: unavailable` on the hosted page. The local server shows the full text.
+- The masking key is derived from the read-only ONTAP secret. Rotating the secret changes the masks, which is harmless.
+- Preview locally with `python3 server.py --redact` (fixed local key, same masking rules).
 
 ## Tests
 
@@ -126,8 +173,9 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 ## Pending
 | # | Item |
 |---|---|
-| S-1 | For customer or shared use: a separate read-only status Lambda with a **read-only ONTAP role**, instead of invoking the orchestrator (see the IAM note above) |
+| S-1 | ✅ Phase 1 done: a separate read-only status Lambda with a **read-only ONTAP role** (see Hosting). It has **no authentication** yet (S-6), and the read-only ONTAP role scope still needs a lab check |
 | S-2 | ✅ Live mode validated (2026-11-15). Confirmed: session `connections[].interface`, volume `metric`, `/storage/luns` serials (= Windows `SerialNumber`), FSx CloudWatch metrics. Fixed: expected sessions default to 2 (as the orchestrator), and host volumes come from LUN maps (the host record `volumes` is a label → letter map). Finding: `/cluster/nodes` returns no records on FSxN, so nodes are derived from the LIFs. Seen live: drill, failed drill (fail-closed), recovery after a partition with a fenced old source, path loss. Not yet seen live: failback |
 | S-5 | Path state comes from ONTAP sessions: a dead path still shows for ~12 min until ONTAP drops the session (L-31/L-34) |
 | S-4 | Disk reports are not scoped per instance in IAM (any guest with the role may overwrite any `/disks/*` report); display-only data, so accepted for the lab |
 | S-3 | Optional: per-volume CloudWatch metrics, and DRS staging disk sizes |
+| S-6 | Hosted page phase 2, authentication: access tokens at two levels (team and viewer), a cookie hand-off, and 401 responses for missing or invalid tokens. Until then the URL is the only secret |
