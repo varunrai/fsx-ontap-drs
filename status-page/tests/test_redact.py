@@ -108,7 +108,9 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(ohost[k], host[k])
         self.assertEqual(ohost["replication"]["lagSeconds"], host["replication"]["lagSeconds"])
         self.assertEqual(ohost["instances"][0]["ebs"][0]["sizeGiB"], 80)
-        self.assertEqual([v["name"] for v in out["volumes"]], [v["name"] for v in st["volumes"]])
+        # prod volume names are kept; clone names keep their parent part (id hex masked, see FixRound1Test)
+        self.assertEqual(out["volumes"][0]["name"], st["volumes"][0]["name"])
+        self.assertTrue(out["volumes"][1]["name"].endswith("_app01_data"))
         self.assertEqual(out["fsxn"]["capacity"], st["fsxn"]["capacity"])
         self.assertEqual(out["fsxn"]["azs"], st["fsxn"]["azs"])
         self.assertEqual(out["generatedAt"], st["generatedAt"])
@@ -124,6 +126,49 @@ class RedactTest(unittest.TestCase):
             redact_mod.redact(v, KEY)
         self.assertEqual(redact_mod.redact({"a": None, "b": [], "c": True, "d": 4}, KEY),
                          {"a": None, "b": [], "c": True, "d": 4})
+
+
+class FixRound1Test(unittest.TestCase):
+    def test_derived_drl_names_are_masked_consistently(self):
+        out = redact_mod.redact(full_status(), KEY)
+        text = json.dumps(out)
+        self.assertNotIn(tc.DRILL[2:], text)
+        self.assertIsNone(re.search(r"drl_" + tc.DRILL[2:], text))
+        masked_id = next(i for i in out["hosts"][0]["instances"] if i["role"] == "drill")["instanceId"]
+        suffix = masked_id[2:]
+        clone = next(v for v in out["volumes"] if v["kind"] == "clone")
+        self.assertEqual(clone["name"], f"drl_{suffix}_app01_data")
+        self.assertEqual(clone["name"].split("_")[2:], ["app01", "data"])  # app.js splits on "_"
+        lun = clone["luns"][0]
+        self.assertEqual(lun["lun"], f"/vol/drl_{suffix}_app01_data/lun0")
+        self.assertEqual(lun["igroups"], [f"drl_{suffix}"])
+        drill = next(i for i in out["hosts"][0]["instances"] if i["role"] == "drill")
+        dl = drill["luns"][0]
+        self.assertEqual((dl["volume"], dl["igroup"]), (clone["name"], f"drl_{suffix}"))
+
+    def test_fsxid_node_names_are_masked(self):
+        st = {"fsxn": {"nodes": [{"name": "FsxId0aaaaaaaaaaaaaaaa-01"}, {"name": "FsxId0aaaaaaaaaaaaaaaa-02"}],
+                       "lifs": [{"node": "FsxId0aaaaaaaaaaaaaaaa-01", "homeNode": "FsxId0aaaaaaaaaaaaaaaa-02"}],
+                       "id": "fs-0aaaaaaaaaaaaaaaa"}}
+        out = redact_mod.redact(st, KEY)
+        self.assertNotIn("0aaaaaaaaaaaaaaaa", json.dumps(out))
+        n1, n2 = (n["name"] for n in out["fsxn"]["nodes"])
+        self.assertRegex(n1, r"^FsxId[0-9a-f]{8}-01$")
+        self.assertRegex(n2, r"^FsxId[0-9a-f]{8}-02$")
+        self.assertEqual(out["fsxn"]["lifs"][0]["node"], n1)
+        self.assertEqual(out["fsxn"]["lifs"][0]["homeNode"], n2)
+        # short fixture style still works and stays consistent
+        short = redact_mod.redact({"a": "FsxId1-01", "b": "FsxId1-02"}, KEY)
+        self.assertEqual(short["a"][:-2], short["b"][:-2])
+        self.assertNotIn("FsxId1-", short["a"])
+
+    def test_hostnames_are_not_mistaken_for_ids(self):
+        for host in ("sql-fs-01", "web-s-1a", "app-sg-bad", "dc-i-beef", "x-vol-deadbeef", "my-subnet-cafe1234"):
+            self.assertEqual(redact_mod.redact({"h": host}, KEY), {"h": host}, host)
+        out = redact_mod.redact({"t": "i-0aaaaaaaaaaaaaaaa i-deadbeef (vol-0ffffffffffffffff) fs-0eeeeeeeeeeeeeeee."}, KEY)["t"]
+        self.assertRegex(out, r"^i-[0-9a-f]{8} i-[0-9a-f]{8} \(vol-[0-9a-f]{8}\) fs-[0-9a-f]{8}\.$")
+        # wrong-length hex is not an AWS id form and is left alone
+        self.assertEqual(redact_mod.redact({"t": "i-beef fs-1"}, KEY), {"t": "i-beef fs-1"})
 
 
 if __name__ == "__main__":

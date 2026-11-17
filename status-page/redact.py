@@ -20,7 +20,13 @@ _PATTERN = re.compile(
     r"(?P<arn>arn:aws[^\s]*)"
     r"|(?P<iqn>iqn\.[^\s,;]+)"
     r"|(?P<uuid>\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)"
-    r"|(?P<id>\b(?:i|vol|sg|subnet|fs|s|drsjob)-[0-9a-f]+\b)"
+    # Derived names: logic.py builds drl_<instance hex> (clone volumes, igroups, LUN paths).
+    r"|(?P<drl>\bdrl_(?P<drlhex>[0-9a-f]{8,17})(?![0-9a-f]))"
+    # FSx node names embed the file system id: FsxId<hex>-01 / -02 (the -NN suffix is kept).
+    r"|(?P<fsxid>\bFsxId(?P<fsxhex>[0-9a-f]+))"
+    # Real AWS forms only (8 or 17 hex), and the prefix must start a token, so hostnames
+    # like sql-fs-01 or web-s-1a are not mistaken for ids.
+    r"|(?P<id>(?<![\w-])(?:i|vol|sg|subnet|fs|s|drsjob)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b)"
     r"|(?P<ip>\b\d{1,3}(?:\.\d{1,3}){3}\b)"
     r"|(?P<acct>\b\d{12}\b)"
 )
@@ -31,7 +37,12 @@ def _digest(key, kind, token):
 
 
 def _mask(key, m):
-    kind, token = m.lastgroup, m.group()
+    kind, token = next(k for k in ("arn", "iqn", "uuid", "drl", "fsxid", "id", "ip", "acct")
+                       if m.group(k) is not None), m.group()
+    if kind == "drl":  # tail equals the masked i-<hex> id's suffix; no underscore added
+        return "drl_" + _digest(key, "id", "i-" + m.group("drlhex"))[:8]
+    if kind == "fsxid":  # same digest as the matching fs-<hex> id
+        return "FsxId" + _digest(key, "id", "fs-" + m.group("fsxhex"))[:8]
     if kind == "arn":
         return "<arn>"
     if kind == "acct":
