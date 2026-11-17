@@ -127,6 +127,24 @@ variable "alert_email" {
   default     = ""
 }
 
+variable "enable_status_page" {
+  description = "Deploy the optional hosted status page (read-only Lambda behind a Function URL; phase 1 is unauthenticated, data always redacted)."
+  type        = bool
+  default     = false
+}
+
+variable "status_ontap_host" {
+  description = "Management endpoint the status page connects to with its read-only ONTAP user; for an SVM-scoped user this is the SVM management IP. Empty means use the FSxN cluster management IP."
+  type        = string
+  default     = ""
+}
+
+variable "status_ontap_secret_arn" {
+  description = "ARN of a Secrets Manager secret (JSON keys username and password) for a READ-ONLY ONTAP user. Required when enable_status_page is true; do not reuse the lab admin secret."
+  type        = string
+  default     = ""
+}
+
 variable "manage_drs_replication_template" {
   description = "Create the DRS replication configuration template (requires DRS to be initialized and no existing template)."
   type        = bool

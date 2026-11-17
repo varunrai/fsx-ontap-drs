@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 
@@ -16,7 +17,7 @@ import collector  # noqa: E402
 NOW = dt.datetime(2025, 1, 10, 12, 0, tzinfo=dt.timezone.utc)
 SRC, DRILL, REC = "i-0aaaaaaaaaaaaaaaa", "i-0dddddddddddddddd", "i-01111111111111111"
 LIF_A, LIF_B = "10.20.1.45", "10.20.2.87"
-CFG = {"region": "ap-southeast-1", "fsxId": "fs-1", "svm": "svm1", "function": "orch",
+CFG = {"region": "ap-southeast-1", "fsxId": "fs-0eeeeeeeeeeeeeeee", "svm": "svm1", "function": "orch",
        "paramPrefix": "/drs-fsxn", "automationDoc": "drs-fsxn-attach",
        "securityGroups": {"isolated": ["sg-iso"], "drill": ["sg-drill"], "prod": ["sg-prod"]}}
 
@@ -33,7 +34,7 @@ def ec2(iid, az, state, ip, sgs, name="APP01"):
 
 
 def automation(iid, status, steps):
-    return {"AutomationExecutionId": f"exec-{iid}", "AutomationExecutionStatus": status,
+    return {"AutomationExecutionId": f"11111111-2222-3333-4444-{iid[2:14]}", "AutomationExecutionStatus": status,
             "ExecutionStartTime": "2025-01-10T19:50:00+08:00", "Parameters": {"InstanceId": [iid]},
             "StepExecutions": [{"StepName": n, "StepStatus": s} for n, s in steps]}
 
@@ -45,19 +46,19 @@ def base_raw():
         "hostParams": [{"Name": "/drs-fsxn/host/APP01", "Value": json.dumps(
             {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC,
              "consistencyGroup": "cg_app01", "sessionsPerTarget": 2, "volumes": {"DATA": "D"}})}],
-        "sourceServers": [{"sourceServerID": "s-1", "replicationDirection": "FAILOVER",
+        "sourceServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "replicationDirection": "FAILOVER",
                            "sourceProperties": {"identificationHints": {"awsInstanceID": SRC, "hostname": "app01.corp"}},
                            "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
                                                    "lastSnapshotDateTime": "2025-01-10T11:50:00Z"}}],
-        "recoveryInstances": [{"recoveryInstanceID": "ri-1", "ec2InstanceID": DRILL, "isDrill": True, "sourceServerID": "s-1"}],
-        "jobs": [{"jobID": "drsjob-1", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
+        "recoveryInstances": [{"recoveryInstanceID": "ri-1", "ec2InstanceID": DRILL, "isDrill": True, "sourceServerID": "s-0bbbbbbbbbbbbbbbb"}],
+        "jobs": [{"jobID": "drsjob-0cccccccccccccccc", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
                   "creationDateTime": "2025-01-10T11:40:00Z", "participatingServers": [{"launchStatus": "LAUNCHED"}]}],
-        "fileSystem": {"FileSystemId": "fs-1", "StorageCapacity": 1024, "Lifecycle": "AVAILABLE",
-                       "SubnetIds": ["subnet-a", "subnet-b"], "Tags": [{"Key": "Name", "Value": "lab"}],
-                       "OntapConfiguration": {"PreferredSubnetId": "subnet-a", "DeploymentType": "MULTI_AZ_1",
+        "fileSystem": {"FileSystemId": "fs-0eeeeeeeeeeeeeeee", "StorageCapacity": 1024, "Lifecycle": "AVAILABLE",
+                       "SubnetIds": ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"], "Tags": [{"Key": "Name", "Value": "lab"}],
+                       "OntapConfiguration": {"PreferredSubnetId": "subnet-0aaaaaaaaaaaaaaaa", "DeploymentType": "MULTI_AZ_1",
                                               "ThroughputCapacity": 128}},
-        "subnets": [{"SubnetId": "subnet-a", "AvailabilityZone": "ap-southeast-1a"},
-                    {"SubnetId": "subnet-b", "AvailabilityZone": "ap-southeast-1b"}],
+        "subnets": [{"SubnetId": "subnet-0aaaaaaaaaaaaaaaa", "AvailabilityZone": "ap-southeast-1a"},
+                    {"SubnetId": "subnet-0bbbbbbbbbbbbbbbb", "AvailabilityZone": "ap-southeast-1b"}],
         "metrics": {"throughput": [10.0, 12.5], "iops": [100, 120], "latency": [0.4, 0.5], "used": [200 * 1024 ** 3]},
         "lifs": [{"name": "iscsi_1", "ip": {"address": LIF_A}, "state": "up",
                   "location": {"home_node": {"name": "FsxId1-01"}, "node": {"name": "FsxId1-01"}}},
@@ -72,7 +73,7 @@ def base_raw():
              "metric": {"iops": {"total": 900}, "latency": {"total": 450}, "throughput": {"total": 10485760}}},
             {"name": f"drl_{DRILL[2:]}_app01_data", "space": {"size": 100 * 1024 ** 3, "used": 1024 ** 3},
              "clone": {"is_flexclone": True, "parent_volume": {"name": "app01_data"}},
-             "comment": f"drs-fsxn-drill instance={DRILL} job=drsjob-1 host=APP01 expires={expires}",
+             "comment": f"drs-fsxn-drill instance={DRILL} job=drsjob-0cccccccccccccccc host=APP01 expires={expires}",
              "qos": {"policy": {"name": "drill-qos"}}},
         ],
         "igroups": [{"name": "app01", "initiators": [{"name": "iqn.1991-05.com.microsoft:app01"}]},
@@ -92,7 +93,7 @@ def base_raw():
                  "p": [{"l": "D", "lb": "DATA", "b": 49 * 1024 ** 3, "f": 8 * 1024 ** 3}]}]})}],
         "instances": [ec2(SRC, "ap-southeast-1a", "running", "10.20.1.21", ["sg-prod"]),
                       ec2(DRILL, "ap-southeast-1b", "running", "10.20.2.31", ["sg-iso", "sg-drill"], "APP01-drill")],
-        "ebs": [{"VolumeId": "vol-1", "Size": 80, "VolumeType": "gp3", "Attachments": [{"InstanceId": SRC, "Device": "/dev/sda1"}]}],
+        "ebs": [{"VolumeId": "vol-0ffffffffffffffff", "Size": 80, "VolumeType": "gp3", "Attachments": [{"InstanceId": SRC, "Device": "/dev/sda1"}]}],
         "automations": [automation(DRILL, "Success", [(n, "Success") for n in collector.WORKFLOW_STEPS]
                                    + [("NotifyFailure", "Pending"), ("FailExecution", "Pending")])],
     }
@@ -147,7 +148,7 @@ class BuildStatusTest(unittest.TestCase):
         raw = base_raw()
         raw["hostParams"][0]["Value"] = json.dumps({"hostname": "APP01", "instanceId": REC,
                                                     "iqn": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"})
-        raw["recoveryInstances"] = [{"ec2InstanceID": REC, "isDrill": False, "sourceServerID": "s-1"}]
+        raw["recoveryInstances"] = [{"ec2InstanceID": REC, "isDrill": False, "sourceServerID": "s-0bbbbbbbbbbbbbbbb"}]
         raw["instances"] = [ec2(SRC, "ap-southeast-1a", "stopped", "10.20.1.21", ["sg-prod"]),
                             ec2(REC, "ap-southeast-1b", "running", "10.20.2.41", ["sg-prod"])]
         raw["sessions"] = []
@@ -287,6 +288,65 @@ class AwsCliTest(unittest.TestCase):
         self.assertEqual(len(n), 1)
 
 
+class TtlCacheTest(unittest.TestCase):
+    def test_second_get_within_ttl_does_not_reproduce(self):
+        now, n = [100.0], []
+        cache = collector.TtlCache(lambda: (n.append(1), {"v": len(n)})[1], 15, clock=lambda: now[0])
+        self.assertEqual(cache.get(), {"v": 1})
+        now[0] += 14
+        self.assertEqual(cache.get(), {"v": 1})
+        self.assertEqual(len(n), 1)
+
+    def test_expired_ttl_reproduces(self):
+        now, n = [100.0], []
+        cache = collector.TtlCache(lambda: (n.append(1), {"v": len(n)})[1], 15, clock=lambda: now[0])
+        cache.get()
+        now[0] += 16
+        self.assertEqual(cache.get(), {"v": 2})
+        self.assertEqual(len(n), 2)
+
+    def test_concurrent_gets_share_one_production(self):
+        n, results = [], []
+
+        def produce():
+            n.append(1)
+            time.sleep(0.05)
+            return {"v": 1}
+
+        cache = collector.TtlCache(produce, 15)
+        threads = [threading.Thread(target=lambda: results.append(cache.get())) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(n), 1)
+        self.assertEqual(results, [{"v": 1}] * 8)
+
+    def test_exception_not_cached(self):
+        calls = []
+
+        def produce():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return {"ok": True}
+
+        cache = collector.TtlCache(produce, 15)
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            cache.get()
+        self.assertEqual(cache.get(), {"ok": True})
+
+
+class AwsCliOntapGetTest(unittest.TestCase):
+    def test_ontap_get_invokes_function_with_action(self):
+        cli = collector.AwsCli("r", function="orch-fn")
+        seen = []
+        cli.invoke = lambda fn, payload: (seen.append((fn, payload)), [{"records": []}])[1]
+        reqs = [{"path": "/x", "params": {"a": 1}}]
+        self.assertEqual(cli.ontap_get(reqs), [{"records": []}])
+        self.assertEqual(seen, [("orch-fn", {"action": "ontap_get", "requests": reqs})])
+
+
 class FetchRawTest(unittest.TestCase):
     def test_one_failing_source_is_reported_not_fatal(self):
         class Cli:
@@ -296,17 +356,20 @@ class FetchRawTest(unittest.TestCase):
                 return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
                         "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
 
-            def invoke(self, function, payload):
-                self.payload = payload
-                return [{"records": [{"n": i}]} for i in range(len(payload["requests"]))]
+            def ontap_get(self, requests):
+                self.requests = requests
+                return [{"records": [{"n": i}]} for i in range(len(requests))]
 
         cli = Cli()
         raw = collector.fetch_raw(cli, CFG, NOW)
         self.assertEqual(len(raw["errors"]), 1)
         self.assertIn("jobs: AccessDenied", raw["errors"][0])
         # one batched GET-only invocation, results split back per ONTAP resource
-        self.assertEqual(cli.payload["action"], "ontap_get")
+        self.assertEqual(len(cli.requests), 6)
+        self.assertTrue(all(set(r) == {"path", "params"} for r in cli.requests))
         self.assertEqual(raw["lifs"], [{"n": 0}])
+        for key in ("sessions", "volumes", "igroups"):
+            self.assertIn(key, raw)
         self.assertEqual(raw["luns"], [{"n": 4}])
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 

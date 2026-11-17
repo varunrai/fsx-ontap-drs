@@ -52,3 +52,8 @@ output "disk_report_policy_json" {
   description = "IAM policy JSON that lets a source server publish its status-page disk report (<prefix>/disks/*). Attach it to the source servers' instance role."
   value       = data.aws_iam_policy_document.disk_report.json
 }
+
+output "status_page_url" {
+  description = "Hosted status page Function URL (phase 1: unauthenticated, data always redacted). null when enable_status_page is false."
+  value       = var.enable_status_page ? aws_lambda_function_url.status[0].function_url : null
+}

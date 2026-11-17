@@ -76,3 +76,8 @@ output "disk_report_policy_json" {
   description = "IAM policy JSON that lets a source server publish its status-page disk report. Attach it to the source servers' instance role."
   value       = module.orchestrator.disk_report_policy_json
 }
+
+output "status_page_url" {
+  description = "Hosted status page URL (phase 1: unauthenticated, data always redacted). null unless enable_status_page is true."
+  value       = module.orchestrator.status_page_url
+}

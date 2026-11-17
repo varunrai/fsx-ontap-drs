@@ -16,5 +16,11 @@ class DefaultsTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(args.tf_dir))
 
 
+class RedactFlagTest(unittest.TestCase):
+    def test_redact_flag(self):
+        self.assertIs(server.make_parser().parse_args(["--redact"]).redact, True)
+        self.assertIs(server.make_parser().parse_args([]).redact, False)
+
+
 if __name__ == "__main__":
     unittest.main()

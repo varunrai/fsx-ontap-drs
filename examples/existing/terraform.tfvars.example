@@ -21,3 +21,8 @@ drill_ttl_hours    = 72
 drill_qos_max_iops = 5000
 drill_qos_max_mbps = 50
 alert_email        = "dr-alerts@example.com"
+
+# Optional hosted status page. Needs fsx_file_system_id above and a secret for a READ-ONLY ONTAP user.
+enable_status_page      = false
+status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint
+status_ontap_secret_arn = ""

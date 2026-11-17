@@ -150,8 +150,12 @@ Failback is the same path; LUNs never move:
 | Lab infrastructure (VPC, FSxN, Windows source) and the existing-server example                     | [examples/lab/](../examples/lab), [examples/existing/](../examples/existing) |
 | Onboarding checks                                                                                  | [src/onboarding/](../src/onboarding)                   |
 | Ops/test scripts                                                                                   | [scripts/](../scripts)                                 |
-| Status page (local, read-only)                                                                     | [status-page/](../status-page)                         |
+| Status page (local, read-only; optional hosted Lambda, below)                                     | [status-page/](../status-page)                         |
 | Guest disk report `<prefix>/disks/<instance-id>` (drive letters for the status page; display only) | `Publish-FsxnDiskReport`, SSM association every 30 min |
+
+Optionally (`enable_status_page`, off by default) the module also deploys a read-only hosted status Lambda behind a Function URL
+(`modules/orchestrator/status_page.tf` and `status_page_iam.tf`). It runs in the VPC, reads ONTAP with its own read-only user,
+and serves redacted data. In this phase the URL has no authentication; see [docs/status-page.md](status-page.md).
 
 ### 6.1 Host record `/drs-fsxn/host/<HOST>` (written only by the Lambda)
 

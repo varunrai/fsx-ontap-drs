@@ -46,4 +46,10 @@ module "orchestrator" {
   drill_qos_max_iops = var.drill_qos_max_iops
   drill_qos_max_mbps = var.drill_qos_max_mbps
   alert_email        = var.alert_email
+
+  # Optional hosted status page (off by default). Read-only ONTAP user secret required.
+  enable_status_page      = var.enable_status_page
+  status_ontap_secret_arn = var.status_ontap_secret_arn
+  status_ontap_host       = var.status_ontap_host
+  fsxn_file_system_id     = var.fsx_file_system_id
 }

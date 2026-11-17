@@ -34,8 +34,8 @@ class AwsCli:
 
     REFRESH_BEFORE = 300  # seconds before expiry
 
-    def __init__(self, region, run=subprocess.run, sleep=time.sleep):
-        self.region = region
+    def __init__(self, region, run=subprocess.run, sleep=time.sleep, function=None):
+        self.region, self.function = region, function
         self._run, self._sleep = run, sleep
         self._lock = threading.Lock()
         self._env, self._expires = None, 0.0
@@ -83,6 +83,29 @@ class AwsCli:
             raise RuntimeError(f"lambda {payload.get('action')}: {msg}")
         return body
 
+    def ontap_get(self, requests):
+        """GET-only ONTAP reads via the orchestrator Lambda: [{"path", "params"}] -> [{"records": [...]}]."""
+        return self.invoke(self.function, {"action": "ontap_get", "requests": requests})
+
+
+class TtlCache:
+    """Caches `produce()` for `ttl` seconds; one production at a time, concurrent callers share it.
+
+    An exception from `produce` propagates and leaves any previous value (and its age) untouched.
+    """
+
+    def __init__(self, produce, ttl, clock=time.time):
+        self._produce, self._ttl, self._clock = produce, ttl, clock
+        self._lock = threading.Lock()
+        self._value, self._at = None, 0.0
+
+    def get(self):
+        with self._lock:
+            if self._value is None or self._clock() - self._at > self._ttl:
+                self._value = self._produce()
+                self._at = self._clock()
+            return self._value
+
 
 # ------------------------------------------------------------------ fetch
 # Parallel `aws` processes each refresh SSO/login tokens; more than ~4 at once gets throttled (HTTP 429).
@@ -102,8 +125,7 @@ def _ontap_batch(cli, cfg):
         "luns": ("/storage/luns", {**svm, "fields": "name,serial_number,space.size,space.used,location.volume.name"}),
         "lunMaps": ("/protocols/san/lun-maps", {**svm, "fields": "lun.name,igroup.name"}),
     }
-    body = cli.invoke(cfg["function"], {"action": "ontap_get", "requests": [
-        {"path": path, "params": params} for path, params in reqs.values()]})
+    body = cli.ontap_get([{"path": path, "params": params} for path, params in reqs.values()])
     return {key: (res or {}).get("records", []) for key, res in zip(reqs, body or [])}
 
 
