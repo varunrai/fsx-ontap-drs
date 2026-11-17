@@ -72,8 +72,9 @@ orchestrator Terraform module and is **off by default**. Nothing is created unle
   orchestrator.
 - It serves `/api/status` (redacted JSON) and the page itself. Only `index.html`, `app.js`, `demo.js` and
   `style.css` are served; every other path returns 404, and only `GET` and `HEAD` are accepted.
-- Results are cached for 30 s (`status_cache_seconds`), so many viewers cause one collection per cache
-  period. Reserved concurrency is capped at 5 (`status_page_concurrency`), which bounds the load and cost of
+- Results are cached for 30 s (`status_cache_seconds`), so at most roughly
+  `status_page_concurrency` collections run per cache period (the cache is in-process, one per warm Lambda
+  execution environment, so there can be more after cold starts). Reserved concurrency is capped at 5 (`status_page_concurrency`), which bounds the load and cost of
   an unauthenticated page.
 - Any failure while collecting or redacting returns a generic 502, never partial or unredacted data.
 
@@ -121,6 +122,9 @@ admin credentials.
    security login create -user-or-group-name <user> -application http -authentication-method password -role readonly
    ```
 
+   The syntax of this command, and whether the FSx admin user can create a cluster-level `readonly` user on FSxN,
+   also have to be confirmed on the lab FSxN.
+
 2. Store its credentials in Secrets Manager as JSON with exactly these keys, and pass the secret ARN as
    `status_ontap_secret_arn`:
 
@@ -138,13 +142,16 @@ The status role is read-only, and a test (`scripts/tests/test_status_page_iam.sh
 `drs:DescribeSourceServers`, `drs:DescribeRecoveryInstances`, `drs:DescribeJobs`; `ssm:GetParametersByPath`
 (under the parameter prefix only), `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`;
 `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`; `fsx:DescribeFileSystems`;
-`cloudwatch:GetMetricData`; and `secretsmanager:GetSecretValue` on the status secret only. It has no
-`lambda:Invoke*`, so the hosted page cannot run any orchestrator action. This closes concern S-1 for the hosted
-page. The local server still invokes the orchestrator with the operator's own credentials.
+`cloudwatch:GetMetricData`; and `secretsmanager:GetSecretValue` on the status secret only. The role also carries
+the AWS-managed `AWSLambdaVPCAccessExecutionRole` policy (VPC networking and CloudWatch Logs) besides this inline
+policy. It has no `lambda:Invoke*`, so the hosted page cannot run any orchestrator action. For the hosted page
+that is S-1 phase 1 done; phase 2 is S-6 (see the
+[pending table](../status-page/README.md#pending)). The local server still invokes the orchestrator with the operator's own credentials.
 
 ### What redaction masks
 
-Every string in the status is scrubbed before it leaves the Lambda, including text inside alerts and events.
+Every string in the status is run through the masking patterns below before it leaves the Lambda, including text
+inside alerts and events. Only what matches a pattern is masked.
 
 Masked (the same input always gets the same mask, so the page still matches ids across fields):
 
@@ -154,8 +161,20 @@ Masked (the same input always gets the same mask, so the page still matches ids 
 - AWS account ids and ARNs
 - SSM automation execution ids
 
-Still visible: host names, DR states, health, replication lag, sizes, usage, throughput, IOPS and latency
+Visible: host names, DR states, health, replication lag, sizes, usage, throughput, IOPS and latency
 metrics, volume names, parent volume names, and the text of alerts and events with the identifiers above masked.
+
+Redaction is pattern-based and **not exhaustive**: it only masks strings that match the patterns above, and
+anything else passes through unchanged. Values the collector emits that are **not** masked include:
+
+- LUN serial numbers, the SVM name, LIF names, and igroup and LUN names
+- the FSx file system `Name` tag and EC2 instance `Name` tags
+- drive labels
+- availability zones and QoS policy names
+- other AWS id types, such as `snap-`, `eni-`, `vpc-` and `ami-`
+
+If any of these is sensitive for the people who might get the link, do **not** enable the hosted page until the
+authentication phase (S-6).
 
 Other rules:
 

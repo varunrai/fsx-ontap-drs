@@ -118,7 +118,7 @@ terraform output status_page_url      # null while the page is off
 
 How it behaves:
 - The Lambda runs **in the VPC** (the orchestrator's subnets and security group) and reads ONTAP directly with the read-only user. If the VPC uses VPC endpoints instead of a NAT gateway, it also needs endpoints for `fsx`, `monitoring` (CloudWatch), `secretsmanager`, `drs`, `ssm` and `ec2`.
-- Results are cached for 30 s, and reserved concurrency is capped at 5. The reservation counts against the account's Lambda concurrency quota; a low-limit account may reject it, so lower `status_page_concurrency` or raise the quota.
+- Results are cached for 30 s per warm execution environment (so at most roughly `status_page_concurrency` collections per cache period, more after cold starts), and reserved concurrency is capped at 5. The reservation counts against the account's Lambda concurrency quota; a low-limit account may reject it, so lower `status_page_concurrency` or raise the quota.
 - Only `index.html`, `app.js`, `demo.js` and `style.css` are served, plus `/api/status`. Other paths return 404, and only GET and HEAD are accepted. A failed collection or redaction returns a generic 502, never partial data.
 - If the status secret uses a customer-managed KMS key, the role needs `kms:Decrypt` on it; the module does not grant it.
 
@@ -129,15 +129,16 @@ The module never creates secrets, and the status secret must not be the orchestr
 security login create -user-or-group-name <user> -application http -authentication-method password -role readonly
 ```
 
-Store `{"username": "<user>", "password": "<password>"}` in Secrets Manager and pass its ARN as `status_ontap_secret_arn`. The exact scope of `readonly` (that every GET the collector makes is permitted) **must be confirmed on a lab FSxN**; that live check has not been done yet.
+Store `{"username": "<user>", "password": "<password>"}` in Secrets Manager and pass its ARN as `status_ontap_secret_arn`. The exact scope of `readonly` (that every GET the collector makes is permitted), the command syntax, and whether the FSx admin user can create a cluster-level `readonly` user all **must be confirmed on a lab FSxN**; that live check has not been done yet.
 
 ### IAM of the status Lambda
-Read-only, guarded by `scripts/tests/test_status_page_iam.sh`: `drs:DescribeSourceServers`, `drs:DescribeRecoveryInstances`, `drs:DescribeJobs`, `ssm:GetParametersByPath` (parameter prefix only), `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and `secretsmanager:GetSecretValue` on the status secret only. There is no `lambda:Invoke*`, so the hosted page cannot run orchestrator actions.
+Read-only, guarded by `scripts/tests/test_status_page_iam.sh`: `drs:DescribeSourceServers`, `drs:DescribeRecoveryInstances`, `drs:DescribeJobs`, `ssm:GetParametersByPath` (parameter prefix only), `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and `secretsmanager:GetSecretValue` on the status secret only. The role also carries the AWS-managed `AWSLambdaVPCAccessExecutionRole` policy (VPC networking and CloudWatch Logs). There is no `lambda:Invoke*`, so the hosted page cannot run orchestrator actions.
 
 ### Redaction
-`redact.py` rewrites every string in the status (alert and event text included) before it leaves the Lambda.
+`redact.py` runs every string in the status (alert and event text included) through its masking patterns before it leaves the Lambda. Redaction is **pattern-based and not exhaustive**: anything that does not match a pattern passes through.
 - **Masked:** IPs (as `10.255.x.x`), IQNs, EC2 instance / EBS volume / security group / subnet / FSx file system / DRS source server and job ids, FSx node names, `drl_` clone-name ids, account ids, ARNs, and SSM automation execution ids. Masks are deterministic (HMAC), so the page still matches the same id across fields.
 - **Visible:** host names, states, health, replication lag, sizes and usage, metrics, volume names and parent volume names.
+- **Not masked (residual):** LUN serial numbers, the SVM name, LIF names, the FSx file system `Name` tag and EC2 instance `Name` tags, drive labels, igroup and LUN names, availability zones, QoS policy names, and other id types such as `snap-`, `eni-`, `vpc-` and `ami-`. If any of these is sensitive for your audience, do not enable the hosted page until the authentication phase (S-6).
 - **Errors** are reduced to `<source>: unavailable` on the hosted page. The local server shows the full text.
 - The masking key is derived from the read-only ONTAP secret. Rotating the secret changes the masks, which is harmless.
 - Preview locally with `python3 server.py --redact` (fixed local key, same masking rules).
