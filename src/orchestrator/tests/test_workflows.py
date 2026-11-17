@@ -430,9 +430,15 @@ class RecoveryTests(unittest.TestCase):
             ontap.igroups["ig_app01"]["initiators"].append({"name": "iqn.other:racer"})
 
         ontap.add_igroup_initiator = racing_add
-        with self.assertRaisesRegex(FailClosed, "after rotation"):
+        with self.assertRaisesRegex(FailClosed, "concurrent"):
             orch.prepare(DR)
         self.assertEqual(rec_of(aws)["instanceId"], SRC)
+        # rolled back: our IQN is gone, the old IQN was never removed, the other writer is untouched
+        names = {i["name"] for i in ontap.igroups["ig_app01"]["initiators"]}
+        self.assertNotIn(logic.recovery_iqn("APP01", DR), names)
+        self.assertIn("iqn.other:racer", names)
+        removed = [c[2] for c in ontap.calls if c[0] == "remove_initiator"]
+        self.assertEqual(removed, [logic.recovery_iqn("APP01", DR)])  # only our own add, never the old IQN
 
     def test_retry_after_full_rotation_is_idempotent_before_record_update(self):
         orch, ontap, aws = build(drill=False)

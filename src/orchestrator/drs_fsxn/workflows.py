@@ -289,8 +289,19 @@ class Orchestrator:
             for name in names:
                 g = self.ontap.igroup(svm, name)
                 members = {i["name"] for i in g.get("initiators", [])}
+                if members - {old_iqn, new_iqn}:
+                    raise FailClosed(f"igroup {name} holds unexpected initiator(s) "
+                                     f"{sorted(members - {old_iqn, new_iqn})}; refusing to rotate "
+                                     "(possible concurrent recovery)")
                 if new_iqn not in members:
                     self.ontap.add_igroup_initiator(g["uuid"], new_iqn)
+                    # No atomic compare-and-set in ONTAP REST: re-read after our add. A foreign initiator
+                    # now means a concurrent recovery. Undo our add, keep the old IQN, fail closed (#52b).
+                    now = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
+                    if now - {old_iqn, new_iqn}:
+                        self.ontap.remove_igroup_initiator(g["uuid"], new_iqn)
+                        raise FailClosed(f"igroup {name} gained initiator(s) {sorted(now - {old_iqn, new_iqn})} "
+                                         "during rotation (concurrent recovery); rolled back, old IQN kept")
                 if old_iqn in members:
                     self.ontap.remove_igroup_initiator(g["uuid"], old_iqn)
                 self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
