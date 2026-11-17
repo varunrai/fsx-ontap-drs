@@ -20,7 +20,17 @@ Everything is run from an operator machine with bash >= 4.4 (macOS ships 3.2: in
   is not SSM-managed, `preflight` reports it as a warning, and installing the DRS agent becomes a **manual
   step** (replicate the boot disk only, `--devices` set to the boot disk; see `scripts/install-drs-agent.sh`
   for the exact installer call). `onboard.sh` installs the agent over SSM and cannot do it for such a server.
-- **MPIO claims iSCSI devices** (Multipath-IO installed, iSCSI bus type claimed by the Microsoft DSM).
+- **MPIO claims iSCSI devices** (Multipath-IO installed, iSCSI bus type claimed by the Microsoft DSM). On the
+  host: `Install-WindowsFeature Multipath-IO`, reboot, then `Enable-MSDSMAutomaticClaim -BusType iSCSI -Confirm:$false`
+  (without `-Confirm:$false` the cmdlet prompts and fails in an SSM session even though the claim is applied).
+- **The Microsoft iSCSI service is running** (`Set-Service MSiSCSI -StartupType Automatic; Start-Service MSiSCSI`).
+  On a fresh server it is stopped, the host has no initiator IQN, and preflight cannot read it.
+- **Two iSCSI sessions to every LIF, with portals bound to the host's own IP.** The design (and the status page) expects
+  2 sessions per LIF, so 4 paths per disk on a two-LIF file system; preflight warns on fewer. Log in with
+  `New-IscsiTargetPortal -TargetPortalAddress <lif> -InitiatorPortalAddress <host-ip>` and two
+  `Connect-IscsiTarget -NodeAddress <target> -TargetPortalAddress <lif> -InitiatorPortalAddress <host-ip>
+  -IsMultipathEnabled $true -IsPersistent $true` calls per LIF. A portal created without `-InitiatorPortalAddress`
+  (the Windows iSCSI GUI default) is replaced on a recovered instance, but bind it correctly on the source.
 - The host IQN is mapped to its LUNs in an ONTAP igroup. One host per IQN; shared igroups and WSFC are unsupported.
 - The instance carries the tag `drs-fsxn:host=<HOSTNAME>` (upper case short computer name). `scripts/onboard.sh`
   sets it for you (idempotent: it reads the current value and only writes when it is missing or different), so
