@@ -111,6 +111,12 @@ variable "enable_status_page" {
   default     = false
 }
 
+variable "status_ontap_host" {
+  description = "Management endpoint the status page connects to with its read-only ONTAP user; for an SVM-scoped user this is the SVM management IP. Empty means use the FSxN cluster management IP."
+  type        = string
+  default     = ""
+}
+
 variable "status_ontap_secret_arn" {
   description = "ARN of a Secrets Manager secret (JSON keys username and password) for a READ-ONLY ONTAP user. Required when enable_status_page is true; do not reuse the orchestrator's admin secret."
   type        = string

@@ -24,4 +24,5 @@ alert_email        = "dr-alerts@example.com"
 
 # Optional hosted status page. Needs fsx_file_system_id above and a secret for a READ-ONLY ONTAP user.
 enable_status_page      = false
+status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint
 status_ontap_secret_arn = ""

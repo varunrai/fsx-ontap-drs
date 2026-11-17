@@ -50,5 +50,6 @@ module "orchestrator" {
   # Optional hosted status page (off by default). Read-only ONTAP user secret required.
   enable_status_page      = var.enable_status_page
   status_ontap_secret_arn = var.status_ontap_secret_arn
+  status_ontap_host       = var.status_ontap_host
   fsxn_file_system_id     = var.fsx_file_system_id
 }

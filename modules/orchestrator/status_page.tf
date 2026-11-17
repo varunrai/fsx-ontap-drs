@@ -78,7 +78,7 @@ resource "aws_lambda_function" "status" {
           prod     = var.recovery_security_group_ids
         }
       })
-      ONTAP_HOST              = var.fsxn_management_ip
+      ONTAP_HOST              = var.status_ontap_host != "" ? var.status_ontap_host : var.fsxn_management_ip
       ONTAP_VERIFY_TLS        = tostring(var.ontap_verify_tls)
       STATUS_ONTAP_SECRET_ARN = var.status_ontap_secret_arn
       STATUS_CACHE_SECONDS    = tostring(var.status_cache_seconds)

@@ -86,11 +86,12 @@ Variables of the orchestrator module (`modules/orchestrator/variables.tf`):
 |---|---|---|
 | `enable_status_page` | `false` | Deploy the hosted page |
 | `status_ontap_secret_arn` | `""` | Secrets Manager secret for a **read-only** ONTAP user; required when enabled |
+| `status_ontap_host` | `""` | Management endpoint the status Lambda uses; for an SVM-scoped user, the SVM management IP. Empty means `fsxn_management_ip` |
 | `fsxn_file_system_id` | `""` | FSxN file system id (`fs-...`) for metrics and describe calls; required when enabled |
 | `status_cache_seconds` | `30` | Cache lifetime, at least 1 |
 | `status_page_concurrency` | `5` | Reserved concurrent executions, at least 1 |
 
-`examples/lab` and `examples/existing` expose `enable_status_page` and `status_ontap_secret_arn` as variables.
+`examples/lab` and `examples/existing` expose `enable_status_page`, `status_ontap_secret_arn` and `status_ontap_host` as variables.
 The lab example passes its own file system id; `examples/existing` uses its `fsx_file_system_id` variable, which
 must be set. To change the cache or concurrency from an example, pass `status_cache_seconds` or
 `status_page_concurrency` through the module call.
@@ -116,25 +117,41 @@ Notes:
 The module never creates secrets. Create the user and the secret yourself, and do not reuse the orchestrator's
 admin credentials.
 
-1. On the FSxN management endpoint, create a user with the cluster-level `readonly` role:
+Verified on a lab FSxN: the `fsxadmin` user cannot create a cluster-level user (`POST /api/security/accounts`
+with cluster scope and role `readonly` returned HTTP 403). Use an **SVM-scoped** user instead.
+
+1. As `fsxadmin`, against the **cluster** management endpoint, create the user with the ONTAP REST API
+   (HTTP 201):
 
    ```text
-   security login create -user-or-group-name <user> -application http -authentication-method password -role readonly
+   POST /api/security/accounts
+   {"name": "<user>", "owner": {"name": "<svm>"},
+    "applications": [{"application": "http", "authentication_methods": ["password"]}],
+    "role": {"name": "vsadmin-readonly"}, "password": "<password>"}
    ```
 
-   The syntax of this command, and whether the FSx admin user can create a cluster-level `readonly` user on FSxN,
-   also have to be confirmed on the lab FSxN.
+   Port 443 to FSxN is already allowed for the status Lambda's security group (the same group covers the SVM
+   endpoint). A source instance cannot reach the management endpoint by default, so run this from a host (or
+   Lambda) inside the VPC that the FSxN security group allows.
 
-2. Store its credentials in Secrets Manager as JSON with exactly these keys, and pass the secret ARN as
+2. This user must connect to the SVM's **own** management endpoint, not the cluster endpoint. Find it with
+   `aws fsx describe-storage-virtual-machines` (`Endpoints.Management.IpAddresses`) and pass it as
+   `status_ontap_host`. If `status_ontap_host` is empty the Lambda uses `fsxn_management_ip`, which an
+   SVM-scoped user cannot use.
+
+3. Store its credentials in Secrets Manager as JSON with exactly these keys, and pass the secret ARN as
    `status_ontap_secret_arn`:
 
    ```json
    {"username": "<user>", "password": "<password>"}
    ```
 
-The exact scope of the `readonly` role (that every GET the collector makes is allowed) has to be confirmed on
-a lab FSxN. That check is part of the live validation of this feature and has not been recorded yet.
-Treat the hosted page as unverified against real ONTAP until it is.
+Verified results for this user against the SVM endpoint: HTTP 200 for all six reads the page makes
+(`network/ip/interfaces`, `protocols/san/iscsi/sessions`, `storage/volumes` with metric fields,
+`protocols/san/igroups`, `storage/luns`, `protocols/san/lun-maps`, each filtered by `svm.name`) and for
+`/cluster`; HTTP 403 for write attempts (`POST /storage/volumes`, `POST /security/accounts`).
+
+Not tested: behaviour during an FSxN failover, timing on large clusters, and other FSxN versions.
 
 ### What the role can do
 

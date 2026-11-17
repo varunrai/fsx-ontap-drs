@@ -128,6 +128,12 @@ variable "status_ontap_secret_arn" {
   default     = ""
 }
 
+variable "status_ontap_host" {
+  description = "Management endpoint the status Lambda connects to with its read-only ONTAP user; for an SVM-scoped user this is the SVM management IP. Empty means use fsxn_management_ip."
+  type        = string
+  default     = ""
+}
+
 variable "fsxn_file_system_id" {
   description = "FSxN file system ID (fs-...), read by the status page for metrics and describe calls. Required when enable_status_page is true."
   type        = string

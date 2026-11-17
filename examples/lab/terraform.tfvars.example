@@ -9,4 +9,5 @@ creator_tag = "your-username"
 # source_root_volume_gb = 35
 # Optional hosted status page (needs a Secrets Manager secret for a READ-ONLY ONTAP user):
 # enable_status_page      = true
+# status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint
 # status_ontap_secret_arn = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:ontap-readonly-AbCdEf"
