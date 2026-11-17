@@ -54,12 +54,11 @@ and the DRS agent replicates only the boot disk (G-04).
   complete. If the old source is already stopped or has no sessions, recovery proceeds without the stop and
   the IQN rotation still fences it. Sessions from an instance EC2 reports as stopped or terminated are stale
   and ignored (L-22).
-- IAM limits what the Lambda role can do, but less than the fencing-stop tag condition suggests.
-  `ec2:CreateTags` is limited to the tag keys `drs-fsxn:mode` and `drs-fsxn:host`, not to particular
-  instances, so the role can still put `drs-fsxn:host` on any instance. `ec2:ModifyNetworkInterfaceAttribute`
-  cannot be limited by tag (it is evaluated against the network interface) and stays on all resources. The tag
-  that DRS applies to recovery instances was not verified, so a resource-tag condition is a follow-up for the
-  next lab run. Until then the B-22 rule below is enforced by code, not by IAM.
+- IAM limits what the Lambda role can do, with one gap. `ec2:CreateTags` is limited to the tag keys
+  `drs-fsxn:mode` and `drs-fsxn:host` and to instances that carry `AWSElasticDisasterRecoveryManaged=drs.amazonaws.com`
+  (verified on a live drill instance, #52), so the role cannot put `drs-fsxn:host` on an ordinary instance.
+  `ec2:ModifyNetworkInterfaceAttribute` cannot be limited by tag: the network interface of a recovery instance
+  carries no tags at all (verified), so it stays on all resources and the B-22 rule below is enforced by code, not by IAM.
 - `verify_sessions` sees an IQN other than the assigned one: the instance is re-isolated and the action fails.
 - A failure only ever isolates DRS recovery instances. Calls for a source or production instance are rejected
   (B-22). One deliberate exception: if the DRS lookup itself raises (throttling or an outage), the instance is

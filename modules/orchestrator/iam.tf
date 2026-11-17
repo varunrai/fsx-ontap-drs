@@ -43,10 +43,16 @@ data "aws_iam_policy_document" "lambda" {
     resources = ["*"]
   }
   statement {
-    # Tags are limited to the keys the Lambda writes. This does not limit which instance is tagged.
+    # Tags are limited to the keys the Lambda writes, and to instances DRS manages (a live drill
+    # instance carries AWSElasticDisasterRecoveryManaged=drs.amazonaws.com when the Lambda tags it).
     sid       = "Ec2DrTag"
     actions   = ["ec2:CreateTags"]
-    resources = ["*"]
+    resources = ["arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/AWSElasticDisasterRecoveryManaged"
+      values   = ["drs.amazonaws.com"]
+    }
     condition {
       test     = "ForAllValues:StringEquals"
       variable = "aws:TagKeys"
