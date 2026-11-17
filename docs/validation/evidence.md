@@ -11,19 +11,19 @@ unit-tested only.
 
 | ID | Gap | Closed by | Residual |
 |----|-----|-----------|----------|
-| G-01 | The DR instance logs in to **production** LUNs (the replica carries the source's iSCSI config) | Isolated SG at launch, reboot while isolated, unique IQN, `verify_sessions` gate (lab, 5 drills in 2 accounts; the early incident is L-17/L-18) | CHAP recommended (#22) |
-| G-02 | No fencing of the old source | Fail closed unless `allowFenceStop`; IQN rotation (T-19) | Fencing policy is a decision |
+| G-01 | The DR instance logs in to **production** LUNs (the replica carries the source's iSCSI config) | Isolated SG at launch, reboot while isolated, unique IQN, `verify_sessions` gate (lab, 5 drills in 2 accounts; the early incident is L-17/L-18) | #22 |
+| G-02 | No fencing of the old source | Fail closed unless `allowFenceStop`; IQN rotation (T-19) | #81 |
 | G-03 | Same IQN on source and DR instance | Drill IQN, recovery IQN rotation (T-05, T-19b) | |
 | G-04 | DRS replicates the iSCSI disks | Agent `--devices \\?\PhysicalDrive<n>`: one disk (T-02) | |
 | G-05 | Wrong drill/recovery detection | Mode from `isDrill` plus `initiatedBy`, re-derived per step, fail closed (T-06) | |
 | G-06 | Applications start before LUNs | Services restarted after attach (T-07) | Decide per workload |
-| G-07 | Reachability of iSCSI, ONTAP management and SSM from the DR AZ | Route-table and NAT design (T-08) | See L-3, L-33; endpoints in #26 |
+| G-07 | Reachability of iSCSI, ONTAP management and SSM from the DR AZ | Route-table and NAT design (T-08) | #26 (L-3, L-33) |
 | G-08 | Drill I/O load on production | QoS cap on clones (T-09) | Tune the cap |
 | G-09 | Multi-volume crash consistency | Consistency-group snapshot, fail closed without one (T-10) | |
 | G-10 | Windows disk state and drive letters | Online and writable, letters restored (T-11) | |
-| G-11 | Drill identity conflicts (hostname, AD, DNS) | Isolated, iSCSI-only SG, DNS registration off (T-12) | Drills have no AD |
-| G-12 | DRS point in time vs ONTAP snapshot | `snapshotSelection=matchDrsPit`, single-volume hosts (unit) | T-13 never run in the lab |
-| G-13 | ONTAP credential handling | Secret readable only by the Lambda (T-14) | TLS, rotation (#24); orchestrator stays on `fsxadmin` (README) |
+| G-11 | Drill identity conflicts (hostname, AD, DNS) | Isolated, iSCSI-only SG, DNS registration off (T-12) | #82 |
+| G-12 | DRS point in time vs ONTAP snapshot | `snapshotSelection=matchDrsPit`, single-volume hosts (unit) | #80 |
+| G-13 | ONTAP credential handling | Secret readable only by the Lambda (T-14) | #24, #83 |
 | G-14 | Orphaned clones and snapshots | Teardown on termination plus a daily sweep (T-15) | |
 | G-15 | FSxN capacity used by clones | Thin clones (T-16) | Monitor SSD and snapshot space |
 | G-16 | MPIO during FSxN HA failover | ALUA failover, 0 errors (T-18) | |
@@ -32,14 +32,14 @@ unit-tested only.
 | G-19 | Failback | Reverse replication, boot disk only (T-21) | |
 | G-20 | Region or FSxN-level failure | Out of scope: Multi-AZ covers AZ loss only | |
 | G-21 | Concurrency, retries, idempotency | Retries exercised; a recovery ends a running drill (L-21) | |
-| G-22 | Audit evidence | SNS plus CloudWatch logs | S3 report (#27) |
+| G-22 | Audit evidence | SNS plus CloudWatch logs | #27 |
 | G-23 | Old source returns after failover | IQN rotation removes its LUN access (T-19c, T-20) | |
 | G-24 | DR instance reboot loses disks | Persistent logins with the unique IQN (T-27) | |
 | G-25 | One launch template for drill and recovery | Isolated SG at launch, Lambda opens the right SG after re-deriving mode | |
-| G-26 | Post-launch permissions | Recovery profile may start only the attach Automation (L-27) | T-17c never run |
+| G-26 | Post-launch permissions | Recovery profile may start only the attach Automation (L-27) | #80 |
 | G-27 | Drill replica overwrites production state | No guest-written state; the Lambda writes the host record | |
 | G-28 | Undocumented `DYNAMIC` value | Replaced by the trigger (L-11) | |
-| G-29 | Account governance stops untagged instances | Tags managed in Terraform (`extra_tags`, L-20) | Check customer policies |
+| G-29 | Account governance stops untagged instances | Tags managed in Terraform (`extra_tags`, L-20) | #25 |
 | G-30 | Stale ONTAP sessions block recovery | Sessions of stopped hosts ignored (L-22, L-34) | |
 | G-31 | Failback replicates the iSCSI LUNs | Reinstall the agent boot-disk-only before the failback launch (L-23) | |
 
