@@ -31,6 +31,8 @@ def read_string(src, i):
             buf.append(src[j:j + 2]); j += 2; continue
         if ch == '"':
             return "".join(buf), j + 1
+        if src.startswith(("$${", "%%{"), j):  # HCL escapes for a literal ${ / %{: not an interpolation
+            buf.append(src[j:j + 3]); j += 3; continue
         if src.startswith(("${", "%{"), j):
             depth, k = 1, j + 2
             while depth:
@@ -93,15 +95,16 @@ def lint(path):
         bad("MISSING", "status_page_iam.tf is missing (%s)" % path); return
     try:
         toks = tokenize(open(path, encoding="utf-8").read())
-    except Err as e:
+    except (Err, UnicodeDecodeError) as e:
         bad("UNPARSEABLE", str(e)); return
 
     # Constructs that can carry actions the literal extraction would not see.
     for k, (t, v) in enumerate(toks):
         if t == "I" and v in FORBIDDEN:
             bad("FORBIDDEN_" + v, "forbidden construct %s (actions must be literal lists)" % v)
-        if t == "S" and v in ("Action", "NotAction"):
-            bad("FORBIDDEN_" + v, 'forbidden quoted key "%s"' % v)
+        if t == "S" and "Action" in v:  # quoted JSON key or a literal JSON policy string
+            code = "NotAction" if "NotAction" in v else "Action"
+            bad("FORBIDDEN_" + code, "string containing %s (literal policy JSON?): %r" % (code, v[:60]))
         if (t, v) == ("P", "<") and k + 1 < len(toks) and toks[k + 1] == ("P", "<"):
             bad("FORBIDDEN_heredoc", "heredoc (<<) is forbidden")
 
@@ -159,6 +162,40 @@ def lint(path):
                      for k in range(len(toks) - 1))
     vpc_ok = has_attach and any(a and a.endswith(VPC) for a in arns)
     ok("AWSLambdaVPCAccessExecutionRole attached") if vpc_ok else bad("VPC_ATTACH_MISSING", "AWSLambdaVPCAccessExecutionRole attachment missing")
+
+    # Every `policy =` of an IAM policy resource must be exactly data.aws_iam_policy_document.<name>[<idx>].json.
+    k = 0
+    while k < len(toks) - 3:
+        if toks[k] == ("I", "resource") and toks[k + 1] in (("S", "aws_iam_role_policy"), ("S", "aws_iam_policy")) \
+                and toks[k + 3] == ("P", "{"):
+            depth, m, seen = 1, k + 4, False
+            while m < len(toks) and depth:
+                if toks[m] == ("P", "{"):
+                    depth += 1
+                elif toks[m] == ("P", "}"):
+                    depth -= 1
+                elif toks[m] == ("I", "policy") and m + 1 < len(toks) and toks[m + 1] == ("P", "="):
+                    seen = True
+                    ref = toks[m + 2:m + 7]
+                    n = m + 7
+                    good = len(ref) == 5 and ref[:3] == [("I", "data"), ("P", "."), ("I", "aws_iam_policy_document")] \
+                        and ref[3] == ("P", ".") and ref[4][0] == "I"
+                    if good and toks[n:n + 1] == [("P", "[")]:  # optional [index]
+                        while n < len(toks) and toks[n] != ("P", "]"):
+                            n += 1
+                        n += 1
+                    good = good and toks[n:n + 2] == [("P", "."), ("I", "json")] and \
+                        (n + 2 >= len(toks) or toks[n + 2][0] == "I" or toks[n + 2] == ("P", "}"))
+                    if not good:
+                        bad("POLICY_NOT_DATA_JSON", "policy of %s is not data.aws_iam_policy_document.<name>.json" % toks[k + 2][1])
+                m += 1
+            if not seen:
+                bad("POLICY_NOT_DATA_JSON", "%s has no policy attribute" % toks[k + 2][1])
+            k = m
+        else:
+            k += 1
+    if rc == 0:
+        ok("every IAM policy comes from an aws_iam_policy_document")
 
     # IAM resource types used.
     res = sorted({toks[k + 1][1] for k in range(len(toks) - 1)
@@ -226,6 +263,8 @@ A='"fsx:DescribeFileSystems"'
 inj() { echo "s/$A/$A, $1/"; }  # add one more literal action next to the fsx one
 doc() { printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    actions   = %s\n    resources = ["*"]\n  }\n}\n' "$1"; }
 
+accept "literal dollar-escape string" 's|sid       = "DrsRead"|sid       = "$${literal}" # "|'
+accept "literal percent-escape string" 's|sid       = "DrsRead"|sid       = "%%{literal}" # "|'
 accept "trailing comments with brackets and quotes" 's|'"$A"',|'"$A"', # see [1] "ec2:RunInstances" // x /* y|'
 mutant "action sts:AssumeRole"               STS_ACTION      "" "$(inj '"sts:AssumeRole"')"
 mutant "action ssm:StartAutomationExecution" MUTATING        "" "$(inj '"ssm:StartAutomationExecution"')"
@@ -257,6 +296,49 @@ mutant "actions = local.x"      NONLITERAL_ACTIONS   "$(doc 'local.x')"
 mutant "actions = var.x"        NONLITERAL_ACTIONS   "$(doc 'var.x')"
 mutant "comment bracket truncation (repro 1)" NOT_ALLOWLISTED "$(printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    actions = [\n      "fsx:DescribeFileSystems", # see [1]\n      "ec2:RunInstances",\n    ]\n    resources = ["*"]\n  }\n}')"
 mutant "block comment bracket"  NOT_ALLOWLISTED      "$(printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    actions = [\n      "fsx:DescribeFileSystems", /* ] */\n      "ec2:RunInstances",\n    ]\n    resources = ["*"]\n  }\n}')"
+read -r -d '' ESC1 <<'EOT'
+data "aws_iam_policy_document" "y" {
+  statement {
+    sid = "$${" # "
+    actions = ["ec2:RunInstances"]
+    resources = ["*"]
+    # }"
+  }
+}
+EOT
+read -r -d '' ESC2 <<'EOT'
+data "aws_iam_policy_document" "y" {
+  statement {
+    sid = "%%{" # "
+    actions = ["ec2:RunInstances"]
+    resources = ["*"]
+    # }"
+  }
+}
+EOT
+mutant "hidden by dollar-escape string (round 3)"  NOT_ALLOWLISTED "$ESC1"
+mutant "hidden by percent-escape string (round 3)" NOT_ALLOWLISTED "$ESC2"
+read -r -d '' POL <<'EOT'
+resource "aws_iam_role_policy" "x" {
+  name   = "x"
+  role   = aws_iam_role.status[0].id
+  policy = POLVALUE
+}
+EOT
+read -r -d '' JSONPOL <<'EOT'
+resource "aws_iam_role_policy" "x" {
+  name   = "x"
+  role   = aws_iam_role.status[0].id
+  policy = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"*\"}]}"
+}
+EOT
+mutant "literal JSON policy string"  FORBIDDEN_Action      "$JSONPOL"
+mutant "policy = var.p"              POLICY_NOT_DATA_JSON   "${POL/POLVALUE/var.p}"
+mutant "policy = other data source"  POLICY_NOT_DATA_JSON   "${POL/POLVALUE/data.aws_caller_identity.current.json}"
+mutant "policy = doc without .json"  POLICY_NOT_DATA_JSON   "${POL/POLVALUE/data.aws_iam_policy_document.status[0].arn}"
+mutant "policy = doc json plus attr" POLICY_NOT_DATA_JSON   "${POL/POLVALUE/data.aws_iam_policy_document.status[0].json.x}"
+mkdir -p "$T/invalid utf8"; cp "$REAL" "$T/invalid utf8/status_page_iam.tf"; printf '\n# \377\376\n' >> "$T/invalid utf8/status_page_iam.tf"
+reject "invalid utf8" UNPARSEABLE
 mutant "list of local (repro 2a)"      LIST_ELEMENT "$(doc '[local.extra]')"
 mutant "string then var (repro 2b)"    LIST_ELEMENT "$(doc '["fsx:DescribeFileSystems", var.x]')"
 mutant "for expression (repro 2c)"     LIST_ELEMENT "$(doc '[for a in var.x : a]')"
