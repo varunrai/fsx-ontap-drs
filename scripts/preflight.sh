@@ -9,7 +9,7 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
   --cg            consistency group name; checked in ONTAP to exist and contain every host volume
                   (otherwise discovered from ONTAP when available)
   --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries
-                  (default: the Terraform output svm_name when available, else unscoped)
+                  (default: the Terraform output svm_name when available, else the orchestrator's configured SVM)
   --iqn           host IQN (otherwise read from the instance over SSM)
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
 USAGE

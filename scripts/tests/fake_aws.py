@@ -25,7 +25,6 @@ def out(v):
     print(v if isinstance(v, str) else json.dumps(v))
 
 
-
 def ontap_body(st, path, params):
     """Canned ONTAP REST bodies in the real shapes (only the requested fields)."""
     if path.endswith("igroups"):
@@ -62,7 +61,7 @@ def preflight_facts(st, p):
             raise AssertionError("preflight_facts must only GET")
         post = patch = delete = records = _no
 
-    return gather(FakeOntap(), p.get("svm") or st.get("svm", ""), p["iqn"], p.get("consistencyGroup") or None)
+    return gather(FakeOntap(), p.get("svm") or st.get("configured_svm", "svm_cfg"), p["iqn"], p.get("consistencyGroup") or None)
 
 
 def main(argv):

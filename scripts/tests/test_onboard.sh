@@ -191,7 +191,8 @@ reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --svm
 reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_SVM=1" run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 0 && $(grep -c '"svm.name":"svm1"' "$LOG.ontap") -eq 4 ]] && ok "preflight: svm_name Terraform output is the default SVM" || bad "svm default (rc=$RC)"
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
-! grep -q 'svm.name' "$LOG" "$LOG.ontap" && ok "preflight: no SVM known, queries unscoped" || bad "unscoped"
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svm_cfg"' "$LOG.ontap") -eq 4 ]] && ! grep -q 'svm.name' "$LOG" \
+  && ok "preflight: no --svm and no Terraform output: the Lambda scopes to its configured SVM" || bad "configured SVM default (rc=$RC)"
 
 # Invalid LIF addresses never reach PowerShell
 reset "$(jq -c '.lif_addrs = ["198.51.100.10", "1.2.3.4; Remove-Item C:\\", "256.1.1.1"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa

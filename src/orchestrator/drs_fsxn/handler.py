@@ -92,6 +92,9 @@ def lambda_handler(event, context):
             iqn = event.get("iqn")
             if not isinstance(iqn, str) or not iqn.strip():
                 raise ValueError("preflight_facts needs a non-empty 'iqn'")
+            for field in ("svm", "consistencyGroup"):
+                if event.get(field) is not None and not isinstance(event[field], str):
+                    raise ValueError(f"preflight_facts: '{field}' must be a string")
             return gather_preflight_facts(orch.ontap, event.get("svm") or orch.cfg.svm, iqn,
                                           event.get("consistencyGroup") or None)
         raise ValueError(f"unknown action '{action}'")

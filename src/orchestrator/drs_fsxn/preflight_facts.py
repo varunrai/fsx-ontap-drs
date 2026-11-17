@@ -6,8 +6,6 @@ shapes them; each category is gathered independently so one failure leaves only 
 """
 import re
 
-import sys
-
 _OCTET = r"(?:0|[1-9][0-9]{0,2})"
 _IPV4 = re.compile(rf"{_OCTET}(?:\.{_OCTET}){{3}}")
 
