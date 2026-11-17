@@ -172,6 +172,10 @@ anything else passes through unchanged. Values the collector emits that are **no
 - drive labels
 - availability zones and QoS policy names
 - other AWS id types, such as `snap-`, `eni-`, `vpc-` and `ami-`
+- IPv6 addresses, and EC2-default host names that encode a private IP (`ip-10-...`)
+- identifiers glued to an underscore or another prefix (for example `acct_<12 digits>` or `pre-i-<hex>`), and
+  uppercase ids
+- consistency-group names and the clone volume host field
 
 If any of these is sensitive for the people who might get the link, do **not** enable the hosted page until the
 authentication phase (S-6).
@@ -182,6 +186,8 @@ Other rules:
   text can contain names that masking cannot recognise. The local server still shows full errors.
 - The masking key is derived from the read-only ONTAP secret. Rotating that secret changes every mask, which is
   harmless.
+- The Lambda caches the ONTAP secret per warm execution environment, so after rotating it ONTAP shows
+  "unavailable" (and masks change) until the environment is recycled: redeploy or wait for a cold start.
 
 ### Preview the redacted page locally
 
@@ -190,7 +196,8 @@ python3 status-page/server.py --redact
 ```
 
 `--redact` applies the same masking to live output on your machine, with a fixed local key, so you can check
-what a viewer of the hosted page would see before enabling it.
+what a viewer of the hosted page would see before enabling it. The preview key is fixed and public, so its masked
+IPv4 addresses can be reversed: do not share preview output.
 
 ## Roadmap
 

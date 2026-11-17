@@ -189,21 +189,105 @@ class OntapGetTest(unittest.TestCase):
         seen = {}
 
         class StubClient:
-            def __init__(self, host, username, password, verify_tls=False, connect_wait=150):
+            def __init__(self, host, username, password, verify_tls=False, timeout=30, connect_wait=150):
                 seen.update(host=host, username=username, password=password, verify_tls=verify_tls,
-                            connect_wait=connect_wait)
+                            timeout=timeout, connect_wait=connect_wait)
 
         fake_mod = mock.Mock(OntapClient=StubClient)
         env = {"STATUS_ONTAP_SECRET_ARN": "arn:fake:secret", "ONTAP_HOST": "ontap.example.invalid",
                "ONTAP_VERIFY_TLS": "false"}
         with mock.patch.dict(os.environ, env), mock.patch.dict(sys.modules, {"ontap": fake_mod}):
-            cli = cli_for(FakeSession(secretsmanager=sm), ontap_connect_wait=7)
+            cli = cli_for(FakeSession(secretsmanager=sm), ontap_connect_wait=7, ontap_timeout=4)
             self.assertIsInstance(cli._default_ontap_factory(), StubClient)
             cli.secret_bytes()
         self.assertEqual(seen, {"host": "ontap.example.invalid", "username": "fsxadmin", "password": "pw-fake",
-                                "verify_tls": False, "connect_wait": 7})
+                                "verify_tls": False, "timeout": 4, "connect_wait": 7})
         self.assertEqual(len(sm.calls), 1)  # factory and secret_bytes share one fetch
         self.assertEqual(sm.calls[0][1], {"SecretId": "arn:fake:secret"})
+
+
+    def test_default_factory_bounds_ontap_wait_below_lambda_timeout(self):
+        sm = FakeClient(responses={"get_secret_value": {"SecretString": json.dumps(
+            {"username": "u", "password": "p"})}})
+        seen = {}
+
+        class StubClient:
+            def __init__(self, host, username, password, **kw):
+                seen.update(kw)
+
+        env = {"STATUS_ONTAP_SECRET_ARN": "arn:fake:secret", "ONTAP_HOST": "ontap.example.invalid"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.dict(sys.modules, {"ontap": mock.Mock(OntapClient=StubClient)}):
+            cli_for(FakeSession(secretsmanager=sm))._default_ontap_factory()
+        self.assertEqual((seen["timeout"], seen["connect_wait"]), (10, 20))
+        # worst case: last attempt starts just before connect_wait runs out
+        self.assertLess(seen["connect_wait"] + seen["timeout"], 60)
+
+    def test_ontap_failure_leaves_other_sources_intact_in_fetch_raw(self):
+        import collector
+
+        class Down(Exception):
+            pass
+
+        def empty(op, key):
+            return FakeClient(pages={op: [{key: []}]})
+        session = FakeSession(
+            ssm=FakeClient(pages={"get_parameters_by_path": [{"Parameters": []}],
+                                  "describe_automation_executions": [{"AutomationExecutionMetadataList": []}]}),
+            drs=FakeClient(pages={"describe_source_servers": [{"items": [{"sourceServerID": "s-fake"}]}],
+                                  "describe_recovery_instances": [{"items": []}],
+                                  "describe_jobs": [{"items": []}]}),
+            fsx=FakeClient(responses={"describe_file_systems": {"FileSystems": [{"FileSystemId": "fs-fake"}]}}),
+            cloudwatch=empty("get_metric_data", "MetricDataResults"),
+            ec2=FakeClient(pages={"describe_instances": [{"Reservations": []}],
+                                  "describe_volumes": [{"Volumes": []}],
+                                  "describe_subnets": [{"Subnets": []}]}))
+        cli = cli_for(session, ontap_factory=lambda: FakeOntap(fail=Down("timed out")))
+        cfg = {"region": "ap-southeast-1", "fsxId": "fs-fake", "svm": "svm1", "paramPrefix": "/p",
+               "automationDoc": "doc", "securityGroups": {}}
+        raw = collector.fetch_raw(cli, cfg, dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.assertEqual(len(raw["errors"]), 1)
+        self.assertTrue(raw["errors"][0].startswith("ontap: "))
+        self.assertIn("timed out", raw["errors"][0])
+        self.assertEqual(raw["sourceServers"][0]["sourceServerID"], "s-fake")
+        self.assertEqual(raw["fileSystem"]["FileSystemId"], "fs-fake")
+
+
+class BotoConfigTest(unittest.TestCase):
+    def test_own_session_clients_get_timeouts_and_retries(self):
+        created = []
+
+        class Cfg:
+            def __init__(self, **kw):
+                self.kw = kw
+
+        class Sess:
+            def __init__(self, region_name=None):
+                self.region = region_name
+
+            def client(self, name, **kw):
+                created.append((name, kw))
+                return FakeClient()
+
+        boto3 = mock.Mock()
+        boto3.session.Session = Sess
+        botocore_config = mock.Mock(Config=Cfg)
+        mods = {"boto3": boto3, "botocore": mock.Mock(config=botocore_config), "botocore.config": botocore_config}
+        with mock.patch.dict(sys.modules, mods):
+            aws_boto.BotoCli("ap-southeast-1")._client("ssm")
+        (name, kw), = created
+        self.assertEqual(name, "ssm")
+        self.assertEqual(kw["config"].kw, {"connect_timeout": 5, "read_timeout": 15,
+                                           "retries": {"max_attempts": 3, "mode": "standard"}})
+
+    def test_injected_session_gets_no_config(self):
+        class Sess:
+            def client(self, name, **kw):
+                self.kw = kw
+                return FakeClient()
+        sess = Sess()
+        cli_for(sess)._client("ssm")
+        self.assertEqual(sess.kw, {})
 
 
 class SecretBytesTest(unittest.TestCase):

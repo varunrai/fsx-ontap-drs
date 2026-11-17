@@ -138,10 +138,11 @@ Read-only, guarded by `scripts/tests/test_status_page_iam.sh`: `drs:DescribeSour
 `redact.py` runs every string in the status (alert and event text included) through its masking patterns before it leaves the Lambda. Redaction is **pattern-based and not exhaustive**: anything that does not match a pattern passes through.
 - **Masked:** IPs (as `10.255.x.x`), IQNs, EC2 instance / EBS volume / security group / subnet / FSx file system / DRS source server and job ids, FSx node names, `drl_` clone-name ids, account ids, ARNs, and SSM automation execution ids. Masks are deterministic (HMAC), so the page still matches the same id across fields.
 - **Visible:** host names, states, health, replication lag, sizes and usage, metrics, volume names and parent volume names.
-- **Not masked (residual):** LUN serial numbers, the SVM name, LIF names, the FSx file system `Name` tag and EC2 instance `Name` tags, drive labels, igroup and LUN names, availability zones, QoS policy names, and other id types such as `snap-`, `eni-`, `vpc-` and `ami-`. If any of these is sensitive for your audience, do not enable the hosted page until the authentication phase (S-6).
+- **Not masked (residual):** LUN serial numbers, the SVM name, LIF names, the FSx file system `Name` tag and EC2 instance `Name` tags, drive labels, igroup and LUN names, availability zones, QoS policy names, and other id types such as `snap-`, `eni-`, `vpc-` and `ami-`, IPv6 addresses, EC2-default host names that encode a private IP (`ip-10-...`), identifiers glued to an underscore or another prefix (for example `acct_<12 digits>` or `pre-i-<hex>`), uppercase ids, consistency-group names and the clone volume host field. If any of these is sensitive for your audience, do not enable the hosted page until the authentication phase (S-6).
 - **Errors** are reduced to `<source>: unavailable` on the hosted page. The local server shows the full text.
 - The masking key is derived from the read-only ONTAP secret. Rotating the secret changes the masks, which is harmless.
-- Preview locally with `python3 server.py --redact` (fixed local key, same masking rules).
+- The Lambda caches the ONTAP secret per warm execution environment, so after rotating it ONTAP shows "unavailable" (and masks change) until the environment is recycled: redeploy or wait for a cold start.
+- Preview locally with `python3 server.py --redact` (same masking rules). It uses a fixed, public preview key, so its masked IPv4 addresses can be reversed: do not share preview output.
 
 ## Tests
 

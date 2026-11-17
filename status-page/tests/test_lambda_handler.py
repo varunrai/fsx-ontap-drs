@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -55,6 +56,31 @@ class ApiTest(HandlerCase):
         self.assertNotIn(FAKE_IP, resp["body"])
         self.assertNotIn(FAKE_ID, resp["body"])
         self.assertEqual(json.loads(resp["body"])["servers"][0]["count"], 3)
+
+    def test_source_errors_are_logged_but_not_served(self):
+        def produce():
+            return dict(fake_status(), errors=["fileSystem: AccessDenied for role xyz"])
+        with self.assertLogs("status-page", level="WARNING") as cm:
+            resp = self.handler(produce)(event("/api/status"), None)
+        self.assertEqual(resp["statusCode"], 200)
+        self.assertTrue(any("fileSystem" in line for line in cm.output))
+        self.assertNotIn("xyz", resp["body"])
+        self.assertNotIn("AccessDenied", resp["body"])
+        self.assertEqual(json.loads(resp["body"])["errors"], ["fileSystem: unavailable"])
+
+    def test_logged_error_entries_are_truncated(self):
+        def produce():
+            return dict(fake_status(), errors=["ontap: " + "x" * 1000])
+        with self.assertLogs("status-page", level="WARNING") as cm:
+            self.handler(produce)(event("/api/status"), None)
+        self.assertLess(len(cm.records[0].getMessage()), 330)
+
+    def test_module_logger_emits_info_access_lines(self):
+        self.assertEqual(lh.log.level, logging.INFO)
+        with self.assertLogs("status-page", level="INFO") as cm:
+            self.handler()(event("/api/status", query="token=abc"), None)
+        info = [r.getMessage() for r in cm.records if r.levelname == "INFO"]
+        self.assertEqual(info, ["GET api -> 200"])
 
     def test_api_status_200_json_content_type(self):
         resp = self.handler()(event("/api/status"), None)

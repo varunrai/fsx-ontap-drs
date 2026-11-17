@@ -26,6 +26,8 @@ import redact as redact_mod
 from aws_boto import BotoCli
 
 log = logging.getLogger("status-page")
+log.setLevel(logging.INFO)  # the Lambda runtime's root logger defaults to WARNING, which would hide the access lines
+_LOG_ENTRY_MAX = 300
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -95,7 +97,12 @@ def make_handler(produce, key, web_dir, ttl=30, clock=time.time, redact_fn=redac
         raise ValueError("redaction key must be non-empty bytes")
 
     def produce_redacted():
-        return json.dumps(redact_fn(_scrub_errors(produce()), key))
+        status = produce()
+        if isinstance(status, dict):
+            # full per-source detail goes to CloudWatch Logs (in-account); the open URL only gets "unavailable"
+            for entry in status.get("errors") or []:
+                log.warning("source failed: %s", str(entry)[:_LOG_ENTRY_MAX])
+        return json.dumps(redact_fn(_scrub_errors(status), key))
 
     cache = collector.TtlCache(produce_redacted, ttl, clock=clock)
 

@@ -4,7 +4,11 @@
 arguments and returns the same JSON shapes; `ontap_get(requests)` reads ONTAP directly (the Lambda is in
 the VPC) instead of going through the orchestrator Lambda. Read-only: only the pairs in `_OPS` exist.
 
-boto3 and the ONTAP client are imported lazily, so tests and the local server need neither.
+boto3, botocore and the ONTAP client are imported lazily, so tests and the local server need none of them.
+
+Timeouts: every boto3 client gets connect 5 s / read 15 s / 3 standard attempts, and ONTAP is tried for at
+most `ontap_connect_wait` s (20), each attempt capped at `ontap_timeout` s (10), so the ONTAP read finishes
+in about 30 s at worst, well inside the Lambda's 60 s timeout.
 """
 
 import datetime as dt
@@ -95,10 +99,12 @@ def _merge_pages(pages):
 
 
 class BotoCli:
-    def __init__(self, region, session=None, ontap_factory=None, ontap_connect_wait=20):
+    def __init__(self, region, session=None, ontap_factory=None, ontap_connect_wait=20, ontap_timeout=10):
         self.region = region
         self.ontap_connect_wait = ontap_connect_wait
+        self.ontap_timeout = ontap_timeout
         self._session, self._clients = session, {}
+        self._config = None  # botocore Config, only built together with our own boto3 session
         self._ontap_factory = ontap_factory or self._default_ontap_factory
         self._lock = threading.RLock()
         self._secret = None
@@ -108,9 +114,15 @@ class BotoCli:
         with self._lock:  # called from the collector's worker threads; client creation is not thread-safe
             if self._session is None:
                 import boto3  # lazy: tests and the local server do not need boto3
+                from botocore.config import Config  # lazy, like boto3
+                self._config = Config(connect_timeout=5, read_timeout=15,
+                                      retries={"max_attempts": 3, "mode": "standard"})
                 self._session = boto3.session.Session(region_name=self.region)
             if service not in self._clients:
-                self._clients[service] = self._session.client(service)
+                if self._config is None:  # injected session (tests): no botocore needed
+                    self._clients[service] = self._session.client(service)
+                else:
+                    self._clients[service] = self._session.client(service, config=self._config)
             return self._clients[service]
 
     def call(self, service, op, *args):
@@ -142,7 +154,7 @@ class BotoCli:
         creds = json.loads(self.secret_bytes())
         return OntapClient(os.environ["ONTAP_HOST"], creds["username"], creds["password"],
                            verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() in ("1", "true", "yes"),
-                           connect_wait=self.ontap_connect_wait)
+                           timeout=self.ontap_timeout, connect_wait=self.ontap_connect_wait)
 
     def ontap_get(self, requests):
         """GET-only ONTAP reads: [{"path", "params"}] -> [response, ...] (an ONTAP error propagates)."""
