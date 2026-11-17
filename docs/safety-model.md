@@ -5,7 +5,7 @@ source server's iSCSI configuration. The design therefore assumes every launched
 until proven otherwise. The orchestrator fails closed: when a signal is missing or contradictory, it
 isolates and stops rather than guessing.
 
-IDs such as G-01, L-17 and T-19 refer to the lab evidence log in [validation/](./validation/README.md).
+IDs such as G-01, L-17 and T-19 refer to the lab evidence log in [validation/evidence.md](./validation/evidence.md).
 
 > **Do not modify or skip the reboot-while-isolated step of the post-launch trigger (L-17, L-18).**
 

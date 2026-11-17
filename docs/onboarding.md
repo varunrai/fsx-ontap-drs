@@ -12,6 +12,27 @@ For a throw-away environment in a fresh account use the [lab guide](./lab-guide.
 Everything is run from an operator machine with bash >= 4.4 (macOS ships 3.2: install a newer one), the AWS CLI,
 `jq`, Python 3 and Terraform (>= 1.5) installed and AWS credentials for the target account. The scripts reach the server through SSM Run Command.
 
+## Before you onboard
+
+Answer these with the customer first. Each answer decides something below; a **Stop** means this design does not
+fit and you should not continue.
+
+| # | Question | What the answer decides |
+|---|---|---|
+| 1 | Which workload runs on the server? | Crash consistency is all this gives (G-18). If the workload needs application-consistent snapshots: **Stop**. Services that must restart after the LUNs attach are handled by the attach step (G-06), so list them. |
+| 2 | How many servers, LUNs per server, LUNs per volume, total size? | Several volumes under one host need an ONTAP consistency group, or `preflight` fails. Boot-disk size sets the initial sync time (about 13 MB/s on a t3.large, L-26). |
+| 3 | What are the RTO and RPO? | A drill takes about 28 minutes, mostly DRS conversion and Windows boot (L-29). Each source reboot puts replication into rescan and degrades RPO (L-30). If the RTO is shorter than that: **Stop**. |
+| 4 | Is protection from a Region or FSxN-level failure in scope? | Multi-AZ covers AZ loss only (G-20). If yes: **Stop**. |
+| 5 | How often are drills run, and do they need AD, DNS or application clients? | Drills are isolated and have no AD (G-11). Smoke tests that need AD are not supported yet (#82). |
+| 6 | What production impact is acceptable during a drill? | Set `drill_qos_max_iops` and `drill_qos_max_mbps` in the module (G-08). The lab cap held clone writes at 50 MB/s for -13 % production IOPS. |
+| 7 | Is IP preservation required on recovery? | The recovery instance runs in the DR AZ subnet, so its IP differs from the source (this repository does not preserve it); plan a DNS update step in the recovery runbook. |
+| 8 | Is CHAP in use? How many sessions per target? Any WSFC or shared igroups? | WSFC or shared igroups: **Stop** (IQN rotation assumes one host per IQN). Two sessions per LIF are expected. CHAP for production initiators is not supported yet (#22). |
+| 9 | Which FSxN ONTAP version and snapshot policies? | Several volumes need a consistency-group snapshot (G-09). `snapshotSelection=matchDrsPit` works only on single-volume hosts and is untested live (#80). |
+| 10 | Who triggers a recovery? Is stopping the source EC2 automatically acceptable? | Decide who may set `allowFenceStop=true`; a real recovery fails closed without it (G-02, #81). |
+| 11 | May SSM run PowerShell as SYSTEM on the host and write under `C:\ProgramData\FsxnDr`? | The DRS agent install and the disk report need it. If not, install the agent by hand and skip the disk report. |
+| 12 | SSM and AWS APIs through NAT or VPC endpoints? May the Lambda run in the VPC? | NAT is the tested design; endpoints are an option (#26). The Lambda subnets must route to the FSxN management endpoint (G-07). |
+| 13 | Do governance or tagging policies stop or retag instances? | Pass the required tags with `extra_tags`. A policy that stops an untagged source stalls replication (L-20); see #25 for alarms. |
+
 ## Prerequisites
 
 **The server**

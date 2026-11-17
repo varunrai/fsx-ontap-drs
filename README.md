@@ -98,7 +98,7 @@ source server with the same `onboard.sh`.
 
 - **Validated in a lab before the repository refactor.** The solution (drills, real recovery including a
   network partition with the old source still running, failback, iSCSI path loss, FSxN HA failover under I/O)
-  was exercised in two AWS accounts. The evidence log is in [docs/validation/](docs/validation/).
+  was exercised in two AWS accounts. The evidence log is in [docs/validation/evidence.md](docs/validation/evidence.md).
 - **Post-refactor re-validation (2026-11) passed.** A first live run found defects; they were fixed, and a second
   run on the final code confirmed the fixes: `lab-up`, `onboard` (idempotent rerun), a drill, a real recovery
   (fencing the old source) and a clean `lab-down`. The record, the findings and what was not covered (status page
@@ -119,7 +119,7 @@ source server with the same `onboard.sh`.
 - [docs/lab-guide.md](docs/lab-guide.md): the end-to-end lab
 - [docs/status-page.md](docs/status-page.md): the status page
 - [docs/cost.md](docs/cost.md): what costs money
-- [docs/validation/](docs/validation/README.md): status, open items and the evidence from the lab validation
+- [docs/validation/evidence.md](docs/validation/evidence.md): the evidence from the lab validation; open work is in the [issues](https://github.com/varunrai/fsx-ontap-drs/issues)
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 
 ## License
