@@ -37,14 +37,14 @@ cd terraform && terraform destroy
 # afterwards: delete DRS-tagged EBS volumes/snapshots left behind (tag AWSElasticDisasterRecoveryManaged)
 ```
 
-Unit tests: `python3 -m unittest discover -s lambda/tests` (49), `python3 -m unittest discover -s status-page/tests` (15)
-and `Invoke-Pester guest/tests` (15).
+Unit tests: `python3 -m unittest discover -s src/orchestrator/tests` (68), `python3 -m unittest discover -s status-page/tests` (83),
+`python3 -m unittest discover -s src/onboarding/tests` (40) and `Invoke-Pester src/guest/tests` (15).
 
 ## 2. Status
 
 | Test | What | Gaps | Status | Evidence |
 |------|------|------|--------|----------|
-| T-00 | Unit tests, `terraform validate`, SSM docs render | all | ✅ | 49 Lambda + 15 status-page Python, 15 Pester |
+| T-00 | Unit tests, `terraform validate`, SSM docs render | all | ✅ | 68 orchestrator + 83 status-page + 40 onboarding Python, 15 Pester |
 | T-01 | Lab baseline (LIFs, MPIO, sessions, host record) | — | ✅ | 2 LIFs, 4 sessions, 2 MPIO disks, D:/E: |
 | T-02 | DRS replicates only the boot disk | G-04 | ✅ | 1 disk with `\\?\PhysicalDrive0` (L-6); still 1 disk after 3 source reboots (each triggers a ~8 min RESCAN, L-30) |
 | T-03 | Drill never reaches production iSCSI | G-01 | ✅ | Drills 5–7: only `drill-<id>` IQNs from DR subnet |
@@ -127,3 +127,4 @@ Either needs a fresh drill, which terminates a running recovery instance of the 
 | 2026-11-15 | T-20 | ✅ | Partitioned running source: fail closed while ONTAP listed its sessions (~12 min); then IQN rotation without stop; after heal the old source sees 0 LUNs. Status page shows it FENCED with a "stop it" warning |
 | 2026-11-15 | T-27/T-17d recovery | ✅ | Recovery reboot: recovery IQN, D:/E: + data back, trigger not re-run |
 | 2026-11-15 | T-13, T-17c | not run | T-13 needs a single-volume host; T-17c a separate restricted IAM identity. Any further drill would terminate the recovery instance (L-21) |
+| 2026-11-17 | Hosted status page | ✅ | Verified on a lab: routes, redaction and structure match the local server; read-only SVM-scoped ONTAP user works. See [run 3](revalidation-2026-11.md#run-3-hosted-status-page-on-a-lab-2026-11-17) |
