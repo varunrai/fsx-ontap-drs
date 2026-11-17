@@ -12,6 +12,7 @@ Actions (event["action"]):
   lab_cleanup     - lab only (ENABLE_LAB_ACTIONS=true): delete the consistency group before `terraform destroy`
   inspect         - test helper: iSCSI LIFs/sessions and drill resources
   ontap_get       - read-only ONTAP REST GET (single or batched) for diagnostics and the status page
+  preflight_facts - read-only ONTAP facts for the onboarding preflight (LUNs, volumes, consistency group, iSCSI LIFs)
 
 EventBridge "EC2 Instance State-change Notification" events are mapped to teardown.
 """
@@ -23,6 +24,7 @@ import traceback
 from .aws import AwsAdapter
 from .logic import FailClosed, SafetyError
 from .ontap import OntapClient
+from .preflight_facts import gather as gather_preflight_facts
 from .workflows import Config, Orchestrator
 
 
@@ -86,6 +88,12 @@ def lambda_handler(event, context):
             if "requests" in event:
                 return [orch.ontap.get(r["path"], **r.get("params", {})) for r in event["requests"]]
             return orch.ontap.get(event["path"], **event.get("params", {}))
+        if action == "preflight_facts":
+            iqn = event.get("iqn")
+            if not isinstance(iqn, str) or not iqn.strip():
+                raise ValueError("preflight_facts needs a non-empty 'iqn'")
+            return gather_preflight_facts(orch.ontap, event.get("svm") or orch.cfg.svm, iqn,
+                                          event.get("consistencyGroup") or None)
         raise ValueError(f"unknown action '{action}'")
     except (FailClosed, SafetyError) as e:
         orch.aws.notify(orch.cfg.sns_topic, f"DRS-FSxN {action} FAILED CLOSED", f"{e}\n\n{traceback.format_exc()}")
