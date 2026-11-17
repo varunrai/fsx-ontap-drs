@@ -1,7 +1,7 @@
 # Plan – Drill-aware DRS post-launch action for FSxN iSCSI LUNs
 
 > Built, reviewed and lab-validated in two accounts before the repository refactor, and re-validated live after it
-> (2026-11). Evidence, findings and open items: [validation/](./validation/README.md).
+> (2026-11). Evidence and findings: [validation/evidence.md](./validation/evidence.md). Open work: [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues).
 > The safety layers and mode detection (§3-4) also have their own page: [safety-model.md](./safety-model.md).
 
 ## 1. Scope
@@ -13,6 +13,7 @@
 | S3  | Native MPIO (MSDSM, ALUA) with two sessions to each of the two iSCSI LIFs (one per FSxN node / AZ)                              | Path loss and node failover tolerated (T-18) |
 | S4  | DRS replicates **only the boot disk** (agent `--devices`)                                                                       | 1 replicated disk, also after reboots (T-02) |
 | S5  | N LUNs across M volumes per server (multi-volume requires an ONTAP consistency group); one host per IQN, no WSFC/shared igroups | CG-consistent clones (T-10)                  |
+| S6  | **Not covered:** application-consistent snapshots (G-18), Region or FSxN-level failure (G-20), Linux guests | |
 
 ## 2. Why this works
 
@@ -195,12 +196,12 @@ sessions but not toward the server's file system (the library and `C:\ProgramDat
 
 | Phase | Deliverable                                                                             | Status                                                  |
 | ----- | --------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 0     | Customer answers ([validation README](./validation/README.md#questions-to-ask-a-customer-before-onboarding)) | open                                                    |
+| 0     | Customer answers ([onboarding guide](./onboarding.md#before-you-onboard)) | open                                                    |
 | 1     | Lab Terraform + bootstrap                                                               | ✅                                                      |
 | 2     | Verify DRS/ONTAP behaviour                                                              | ✅ (findings L-1…L-35)                                  |
 | 3     | Orchestrator, guest library, trigger, Automation                                        | ✅                                                      |
 | 4     | Drill end-to-end, production unaffected                                                 | ✅ drills 5–7                                           |
 | 5     | Recovery + fencing; failback                                                            | ✅ T-19, T-21                                           |
 | 6     | Resilience tests (partition, path loss, HA failover, reboots, consistency)              | ✅ all but T-13/T-17c                                   |
-| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                                      | open ([open items](./validation/README.md#open-items)) |
+| 6b    | Runbooks, alarms, CHAP, least-privilege ONTAP role                                      | open ([open issues](https://github.com/varunrai/fsx-ontap-drs/issues)) |
 | 7     | Optimize, publish as a standalone repository                                            | open                                                    |
