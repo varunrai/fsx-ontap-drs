@@ -101,6 +101,8 @@ def main(argv):
             out(IQN)
         elif "COMPUTERNAME" in text:
             out(HOST)
+        elif "Get-IscsiConnection" in text:
+            out(st.get("sessions", "2,2"))
         elif "Test-NetConnection" in text:
             out("True")
         else:
@@ -163,6 +165,10 @@ def main(argv):
             rc = 254
         else:
             out("drs-fsxn-orchestrator")
+    elif (svc, op) == ("ssm", "list-associations"):
+        out("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    elif (svc, op) == ("ssm", "start-associations-once"):
+        out({})
     elif (svc, op) == ("ssm", "get-parameters-by-path"):
         sub = opt(a, "--path").rsplit("/", 1)[1]
         out(" ".join(st.get("params", {}).get(sub, [])) or "None")

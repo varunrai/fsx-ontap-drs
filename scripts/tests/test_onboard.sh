@@ -159,6 +159,12 @@ reset "$(jq -c '.server_iid = ""' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
 [[ $RC -ne 0 ]] && no_mutations && grep -q 'no awsInstanceID hint' "$T/out" && ! grep -qi 'ambiguous' "$T/out" \
   && ok "source server without awsInstanceID: accurate message" || bad "no awsInstanceID (rc=$RC)"
 
+# #76: one session per LIF is reported (warn, not fail) and the disk report association is started once
+reset "$(jq -c '.sessions="1,1"' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 ]] && grep -q 'iscsi_sessions *WARN.*expects 2' "$T/out" && ok "preflight warns on 1 session per LIF" || bad "sessions warn (rc=$RC)"
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+grep -q '^ssm start-associations-once --association-ids' "$LOG" && ok "onboard.sh starts the DiskReport association once" || bad "association not started (rc=$RC)"
+
 # F-1: preflight against realistic ONTAP shapes (igroup by initiator, lun-maps by igroup name, no initiators in maps)
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 0 ]] && grep -q 'igroup_luns *PASS *2 LUN' "$T/out" && grep -q 'consistency_group *PASS *cg_app01' "$T/out" \
@@ -252,7 +258,9 @@ lambda invoke
 ssm describe-instance-information
 ssm get-command-invocation
 ssm get-parameter
-ssm send-command'
+ssm list-associations
+ssm send-command
+ssm start-associations-once'
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi

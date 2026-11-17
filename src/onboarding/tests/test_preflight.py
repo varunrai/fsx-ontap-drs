@@ -20,6 +20,7 @@ def healthy(**over):
         "volume_names": ["app01_data"],
         "consistency_group": None,
         "lif_reachable": [True, True],
+        "iscsi_sessions": [2, 2],
         "drs_agent_state": "CONTINUOUS",
     }
     facts.update(over)
@@ -115,7 +116,7 @@ class PreflightTest(unittest.TestCase):
         for key, bad in (("igroup_lun_count", True), ("lif_reachable", [True, "no"]), ("volume_names", "a"),
                          ("volume_names", [1, 2])):
             checks = preflight.evaluate(healthy(**{key: bad}))
-            self.assertEqual(len(checks), 8, key)
+            self.assertEqual(len(checks), 9, key)
             self.assertTrue(all(c.status in ("pass", "fail", "warn") for c in checks))
         self.assertEqual(get(preflight.evaluate(healthy(igroup_lun_count=True)), "igroup_luns").status, "warn")
         self.assertEqual(get(preflight.evaluate(healthy(lif_reachable=[True, "no"])), "lif_reachable").status, "warn")
@@ -147,7 +148,7 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(get(preflight.evaluate(healthy(fsx_deployment_type=5)), "fsx_multi_az").status, "fail")
 
     def test_non_dict_facts_do_not_raise(self):
-        self.assertEqual(len(preflight.evaluate([1])), 8)
+        self.assertEqual(len(preflight.evaluate([1])), 9)
 
     def _run(self, facts):
         env = dict(os.environ, PYTHONPATH=os.path.abspath(SRC))
@@ -159,6 +160,29 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("fsx_multi_az", p.stdout)
         self.assertEqual(self._run(healthy(fsx_deployment_type="SINGLE_AZ_1")).returncode, 1)
+
+class PreflightMessagesTest(unittest.TestCase):
+    def test_mpio_fail_names_the_fix(self):
+        c = get(preflight.evaluate(healthy(mpio_claimed=False)), "mpio_claimed")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("Enable-MSDSMAutomaticClaim -BusType iSCSI -Confirm:$false", c.detail)
+
+    def test_empty_iqn_hints_at_the_iscsi_service(self):
+        c = get(preflight.evaluate(healthy(host_iqn=None)), "host_iqn")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("Microsoft iSCSI service", c.detail)
+
+    def test_sessions_per_lif(self):
+        ok = get(preflight.evaluate(healthy(iscsi_sessions=[2, 2])), "iscsi_sessions")
+        self.assertEqual(ok.status, "pass")
+        one = get(preflight.evaluate(healthy(iscsi_sessions=[1, 1])), "iscsi_sessions")
+        self.assertEqual(one.status, "warn")
+        self.assertIn("expects 2", one.detail)
+        missing_lif = get(preflight.evaluate(healthy(iscsi_sessions=[2])), "iscsi_sessions")
+        self.assertEqual(missing_lif.status, "warn")
+        self.assertEqual(get(preflight.evaluate(healthy(iscsi_sessions=[])), "iscsi_sessions").status, "warn")
+        self.assertEqual(get(preflight.evaluate(healthy(iscsi_sessions=None)), "iscsi_sessions").status, "warn")
+        self.assertEqual(get(preflight.evaluate(healthy(iscsi_sessions=["x"])), "iscsi_sessions").status, "warn")
 
 
 if __name__ == "__main__":

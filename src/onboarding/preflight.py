@@ -11,6 +11,11 @@ Check = namedtuple("Check", "name status detail")
 
 MULTI_AZ = ("MULTI_AZ_1", "MULTI_AZ_2")
 MANUAL = "install the DRS agent manually (see docs) and re-run once the host is reachable"
+MPIO_FIX = ("run on the host: Install-WindowsFeature Multipath-IO (reboot), then "
+            "Enable-MSDSMAutomaticClaim -BusType iSCSI -Confirm:$false")
+IQN_FIX = ("host IQN not determined; start the Microsoft iSCSI service on the host "
+           "(Set-Service MSiSCSI -StartupType Automatic; Start-Service MSiSCSI) or pass --iqn")
+SESSIONS_PER_LIF = 2
 
 
 def _bad(name, what):
@@ -52,7 +57,7 @@ def evaluate(facts):
     elif mpio is True:
         out.append(Check("mpio_claimed", "pass", "MPIO claims iSCSI devices"))
     elif mpio is False:
-        out.append(Check("mpio_claimed", "fail", "MPIO is not claiming iSCSI devices"))
+        out.append(Check("mpio_claimed", "fail", f"MPIO is not claiming iSCSI devices; {MPIO_FIX}"))
     else:
         out.append(_unknown("mpio_claimed", "MPIO state"))
 
@@ -60,7 +65,7 @@ def evaluate(facts):
     if not _is_opt(iqn, str):
         out.append(_bad("host_iqn", "host IQN"))
     else:
-        out.append(Check("host_iqn", "pass", iqn) if iqn else _unknown("host_iqn", "host IQN"))
+        out.append(Check("host_iqn", "pass", iqn) if iqn else Check("host_iqn", "warn", IQN_FIX))
 
     luns = f.get("igroup_lun_count")
     if luns is not None and (isinstance(luns, bool) or not isinstance(luns, int)):
@@ -98,6 +103,20 @@ def evaluate(facts):
         out.append(Check("lif_reachable", "pass", f"{len(lifs)} LIF(s) reachable on 3260"))
     else:
         out.append(Check("lif_reachable", "fail", f"{lifs.count(False)} of {len(lifs)} iSCSI LIF(s) unreachable"))
+
+    sess = f.get("iscsi_sessions")  # connections per target address on the host, e.g. [2, 2]
+    if sess is not None and not (isinstance(sess, list) and all(isinstance(x, int) and not isinstance(x, bool) for x in sess)):
+        out.append(_bad("iscsi_sessions", "iSCSI session counts"))
+    elif sess is None:
+        out.append(_unknown("iscsi_sessions", "iSCSI sessions"))
+    elif not sess:
+        out.append(Check("iscsi_sessions", "warn", "the host has no iSCSI sessions; log in before onboarding"))
+    elif min(sess) < SESSIONS_PER_LIF or (isinstance(lifs, list) and lifs and len(sess) < len(lifs)):
+        out.append(Check("iscsi_sessions", "warn",
+                         f"sessions per LIF {sess}; the design expects {SESSIONS_PER_LIF} to every LIF "
+                         f"(log in again with -InitiatorPortalAddress set to the host IP, see onboarding.md)"))
+    else:
+        out.append(Check("iscsi_sessions", "pass", f"sessions per LIF {sess}"))
 
     st = f.get("drs_agent_state")
     if not _is_opt(st, str):

@@ -47,7 +47,7 @@ SSM_ONLINE=false
 [[ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INSTANCE" \
   --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)" == "Online" ]] && SSM_ONLINE=true
 
-MPIO=null HOSTNAME_HINT=""
+MPIO=null HOSTNAME_HINT="" SESS=null
 if [[ "$SSM_ONLINE" == true ]]; then
   log "guest facts over SSM"
   state="$(run_ps "$INSTANCE" "\$f = (Get-WindowsFeature Multipath-IO).Installed
@@ -56,6 +56,9 @@ if (Get-MSDSMSupportedHW | ? { \$_.VendorId -eq 'MSFT2005' -and \$_.ProductId -e
   [[ "$state" == "claimed" ]] && MPIO=true || { [[ -n "$state" ]] && MPIO=false; }
   [[ -n "$IQN" ]] || IQN="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" | tr -d '\r\n ' || true)"
   HOSTNAME_HINT="$(run_ps "$INSTANCE" '$env:COMPUTERNAME' | tr -d '\r\n ' || true)"
+  # connections per target address (the design expects 2 to each LIF); unknown when the query fails
+  sess="$(run_ps "$INSTANCE" '@(Get-IscsiConnection -ErrorAction SilentlyContinue | Group-Object TargetAddress | ForEach-Object { $_.Count }) -join ","' | tr -d '\r\n ' || true)"
+  if [[ "$sess" =~ ^[0-9]+(,[0-9]+)*$ ]]; then SESS="[$sess]"; elif [[ -z "$sess" ]]; then SESS="[]"; fi
 fi
 
 DRS=""
@@ -101,11 +104,11 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
 fi
 
 facts="$(jq -cn --arg dt "$DEPLOY" --argjson ssm "$SSM_ONLINE" --argjson mpio "$MPIO" --arg iqn "$IQN" \
-  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" --argjson lifs "$LIFS" --arg drs "$DRS" '{
+  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" --argjson lifs "$LIFS" --argjson sess "$SESS" --arg drs "$DRS" '{
     fsx_deployment_type: (if $dt == "" then null else $dt end), ssm_online: $ssm, mpio_claimed: $mpio,
     host_iqn: (if $iqn == "" then null else $iqn end), igroup_lun_count: $luns, volume_names: $vols,
     consistency_group: (if $cg == "" then null else $cg end),
-    consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs,
+    consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs, iscsi_sessions: $sess,
     drs_agent_state: (if $drs == "" then null else $drs end)}')"
 
 PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight <<<"$facts"

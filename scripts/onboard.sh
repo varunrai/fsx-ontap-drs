@@ -137,6 +137,17 @@ fi
 log "4/4 launch settings, launch template and post-launch trigger"
 bash "$SCRIPT_DIR/configure-drs.sh"
 
+# The DiskReport association runs every 30 minutes; run it once now so the disks parameter (drive letters,
+# status page) exists straight away. Best effort: a failure here never fails the onboarding.
+DR_ASSOC="$(aws ssm list-associations --query "Associations[?ends_with(Name, 'DiskReport')].AssociationId | [0]" --output text 2>/dev/null || true)"
+if [[ -n "$DR_ASSOC" && "$DR_ASSOC" != "None" ]]; then
+  aws ssm start-associations-once --association-ids "$DR_ASSOC" >/dev/null 2>&1 \
+    && log "disk report association started; the disks parameter appears within a few minutes" \
+    || log "could not start the disk report association (it runs on its own within 30 minutes)"
+else
+  log "no disk report association found (it runs every 30 minutes once the module is deployed)"
+fi
+
 if [[ "$DRILL" == true ]]; then
   log "first drill"
   bash "$SCRIPT_DIR/drs-test.sh" drill
