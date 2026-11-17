@@ -14,8 +14,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
-import time
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -58,17 +56,14 @@ def build_config(args):
 class Cache:
     def __init__(self, cfg, ttl):
         self.cfg, self.ttl = cfg, ttl
-        self.cli = collector.AwsCli(cfg["region"])
-        self.lock = threading.Lock()
-        self.value, self.at = None, 0.0
+        self.cli = collector.AwsCli(cfg["region"], function=cfg["function"])
+        self._cache = collector.TtlCache(self._produce, ttl)
+
+    def _produce(self):
+        return collector.build_status(collector.fetch_raw(self.cli, self.cfg), self.cfg)
 
     def get(self):
-        with self.lock:  # one collection at a time; concurrent requests share the result
-            if self.value is None or time.time() - self.at > self.ttl:
-                raw = collector.fetch_raw(self.cli, self.cfg)
-                self.value = collector.build_status(raw, self.cfg)
-                self.at = time.time()
-            return self.value
+        return self._cache.get()
 
 
 def make_handler(cache):

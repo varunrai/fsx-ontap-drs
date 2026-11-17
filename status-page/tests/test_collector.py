@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 
@@ -287,6 +288,65 @@ class AwsCliTest(unittest.TestCase):
         self.assertEqual(len(n), 1)
 
 
+class TtlCacheTest(unittest.TestCase):
+    def test_second_get_within_ttl_does_not_reproduce(self):
+        now, n = [100.0], []
+        cache = collector.TtlCache(lambda: (n.append(1), {"v": len(n)})[1], 15, clock=lambda: now[0])
+        self.assertEqual(cache.get(), {"v": 1})
+        now[0] += 14
+        self.assertEqual(cache.get(), {"v": 1})
+        self.assertEqual(len(n), 1)
+
+    def test_expired_ttl_reproduces(self):
+        now, n = [100.0], []
+        cache = collector.TtlCache(lambda: (n.append(1), {"v": len(n)})[1], 15, clock=lambda: now[0])
+        cache.get()
+        now[0] += 16
+        self.assertEqual(cache.get(), {"v": 2})
+        self.assertEqual(len(n), 2)
+
+    def test_concurrent_gets_share_one_production(self):
+        n, results = [], []
+
+        def produce():
+            n.append(1)
+            time.sleep(0.05)
+            return {"v": 1}
+
+        cache = collector.TtlCache(produce, 15)
+        threads = [threading.Thread(target=lambda: results.append(cache.get())) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(n), 1)
+        self.assertEqual(results, [{"v": 1}] * 8)
+
+    def test_exception_not_cached(self):
+        calls = []
+
+        def produce():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return {"ok": True}
+
+        cache = collector.TtlCache(produce, 15)
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            cache.get()
+        self.assertEqual(cache.get(), {"ok": True})
+
+
+class AwsCliOntapGetTest(unittest.TestCase):
+    def test_ontap_get_invokes_function_with_action(self):
+        cli = collector.AwsCli("r", function="orch-fn")
+        seen = []
+        cli.invoke = lambda fn, payload: (seen.append((fn, payload)), [{"records": []}])[1]
+        reqs = [{"path": "/x", "params": {"a": 1}}]
+        self.assertEqual(cli.ontap_get(reqs), [{"records": []}])
+        self.assertEqual(seen, [("orch-fn", {"action": "ontap_get", "requests": reqs})])
+
+
 class FetchRawTest(unittest.TestCase):
     def test_one_failing_source_is_reported_not_fatal(self):
         class Cli:
@@ -296,17 +356,20 @@ class FetchRawTest(unittest.TestCase):
                 return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
                         "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
 
-            def invoke(self, function, payload):
-                self.payload = payload
-                return [{"records": [{"n": i}]} for i in range(len(payload["requests"]))]
+            def ontap_get(self, requests):
+                self.requests = requests
+                return [{"records": [{"n": i}]} for i in range(len(requests))]
 
         cli = Cli()
         raw = collector.fetch_raw(cli, CFG, NOW)
         self.assertEqual(len(raw["errors"]), 1)
         self.assertIn("jobs: AccessDenied", raw["errors"][0])
         # one batched GET-only invocation, results split back per ONTAP resource
-        self.assertEqual(cli.payload["action"], "ontap_get")
+        self.assertEqual(len(cli.requests), 6)
+        self.assertTrue(all(set(r) == {"path", "params"} for r in cli.requests))
         self.assertEqual(raw["lifs"], [{"n": 0}])
+        for key in ("sessions", "volumes", "igroups"):
+            self.assertIn(key, raw)
         self.assertEqual(raw["luns"], [{"n": 4}])
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 
