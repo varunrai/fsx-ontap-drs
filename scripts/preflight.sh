@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Preflight for an existing Windows iSCSI server before onboarding.
-# Gathers facts (AWS CLI, SSM, optional Lambda ontap_get) and hands them to onboarding.preflight.
+# Gathers facts (AWS CLI, SSM, optional Lambda preflight_facts) and hands them to onboarding.preflight.
 usage() {
   cat <<USAGE
 Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <r>]
@@ -9,7 +9,7 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
   --cg            consistency group name; checked in ONTAP to exist and contain every host volume
                   (otherwise discovered from ONTAP when available)
   --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries
-                  (default: the Terraform output svm_name when available, else unscoped)
+                  (default: the Terraform output svm_name when available, else the orchestrator's configured SVM)
   --iqn           host IQN (otherwise read from the instance over SSM)
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
 USAGE
@@ -64,57 +64,32 @@ DRS=""
   --query 'items[0].dataReplicationInfo.dataReplicationState' --output text 2>/dev/null || true)"
 [[ "$DRS" == "None" ]] && DRS=""
 
-# ONTAP-side facts: read-only Lambda ontap_get (needs the orchestrator deployed; otherwise left unknown -> warn).
-# Same query shapes as the orchestrator (ontap.py): igroups by initiator, lun-maps by igroup name (the igroup
-# object in a lun-map has only name/uuid, never its initiators), volumes from the /vol/<volume>/... LUN path.
-# A failed call is logged on one line to stderr and the fact stays unknown.
-ontap_get() { # ontap_get <path> '<params json>' -> response body on stdout; non-zero (and one log line) on failure
-  local body err rc=0
-  err="$(mktemp)"
-  body="$(invoke_lambda "$(jq -cn --arg p "$1" --argjson q "$2" '{action:"ontap_get", path:$p, params:$q}')" 2>"$err")" || rc=$?
-  if [[ $rc -ne 0 ]] || ! jq -e 'type == "object" and (has("error") | not)' <<<"$body" >/dev/null 2>&1; then
-    log "preflight: ONTAP GET $1 failed: $(head -c 200 "$err" | tr '\r\n' '  ' | sed 's/  */ /g') (fact left unknown)"
-    rm -f "$err"; return 1
-  fi
-  rm -f "$err"; printf '%s' "$body"
-}
-svm_scope() { # svm_scope '<params json>' -> the params plus svm.name when an SVM is known
-  jq -cn --arg s "$SVM" --argjson q "$1" '$q + (if $s == "" then {} else {"svm.name": $s} end)'
-}
-FACTS="$REPO_ROOT/src"
+# ONTAP-side facts: one read-only Lambda call (preflight_facts: GET requests only; needs the orchestrator
+# deployed, otherwise left unknown -> warn). The Lambda reads igroups by initiator, lun-maps by igroup,
+# consistency groups and iSCSI LIFs and shapes them; a category it could not read comes back unknown and is
+# named in "errors" (logged on one line to stderr). A failed call leaves every ONTAP fact unknown.
 LUNS=null VOLS=null CGN="${CG:-}" CGERR="" LIFS=null
 if [[ -n "${FN:-}" && -n "$IQN" ]]; then
-  log "ONTAP facts via Lambda ontap_get"
-  if igroups="$(ontap_get /protocols/san/igroups "$(svm_scope "$(jq -cn --arg i "$IQN" '{"initiators.name": $i, fields: "name,uuid"}')")")"; then
-    maps='[]' mapsok=true
-    while IFS= read -r g; do
-      [[ -n "$g" ]] || continue
-      if m="$(ontap_get /protocols/san/lun-maps "$(svm_scope "$(jq -cn --arg g "$g" '{"igroup.name": $g, fields: "lun.name,igroup.name"}')")")"; then
-        maps="$(jq -c --argjson m "$m" '. + [$m]' <<<"$maps")"
-      else
-        mapsok=false
-      fi
-    done < <(jq -r '(.records // [])[].name' <<<"$igroups")
-    [[ "$mapsok" == true ]] || maps='[null]'
-    res="$(jq -cn --argjson i "$igroups" --argjson m "$maps" '{igroups: $i, maps: $m}' \
-      | PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts luns || true)"
-    if [[ -n "$res" ]]; then
-      LUNS="$(jq -c '.luns' <<<"$res")"; VOLS="$(jq -c '.volumes' <<<"$res")"
-    fi
+  log "ONTAP facts via Lambda preflight_facts"
+  err="$(mktemp)"; rc=0
+  resp="$(invoke_lambda "$(jq -cn --arg i "$IQN" --arg c "$CG" --arg s "$SVM" \
+    '{action:"preflight_facts", iqn:$i} + (if $c == "" then {} else {consistencyGroup:$c} end) + (if $s == "" then {} else {svm:$s} end)')" 2>"$err")" || rc=$?
+  if [[ $rc -ne 0 ]] || ! jq -e 'type == "object" and (has("error") | not) and (has("errorMessage") | not) and has("luns")' <<<"$resp" >/dev/null 2>&1; then
+    log "preflight: ONTAP preflight_facts failed: $(head -c 200 "$err" | tr '\r\n' '  ' | sed 's/  */ /g') (facts left unknown)"
+    resp=""
   fi
-  # Discovery, or verification of an explicit --cg: it must exist and contain every volume of the host.
-  if [[ "$VOLS" != null && "$VOLS" != "[]" ]]; then
-    if cgs="$(ontap_get /application/consistency-groups "$(svm_scope '{"fields":"name,volumes.name"}')")"; then
-      cgres="$(jq -cn --argjson c "$cgs" --argjson v "$VOLS" --arg n "$CG" '{cgs: $c, volumes: $v, name: $n}' \
-        | PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts cg || true)"
-      if [[ -n "$cgres" ]]; then
-        CGN="$(jq -r '.name' <<<"$cgres")"; CGERR="$(jq -r '.error' <<<"$cgres")"
-      fi
-    fi
-  fi
-  if [[ "$SSM_ONLINE" == true ]]; then
-    if lifresp="$(ontap_get /network/ip/interfaces "$(svm_scope '{"services":"data_iscsi","fields":"ip.address"}')")"; then
-      ips="$(PYTHONPATH="$FACTS" python3 -m onboarding.ontap_facts lifs <<<"$lifresp" || true)"  # IPv4 only (warns on stderr)
+  rm -f "$err"
+  if [[ -n "$resp" ]]; then
+    while IFS= read -r e; do
+      log "preflight: ONTAP facts: could not read $e (fact left unknown)"
+    done < <(jq -r '(.errors // [])[] | tostring | .[0:120]' <<<"$resp")
+    LUNS="$(jq -c '.luns' <<<"$resp")"; VOLS="$(jq -c '.volumes' <<<"$resp")"
+    CGN="$(jq -r '.consistencyGroup // ""' <<<"$resp")"; CGERR="$(jq -r '.consistencyGroupError // ""' <<<"$resp")"
+    while IFS= read -r d; do
+      log "preflight: ignoring invalid iSCSI LIF address '$d'"
+    done < <(jq -r '(.droppedLifs // [])[] | tostring | .[0:80]' <<<"$resp")
+    if [[ "$SSM_ONLINE" == true ]]; then
+      ips="$(jq -r '(.lifIps // [])[]' <<<"$resp")"
       if [[ -n "$ips" ]]; then
         LIFS="$(for ip in $ips; do
           r="$(run_ps "$INSTANCE" "(Test-NetConnection $ip -Port 3260 -WarningAction SilentlyContinue).TcpTestSucceeded" | tr -d '\r\n ' || true)"

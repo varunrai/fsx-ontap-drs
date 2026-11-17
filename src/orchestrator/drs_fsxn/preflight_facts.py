@@ -1,11 +1,10 @@
-"""Shape ONTAP REST responses (as returned by the orchestrator's read-only ontap_get) into preflight facts.
+"""ONTAP-side facts for the onboarding preflight, gathered server-side with read-only GETs.
 
-Pure functions; scripts/preflight.sh does the Lambda calls and pipes the bodies in through the CLI.
-A failed or unexpected response yields "unknown" (None / ""), never a guess.
+The shaping functions are pure; a failed or unexpected response yields "unknown" (None / ""), never a
+guess. gather() performs the GET reads through the existing OntapClient (only .get is ever called) and
+shapes them; each category is gathered independently so one failure leaves only that fact unknown.
 """
-import json
 import re
-import sys
 
 _OCTET = r"(?:0|[1-9][0-9]{0,2})"
 _IPV4 = re.compile(rf"{_OCTET}(?:\.{_OCTET}){{3}}")
@@ -87,25 +86,47 @@ def lif_ips(resp):
     return good, dropped
 
 
-def main(argv):
-    cmd = argv[0] if argv else ""
-    data = json.load(sys.stdin)
-    if cmd == "luns":
-        n, vols = luns_and_volumes(data.get("igroups"), data.get("maps") or [])
-        print(json.dumps({"luns": n, "volumes": vols}))
-    elif cmd == "cg":
-        cg, err = resolve_consistency_group(data.get("cgs"), data.get("volumes") or [], data.get("name") or None)
-        print(json.dumps({"name": cg, "error": err}))
-    elif cmd == "lifs":
-        good, dropped = lif_ips(data)
-        for d in dropped:
-            print(f"preflight: ignoring invalid iSCSI LIF address {d!r}", file=sys.stderr)
-        print("\n".join(good))
-    else:
-        print("usage: ontap_facts luns|cg|lifs < json", file=sys.stderr)
-        return 2
-    return 0
+def _scope(params, svm):
+    return {**params, "svm.name": svm} if svm else params
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+def _err(category, exc):
+    return f"{category}: {type(exc).__name__}"
+
+
+def gather(ontap, svm, iqn, consistency_group=None):
+    """Read the ONTAP facts the preflight needs (GET only) and return them in the shape of the preflight facts.
+
+    {"luns": int|None, "volumes": list|None, "consistencyGroup": str, "consistencyGroupError": str,
+     "lifIps": [str], "droppedLifs": [str], "errors": [str]}. A category whose read fails is recorded in
+    "errors" (category and exception class only) and stays unknown; an explicit consistency_group name is
+    kept as given when it cannot be verified.
+    """
+    errors = []
+    luns, volumes = None, None
+    try:
+        igroups = ontap.get("/protocols/san/igroups", **_scope({"initiators.name": iqn, "fields": "name,uuid"}, svm))
+        maps = []
+        for g in [r.get("name") for r in (_records(igroups) or []) if isinstance(r, dict)]:
+            if not g:
+                continue
+            maps.append(ontap.get("/protocols/san/lun-maps",
+                                  **_scope({"igroup.name": g, "fields": "lun.name,igroup.name"}, svm)))
+        luns, volumes = luns_and_volumes(igroups, maps)
+    except Exception as e:  # noqa: BLE001 - any failure leaves the category unknown
+        errors.append(_err("luns", e))
+    cg, cg_err = (consistency_group or ""), ""
+    if volumes:
+        try:
+            cgs = ontap.get("/application/consistency-groups", **_scope({"fields": "name,volumes.name"}, svm))
+            cg, cg_err = resolve_consistency_group(cgs, volumes, consistency_group or None)
+        except Exception as e:  # noqa: BLE001
+            errors.append(_err("consistencyGroup", e))
+    lif_ips_, dropped = [], []
+    try:
+        lifs = ontap.get("/network/ip/interfaces", **_scope({"services": "data_iscsi", "fields": "ip.address"}, svm))
+        lif_ips_, dropped = lif_ips(lifs)
+    except Exception as e:  # noqa: BLE001
+        errors.append(_err("lifs", e))
+    return {"luns": luns, "volumes": volumes, "consistencyGroup": cg, "consistencyGroupError": cg_err,
+            "lifIps": lif_ips_, "droppedLifs": dropped, "errors": errors}

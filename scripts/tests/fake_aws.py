@@ -25,6 +25,45 @@ def out(v):
     print(v if isinstance(v, str) else json.dumps(v))
 
 
+def ontap_body(st, path, params):
+    """Canned ONTAP REST bodies in the real shapes (only the requested fields)."""
+    if path.endswith("igroups"):
+        # filtered by initiators.name
+        return {"records": [] if st.get("no_igroup") or params.get("initiators.name") != IQN else
+                [{"uuid": "11111111-2222-3333-4444-aaaaaaaaaaaa", "name": "ig_app01"}], "num_records": 1}
+    if path.endswith("lun-maps"):
+        # igroup carries name/uuid only, never initiators; filtered by igroup.name
+        return {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01"}}
+                            for v in ("data", "log")] if params.get("igroup.name") == "ig_app01" else [],
+                "num_records": 2}
+    if "consistency-groups" in path:
+        return {"records": [{"name": "cg_app01",
+                             "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
+    if "interfaces" in path:
+        return {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
+    raise AssertionError(f"unexpected ONTAP GET {path}")
+
+
+def preflight_facts(st, p):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "src", "orchestrator"))
+    from drs_fsxn.ontap import OntapError
+    from drs_fsxn.preflight_facts import gather
+
+    class FakeOntap:
+        def get(self, path, **params):
+            with open(os.environ["FAKE_AWS_LOG"] + ".ontap", "a") as f:
+                f.write(f"GET {path} {json.dumps(params, separators=(',', ':'))}\n")
+            if any(x in path for x in st.get("ontap_fail", [])):
+                raise OntapError("GET failed: simulated")
+            return ontap_body(st, path, params)
+
+        def _no(self, *a, **k):
+            raise AssertionError("preflight_facts must only GET")
+        post = patch = delete = records = _no
+
+    return gather(FakeOntap(), p.get("svm") or st.get("configured_svm", "svm_cfg"), p["iqn"], p.get("consistencyGroup") or None)
+
+
 def main(argv):
     with open(os.environ["FAKE_AWS_LOG"], "a") as f:
         f.write(" ".join(argv) + "\n")
@@ -212,19 +251,12 @@ def main(argv):
         failing = [x for x in st.get("ontap_fail", []) if act == "ontap_get" and x in p["path"]]
         if failing:
             r = {"errorMessage": "ONTAP GET failed: simulated"}
-        elif act == "ontap_get" and p["path"].endswith("igroups"):
-            # real shape: only the requested fields (name,uuid), filtered by initiators.name
-            r = {"records": [] if st.get("no_igroup") or p["params"].get("initiators.name") != IQN else
-                 [{"uuid": "11111111-2222-3333-4444-aaaaaaaaaaaa", "name": "ig_app01"}], "num_records": 1}
-        elif act == "ontap_get" and p["path"].endswith("lun-maps"):
-            # real shape: igroup carries name/uuid only, never initiators; filtered by igroup.name
-            r = {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01"}}
-                             for v in ("data", "log")] if p["params"].get("igroup.name") == "ig_app01" else [],
-                 "num_records": 2}
-        elif act == "ontap_get" and "consistency-groups" in p["path"]:
-            r = {"records": [{"name": "cg_app01", "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
-        elif act == "ontap_get" and "interfaces" in p["path"]:
-            r = {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
+        elif act == "ontap_get":
+            r = ontap_body(st, p["path"], p["params"])
+        elif act == "preflight_facts":
+            # The real shaping code runs against a fake read-only ONTAP client; every GET it makes is
+            # logged to "$FAKE_AWS_LOG.ontap" so tests can assert on the query shapes.
+            r = preflight_facts(st, p)
         elif act == "register_source":
             rec = dict(st["record"] or {})
             merged = {**rec, **(p.get("settings") or {}), "hostname": p["hostname"].split(".")[0].upper(),

@@ -41,7 +41,7 @@ ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
   "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false}}'
 MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ec2 create-tags|ssm send-command .*AwsReplicationWindowsInstaller)'
 
-reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; }
+reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; : >"$LOG.ontap"; }
 run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
   timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
     FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
@@ -163,17 +163,21 @@ reset "$(jq -c '.server_iid = ""' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 0 ]] && grep -q 'igroup_luns *PASS *2 LUN' "$T/out" && grep -q 'consistency_group *PASS *cg_app01' "$T/out" \
   && grep -q 'lif_reachable *PASS' "$T/out" && ! grep -q 'unverified' "$T/out" \
-  && grep -q '"initiators.name":"iqn[^"]*"' "$LOG" && grep -q '"igroup.name":"ig_app01"' "$LOG" && ! grep -q 'igroup.initiators' "$LOG" \
+  && grep -q '"initiators.name":"iqn[^"]*"' "$LOG.ontap" && grep -q '"igroup.name":"ig_app01"' "$LOG.ontap" && ! grep -q 'igroup.initiators' "$LOG.ontap" \
+  && [[ $(grep -c 'lambda invoke.*preflight_facts' "$LOG") -eq 1 && $(grep -c 'lambda invoke.*ontap_get' "$LOG") -eq 0 ]] \
   && ok "preflight: LUNs, consistency group and LIFs found with real ONTAP shapes" || bad "preflight facts (rc=$RC)"
 reset "$(jq -c '.ontap_fail = ["lun-maps"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
-[[ $RC -eq 0 ]] && grep -q 'ONTAP GET /protocols/san/lun-maps failed' "$T/out" && grep -q 'igroup_luns *WARN' "$T/out" \
+[[ $RC -eq 0 ]] && grep -q 'could not read luns: OntapError' "$T/out" && grep -q 'igroup_luns *WARN' "$T/out" \
   && grep -q 'check(s) unverified' "$T/out" && ok "preflight: failed ONTAP call is logged, fact unknown, warns" || bad "preflight failure (rc=$RC)"
+reset "$(jq -c '.errors = {"lambda invoke": "simulated"}' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 ]] && grep -q 'preflight_facts failed' "$T/out" && grep -q 'igroup_luns *WARN' "$T/out" && grep -q 'lif_reachable *WARN' "$T/out" \
+  && ok "preflight: failed preflight_facts call leaves every ONTAP fact unknown (warn)" || bad "preflight_facts call failure (rc=$RC)"
 reset "$(jq -c '.no_igroup = true' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 1 ]] && grep -q 'igroup_luns *FAIL' "$T/out" && ok "preflight: no igroup for the IQN fails igroup_luns" || bad "no igroup (rc=$RC)"
 reset "$(jq -c '.ontap_fail = ["interfaces"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 grep -q 'lif_reachable *WARN' "$T/out" && ! grep -q 'Test-NetConnection' "$STATE" && ok "preflight: LIF lookup failure leaves reachability unknown" || bad "lif failure"
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
-grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-groups' "$LOG" && ok "preflight: explicit --cg is looked up and passes when it covers the volumes" || bad "preflight --cg"
+grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-groups' "$LOG.ontap" && ok "preflight: explicit --cg is looked up and passes when it covers the volumes" || bad "preflight --cg"
 # M-6: an unknown --cg fails; a CG covering only some of the volumes fails (explicit or discovered)
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_manual
 [[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*cg_manual.*not found' "$T/out" && ok "preflight: unknown --cg fails" || bad "unknown --cg (rc=$RC)"
@@ -183,11 +187,12 @@ reset "$(jq -c '.cg_vols = ["data"]' <<<"$ONBOARDED")"; run preflight.sh "$INST"
 [[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*app01_log' "$T/out" && ok "preflight: explicit --cg covering a subset fails" || bad "subset explicit CG (rc=$RC)"
 # M-6: --svm (or the Terraform output svm_name) scopes igroup, lun-map, CG and LIF queries
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --svm svmx
-[[ $RC -eq 0 && $(grep -c '"svm.name":"svmx"' "$LOG") -eq 4 ]] && ok "preflight --svm: svm.name in igroup, lun-map, CG and LIF queries" || bad "--svm scoping (rc=$RC, $(grep -c '"svm.name":"svmx"' "$LOG"))"
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svmx"' "$LOG.ontap") -eq 4 ]] && ok "preflight --svm: svm.name in igroup, lun-map, CG and LIF queries" || bad "--svm scoping (rc=$RC, $(grep -c '"svm.name":"svmx"' "$LOG.ontap"))"
 reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_SVM=1" run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
-[[ $RC -eq 0 && $(grep -c '"svm.name":"svm1"' "$LOG") -eq 4 ]] && ok "preflight: svm_name Terraform output is the default SVM" || bad "svm default (rc=$RC)"
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svm1"' "$LOG.ontap") -eq 4 ]] && ok "preflight: svm_name Terraform output is the default SVM" || bad "svm default (rc=$RC)"
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
-! grep -q 'svm.name' "$LOG" && ok "preflight: no SVM known, queries unscoped" || bad "unscoped"
+[[ $RC -eq 0 && $(grep -c '"svm.name":"svm_cfg"' "$LOG.ontap") -eq 4 ]] && ! grep -q 'svm.name' "$LOG" \
+  && ok "preflight: no --svm and no Terraform output: the Lambda scopes to its configured SVM" || bad "configured SVM default (rc=$RC)"
 
 # Invalid LIF addresses never reach PowerShell
 reset "$(jq -c '.lif_addrs = ["198.51.100.10", "1.2.3.4; Remove-Item C:\\", "256.1.1.1"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa

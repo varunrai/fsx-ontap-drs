@@ -98,9 +98,14 @@ from the server; the DRS replication state. Each line is `PASS`, `WARN` or `FAIL
 anything failed.
 
 - The guest facts (MPIO, IQN, hostname, LIF reachability) come over SSM.
-- The ONTAP-side facts (LUN maps, consistency group, iSCSI LIFs) come from the orchestrator Lambda's
-  read-only `ontap_get` action, so the module from step 1 must be deployed. Without it those facts are
-  unknown.
+- The ONTAP-side facts (LUN maps, consistency group, iSCSI LIFs) come from one call to the orchestrator
+  Lambda's read-only `preflight_facts` action (GET requests only, through the existing ONTAP credential; no
+  extra IAM), so the module from step 1 must be deployed. The Lambda reads and shapes the facts; each group
+  is read independently, so one failed read leaves only that fact unknown. Without the Lambda, or if the call
+  fails, those facts are unknown. Without `--svm` (and without a Terraform `svm_name` output) the Lambda
+  scopes the queries to its own configured SVM. If ONTAP is unreachable (for example during an FSxN
+  failover) the preflight can wait several minutes for the reads (the client retries connection errors for
+  up to 150 s per category) before reporting the facts as unknown.
 - A fact that cannot be determined is a **warning**, not a failure, so a run where the optional facts are
   unknown still exits 0. Read the warnings. The Multi-AZ check is stricter: if the deployment type cannot be
   read, it fails.
