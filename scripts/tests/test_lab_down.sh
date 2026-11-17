@@ -204,4 +204,25 @@ reset "$FULL"; run lab-down.sh --dry-run --purge-orphan-volumes
 grep -q '^i) --purge-orphan-volumes' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step i" || bad "dry-run i"
 run lab-down.sh --help
 grep -q -- '--purge-orphan-volumes' "$T/out" && ok "usage lists the volume flag" || bad "usage vol"
+
+# --- #78: --extra-host ---
+X='i-0abcdef0123456789'; XS='s-0abcdef0123456789'
+EXTRA_STATE() { jq -c --arg x "$X" --arg s "$XS" '.extra_servers=[[$s,$x]] | .extra_recovery_snapshots=["snap-0bbbbbbbbbbbbbbbb"] | .snapshots += [["snap-0bbbbbbbbbbbbbbbb",100,"completed"]]' <<<"$FULL"; }
+reset "$(EXTRA_STATE)"; run lab-down.sh --yes --extra-host "$X:cg_app02"
+[[ $RC -eq 0 ]] && grep -q "disconnect-source-server --source-server-id $XS" "$LOG" && grep -q "delete-source-server --source-server-id $XS" "$LOG" \
+  && grep -q 'disconnect-source-server --source-server-id s-0123456789abcdef0' "$LOG" \
+  && grep -q 'lab_cleanup.*cg_app01' "$LOG" && grep -q 'lab_cleanup.*cg_app02' "$LOG" \
+  && ok "extra host: source server deleted and its consistency group cleaned" || bad "extra host (rc=$RC)"
+f=$(line_of '^terraform .*destroy'); xd=$(line_of "delete-source-server --source-server-id $XS"); c2=$(line_of 'lab_cleanup.*cg_app02'); ds=$(line_of 'delete-snapshot --snapshot-id snap-0bbbbbbbbbbbbbbbb')
+(( xd < c2 && c2 < f && f < ds )) && ok "extra host: deleted before cleanup and destroy; its snapshot deleted after destroy" || bad "extra order xd=$xd c2=$c2 f=$f ds=$ds"
+# only named instances are touched: without the flag the extra server is left alone
+reset "$(EXTRA_STATE)"; run lab-down.sh --yes
+! grep -q "$XS" "$LOG" && ok "no flag: other hosts' servers untouched" || bad "extra touched without flag"
+# validation
+reset "$FULL"; run lab-down.sh --yes --extra-host 'not-an-instance'
+[[ $RC -eq 2 && ! -s "$LOG" ]] && ok "invalid --extra-host: rc 2, no calls" || bad "extra invalid (rc=$RC)"
+reset "$FULL"; run lab-down.sh --yes --extra-host "$X:bad;cg"
+[[ $RC -eq 2 && ! -s "$LOG" ]] && ok "invalid consistency group: rc 2" || bad "extra cg invalid (rc=$RC)"
+reset "$FULL"; run lab-down.sh --dry-run --extra-host "$X:cg_app02"
+grep -q "extra hosts: *$X" "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists the extra host" || bad "dry-run extra"
 exit $fail

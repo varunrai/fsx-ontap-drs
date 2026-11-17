@@ -125,6 +125,12 @@ def main(argv):
                     "dataReplicationInfo": {"dataReplicationState": "DISCONNECTED" if st.get("server_disconnected") else "CONTINUOUS",
                                             "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
                    ] if st["agent"] else []
+        servers += [{"sourceServerID": x[0],
+                     "sourceProperties": {"identificationHints": {"hostname": "app02.example.com", "awsInstanceID": x[1]},
+                                          "disks": [{"deviceName": "\\\\?\\PhysicalDrive0", "bytes": 1}]},
+                     "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS",
+                                             "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
+                    for x in st.get("extra_servers", [])]
         if q == "length(items)":
             out(str(len(servers) + st.get("other_servers", 0)))
         elif q == "items[0].dataReplicationInfo.dataReplicationState":
@@ -137,7 +143,11 @@ def main(argv):
         ris = st.get("recovery_instances", [])
         out(str(len(ris)) if q == "length(items)" else " ".join(ris) if ris else "None")
     elif (svc, op) == ("drs", "describe-recovery-snapshots"):
-        if not st["agent"]:
+        want = opt(a, "--source-server-id")
+        extra = {x[0] for x in st.get("extra_servers", [])}
+        if want in extra:
+            out({"items": [{"sourceServerID": want, "ebsSnapshots": st.get("extra_recovery_snapshots", [])}]})
+        elif not st["agent"]:
             print("An error occurred (ResourceNotFoundException) source server not found", file=sys.stderr)
             rc = 254
         else:
@@ -157,7 +167,11 @@ def main(argv):
         st["server_disconnected"] = True
         out({})
     elif (svc, op) == ("drs", "delete-source-server"):
-        st["agent"] = False
+        sid = opt(a, "--source-server-id")
+        if sid in {x[0] for x in st.get("extra_servers", [])}:
+            st["extra_servers"] = [x for x in st["extra_servers"] if x[0] != sid]
+        else:
+            st["agent"] = False
         out({})
     elif (svc, op) == ("lambda", "get-function"):
         if st.get("no_lambda"):
