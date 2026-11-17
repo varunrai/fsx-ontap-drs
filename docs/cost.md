@@ -19,7 +19,7 @@ storage choices and change. Use the [AWS pricing pages](https://aws.amazon.com/p
 
 ## Figures from the lab validation
 
-From [validation/GAPS.md](./validation/GAPS.md) G-07, at ap-southeast-1 list prices at the time:
+From the validation of G-07 ([evidence](./validation/evidence.md#1-gaps)), at ap-southeast-1 list prices at the time:
 
 - a NAT gateway is about **$43 per month** per gateway (the lab uses one, in the DR AZ);
 - 7 interface endpoints across 2 AZs are about **$133 per month** (about $66 in one AZ);

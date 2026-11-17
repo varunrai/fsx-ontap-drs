@@ -75,7 +75,7 @@ The test driver is `scripts/drs-test.sh`:
 > (`scripts/drs-test.sh settings '{"allowFenceStop":true}'`). Otherwise the recovery fails closed at the prepare step and raises an alert. That is safe (production is
 > untouched) but surprising, and the recovery does not complete. See [safety-model.md](./safety-model.md).
 
-The lab test procedures and expected results are in [validation/TEST-PLAN.md](./validation/TEST-PLAN.md).
+The tests that were run, and their results, are in [validation/evidence.md](./validation/evidence.md#2-tests).
 Watch it with the [status page](./status-page.md).
 
 ## Tear it down
@@ -107,3 +107,31 @@ Things to know:
 - If a security-group delete still reports "retry later" after polling (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`), rerun
   `scripts/lab-down.sh --yes` in a few minutes.
 - Check that billing resources (FSxN, NAT gateway, instances) are really gone afterwards.
+
+## Operational notes
+
+Lessons from the validation runs that matter when you run drills or a recovery.
+
+- **A drill takes about 28 minutes** (L-29): DRS conversion about 15, Windows boot about 5, the trigger with its
+  reboot about 5, the attach Automation about 2.5.
+- **One recovery instance per source server** (L-21). Starting a real recovery ends a running drill; its clones
+  are torn down automatically.
+- **Decide `allowFenceStop` before a real recovery.** A partitioned but running source keeps its ONTAP sessions
+  for about 12 minutes (L-34); until then the recovery fails closed. Afterwards it rotates the IQN without
+  stopping the source, so stop the old source yourself (the status page warns).
+- **Failback:** after `reverse-replication`, reinstall the agent on the recovery instance with only the boot disk
+  (`scripts/install-drs-agent.sh <recovery-instance>`) and check that one disk replicates before launching (L-23).
+- **Source reboots** put DRS replication into a rescan of about 8 minutes for 35 GiB (L-30); schedule patching
+  outside drill windows.
+- **If ONTAP was unreachable** because FSxN had not yet failed over (L-33), re-run the post-launch action once it has.
+- **Change FSxN settings through Terraform variables.** A targeted apply can revert a manual change (L-35).
+
+### Fault injection that worked
+
+| Fault | Method |
+|---|---|
+| Path loss to a LIF in the same subnet | A static ARP entry with a bogus MAC on the guest (`New-NetNeighbor ... -State Permanent`); blackhole routes and Windows Firewall do not break established iSCSI connections |
+| Path loss to a LIF in another subnet | Deny entries for the LIF IP in the subnet NACL |
+| Whole-AZ network loss | A deny-all NACL on the AZ's private subnet (does not trigger an FSxN failover) |
+| FSxN HA failover | Change the throughput capacity (node-by-node failover and failback, about 20 minutes) |
+| Multi-volume consistency | A write-through writer alternating `D:\seq.txt` and `E:\seq.txt` in a scheduled task |

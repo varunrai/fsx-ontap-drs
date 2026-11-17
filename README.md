@@ -7,7 +7,7 @@ Disaster recovery drills and recovery for Windows EC2 servers whose **C: drive i
 
 > **Do not modify or skip the reboot-while-isolated step of the post-launch trigger.**
 > In the lab, a drill instance that reached the iSCSI network before this reboot **mounted the production
-> LUNs and corrupted NTFS** (findings L-17 and L-18 in [docs/validation/REVIEW.md](docs/validation/REVIEW.md)).
+> LUNs and corrupted NTFS** (findings L-17 and L-18 in [docs/validation/evidence.md](docs/validation/evidence.md#4-lab-findings)).
 > The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
 > still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
 
@@ -103,7 +103,7 @@ source server with the same `onboard.sh`.
   run on the final code confirmed the fixes: `lab-up`, `onboard` (idempotent rerun), a drill, a real recovery
   (fencing the old source) and a clean `lab-down`. The record, the findings and what was not covered (status page
   against a live lab, the drill QoS cap, refusal paths of the new guards, a DRS volume that lingers for a while after teardown)
-  are in [docs/validation/revalidation-2026-11.md](docs/validation/revalidation-2026-11.md).
+  are in [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
 
 - **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
   onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
@@ -119,7 +119,7 @@ source server with the same `onboard.sh`.
 - [docs/lab-guide.md](docs/lab-guide.md): the end-to-end lab
 - [docs/status-page.md](docs/status-page.md): the status page
 - [docs/cost.md](docs/cost.md): what costs money
-- [docs/validation/](docs/validation/README.md): gaps, review findings and test plan from the lab validation
+- [docs/validation/](docs/validation/README.md): status, open items and the evidence from the lab validation
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 
 ## License

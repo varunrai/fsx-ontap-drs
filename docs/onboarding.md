@@ -44,7 +44,7 @@ Everything is run from an operator machine with bash >= 4.4 (macOS ships 3.2: in
   that is routed only through the file system's `RouteTableIds`. The route tables of the subnets you pass as
   `lambda_subnet_ids` **must be listed in the FSxN file system's route table IDs**, or the Lambda cannot reach
   ONTAP. Do not manage those route tables in Terraform with inline `route` blocks: Terraform then deletes the
-  routes FSxN injected and the Lambda loses the management endpoint (GAPS G-07, REVIEW L-3). Use separate
+  routes FSxN injected and the Lambda loses the management endpoint (G-07, L-3 in [the evidence](./validation/evidence.md#4-lab-findings)). Use separate
   `aws_route` resources for any routes you add.
 
 **AWS DRS**
@@ -171,7 +171,7 @@ and `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the 
 
 Recovery and failback use the same driver (`CONFIRM=yes scripts/drs-test.sh recovery`). A real recovery
 modifies production igroups; read [safety-model.md](./safety-model.md) and the procedures in
-[validation/TEST-PLAN.md](./validation/TEST-PLAN.md) first. Failback additionally needs the boot-disk-only agent
+[the lab guide's operational notes](./lab-guide.md#operational-notes) first. Failback additionally needs the boot-disk-only agent
 reinstalled on the recovery instance (`scripts/install-drs-agent.sh <instance>`, G-31) and
 `LAUNCH_SUBNET_ID=<prod subnet> scripts/configure-drs.sh`, as described in
 [architecture.md](./architecture.md) §5.2.

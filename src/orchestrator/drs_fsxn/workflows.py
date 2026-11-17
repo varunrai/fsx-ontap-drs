@@ -1,6 +1,6 @@
 """Drill / recovery / teardown workflows. Dependencies (ONTAP client, AWS adapter) are injected.
 
-Safety model (see GAPS.md):
+Safety model (see docs/validation/evidence.md):
   1. Every DRS-launched instance boots in an ISOLATED security group with no iSCSI egress.
   2. prepare      - decide mode (fail closed), build drill clones or fence + rotate the production IQN.
   3. guest        - set the unique IQN the orchestrator assigned (drill-<id> / <host>-<id>).

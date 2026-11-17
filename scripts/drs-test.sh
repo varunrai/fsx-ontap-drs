@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test driver for TEST-PLAN.md.
+# Test driver for the tests in docs/validation/evidence.md.
 #   drs-test.sh drill                      start a drill, wait for launch + post-launch action
 #   drs-test.sh recovery                   start a REAL recovery (requires CONFIRM=yes)
 #   drs-test.sh inspect [instance]         iSCSI sessions on the SVM + drill resources
