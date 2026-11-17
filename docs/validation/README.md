@@ -16,28 +16,25 @@ defined. Paths in the evidence are as they were at the time (`lambda/`, `terrafo
 
 ## Open items
 
-Work that is still to do is tracked as GitHub issues, not in this folder.
+All open work is tracked as GitHub issues, with the gap detail in each issue.
 
-| Item | Where |
+| Item | Issue |
 |---|---|
-| CHAP for production initiators (defense in depth for G-01) | #22 |
-| TLS verification against a CA-signed ONTAP certificate; credential rotation (G-13) | #24 |
-| CloudWatch alarms and operator runbooks | #25 |
-| VPC interface endpoints instead of NAT, for no internet egress | #26 |
+| CHAP for production initiators (G-01) | #22 |
+| TLS verification, credential rotation (G-13) | #24 |
+| CloudWatch alarms and operator runbooks (G-29) | #25 |
+| VPC interface endpoints instead of NAT (G-07) | #26 |
 | S3 drill report for audit evidence (G-22) | #27 |
-| Orphan DRS volumes after `lab-down` | #51 |
 | Status page access tokens | #60 |
+| Lab tests never run (T-13, T-17c, F-7, F-10) | #80 |
+| Fencing policy for `allowFenceStop` (G-02) | #81 |
+| Drill AD for smoke tests (G-11) | #82 |
+| Least-privilege ONTAP role for the orchestrator | #83 |
 
-Not tracked as issues, because they are decisions or need a specific lab setup:
+Not tracked, because they need no work here:
 
-- **Lab tests never run:** T-13 (`matchDrsPit` needs a single-volume host) and T-17c (an operator identity without
-  `ssm:SendCommand`). F-7 (drill QoS cap after the refactor) and F-10 (live refusal tests of the trigger guard,
-  mode override and igroup checks) were not repeated either.
-- **Fencing policy:** who may set `allowFenceStop=true`, and whether it is the default for real recoveries.
-- **AD for drills:** isolated drills have no AD; smoke tests that need AD need an isolated drill AD.
-- **Governance policies** in the customer account that stop or retag instances (G-29).
-- **Orchestrator ONTAP role:** stays `fsxadmin`. A custom role cannot be created on FSx for ONTAP and `vsadmin` is
-  refused on QoS policies; moving QoS policy creation into onboarding is untested.
+- **Governance policies** in the customer account that stop or retag instances (G-29): checked per customer
+  (see #25 for the alarm side).
 - **Out of scope:** application-consistent snapshots (G-18), Region or FSxN-level failure (G-20), WSFC or shared
   igroups (IQN rotation assumes one host per IQN), Linux guests.
 
