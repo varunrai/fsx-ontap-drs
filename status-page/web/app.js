@@ -7,7 +7,7 @@
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
   const LIVE_MS = 10000, DEMO_MS = 1000;
-  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsFilter: params.get("fs") || "all", fsOpen: {}, fsCollapsed: new Set() };
+  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
   const hk = (h) => h.key || h.hostname;
   const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
@@ -25,11 +25,14 @@
     const shared = (g) => (g.rows.filter((r) => !r.ghost).length > 1 ? 0 : 1);
     return groups.sort((a, b) => shared(a) - shared(b) || a.i - b.i);
   }
-  function setFsFilter(id) {
-    ui.fsFilter = id;
+  // File-system selection (DR status tab): an empty set means every file system; several can be selected.
+  const fsOn = (id) => !ui.fsSel.size || ui.fsSel.has(id);
+  function setFsSel(ids) {
+    ui.fsSel = new Set(ids);
     const p = new URLSearchParams(location.search);
-    if (id === "all") p.delete("fs"); else p.set("fs", id);
-    history.replaceState(null, "", p.toString() ? `?${p}` : location.pathname);
+    if (ui.fsSel.size) p.set("fs", [...ui.fsSel].join(",")); else p.delete("fs");
+    history.replaceState(null, "", p.toString() ? `?${decodeURIComponent(p.toString())}` : location.pathname);
+    if (ui.data) render(ui.data);
   }
 
   const STATE_LABEL = { protected: "protected", drill: "drill active", recovered: "failed over", failback: "failback", unprotected: "unprotected" };
@@ -223,9 +226,8 @@
     $("#mode").className = `pill ${d.source === "demo" ? "demo" : "live"}`;
     $("#mode").textContent = d.source === "demo" ? "DEMO" : "LIVE";
     const fss = fileSystemsOf(d);
-    // with several file systems the header pill carries the count
-    $("#region").textContent = fss.length > 1 ? d.region || "" : `${d.region || ""} · ${d.fsxn?.id || ""}`;
-    renderFsChips(d);
+    $("#region").textContent = `${d.region || ""} · ${fss.length > 1 ? `${fss.length} file systems` : d.fsxn?.id || ""}`;
+    renderFsFilter(d);
     $("#updated").textContent = `updated ${new Date(d.generatedAt).toLocaleTimeString()}`;
     banner((d.errors || []).length ? `Partial data: ${d.errors.map(esc).join(" · ")}` : "");
     const hosts = d.hosts || [];
@@ -242,148 +244,62 @@
   }
 
   // ------------------------------------------------------------ hosts
-  // File-system header, problems first: one summary pill (worst health, count) that opens a searchable picker, a chip
-  // only for the file systems that need attention (not ok, or nearly full), and the rest folded into "+N". The header
-  // stays one line however many file systems there are; the selected one is always shown as a chip.
+  // File-system filter, in the Protected hosts panel of the DR status tab. A heat strip (one cell per file system:
+  // colour = health, fill = capacity used) gives the fleet at a glance however many there are; the checklist below
+  // selects one or several (none selected = all), worst first, with a search box once there are many.
   const HEALTH_RANK = { crit: 0, unknown: 1, warn: 2, ok: 3 };
-  const FS_FULL_PCT = 85, FS_PROBLEM_CHIPS = 3;
+  const FS_FULL_PCT = 85, FS_SEARCH_MIN = 7;
   const fsHealth = (f) => (f.health in HEALTH_RANK ? f.health : "unknown");
   const needsAttention = (f) => fsHealth(f) !== "ok" || fsPct(f) >= FS_FULL_PCT;
-  const worstFirst = (a, b) => HEALTH_RANK[fsHealth(a)] - HEALTH_RANK[fsHealth(b)] || fsPct(b) - fsPct(a);
-  const worstOf = (fss) => (fss.length ? fsHealth([...fss].sort(worstFirst)[0]) : "ok");
+  const worstFirst = (a, b) => HEALTH_RANK[fsHealth(a)] - HEALTH_RANK[fsHealth(b)] || fsPct(b) - fsPct(a) || fsName(a).localeCompare(fsName(b));
   const HEALTH_WORD = { crit: "critical", unknown: "no data", warn: "warning", ok: "ok" };
-  const picker = { open: false, q: "", active: 0, items: [] };
+  const fsq = { q: "" };
   function fsHostCounts(d) {
     const n = {};
     hostsByFs(d).forEach((g) => { n[g.fs.id] = g.rows.filter((r) => !r.ghost).length; });
     return n;
   }
-  function renderFsChips(d) {
-    const fss = fileSystemsOf(d), el = $("#fs-chips");
+  function renderFsFilter(d) {
+    const fss = fileSystemsOf(d), el = $("#fs-filter");
     el.hidden = fss.length < 2;
-    if (el.hidden) { el.innerHTML = ""; el._html = ""; closePicker(); return; }
-    if (ui.fsFilter !== "all" && !fss.find((f) => f.id === ui.fsFilter)) ui.fsFilter = "all";
-    const problems = fss.filter(needsAttention).sort(worstFirst);
-    const sel = fss.find((f) => f.id === ui.fsFilter);
-    const chip = (f) => {
-      const on = ui.fsFilter === f.id, pct = Math.round(fsPct(f));
-      return `<button type="button" class="fsc ${on ? "on" : ""}" data-fs="${esc(f.id)}" aria-pressed="${on}"
-        title="${esc(fsName(f))} · ${HEALTH_WORD[fsHealth(f)]} · ${pct}% full${on ? " · click to show all" : ""}"><i class="fsdot ${fsHealth(f)}"></i>${esc(fit(fsName(f), 18))} <b>${pct}%</b>${on ? " <span class=\"x\">✕</span>" : ""}</button>`;
-    };
-    // k = how many problem chips to show; the selected file system is always shown
-    const build = (k) => {
-      const shown = problems.slice(0, k);
-      if (sel && !shown.includes(sel)) shown.push(sel);
-      const folded = fss.filter((f) => !shown.includes(f)), foldedProblems = folded.filter(needsAttention);
-      // "+N" only adds something next to chips or when it hides problems; with neither, the pill says it all
-      const more = folded.length && (shown.length || foldedProblems.length)
-        ? `<button type="button" class="fsc fs-more" data-picker title="choose a file system">${foldedProblems.length
-          ? `<i class="fsdot ${worstOf(foldedProblems)}"></i>+${folded.length} more` : `+${folded.length} healthy`}</button>` : "";
-      return `<button type="button" class="fsc fspill" id="fs-pill" data-picker aria-haspopup="listbox" aria-controls="fs-picker"
-        aria-expanded="${picker.open}" title="choose a file system"><i class="fsdot ${worstOf(fss)}"></i>${fss.length} file systems${problems.length ? "" : " · all healthy"} <span class="caret">▾</span></button>`
-        + shown.map(chip).join("") + more;
-    };
-    const paint = (html) => {
-      if (el._html === html) return;  // rebuild only on change, so a refresh never steals focus from a chip
-      el.innerHTML = html; el._html = html;
-      el.querySelectorAll("[data-fs]").forEach((b) => b.addEventListener("click", () => chooseFs(ui.fsFilter === b.dataset.fs ? "all" : b.dataset.fs)));
-      el.querySelectorAll("[data-picker]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); picker.open ? closePicker() : openPicker(b); }));
-    };
-    // show as many problem chips as fit on the one header line (at most FS_PROBLEM_CHIPS), the rest fold into "+N"
-    // The fit is cached per problem set, selection and window width, so a refresh does not rebuild the header.
-    const fitKey = `${problems.map((f) => f.id).join()}|${sel?.id || ""}|${window.innerWidth}`;
-    if (ui.fsFitKey === fitKey) paint(build(ui.fsFitK));
-    else {
-      let k = Math.min(problems.length, FS_PROBLEM_CHIPS);
-      paint(build(k));
-      while (k > 0 && el.scrollWidth > el.clientWidth + 1) paint(build(--k));
-      ui.fsFitKey = fitKey; ui.fsFitK = k;
+    if (el.hidden) { el.dataset.sig = ""; return; }
+    for (const id of [...ui.fsSel]) if (!fss.some((f) => f.id === id)) ui.fsSel.delete(id);
+    const sorted = [...fss].sort(worstFirst), hosts = fsHostCounts(d), problems = sorted.filter(needsAttention);
+    const q = fsq.q.trim().toLowerCase();
+    const shown = q ? sorted.filter((f) => [fsName(f), f.id, f.backend, HEALTH_WORD[fsHealth(f)]].some((v) => String(v || "").toLowerCase().includes(q))) : sorted;
+    const nSel = ui.fsSel.size;
+    const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% full · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
+    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0]), [...ui.fsSel], q]);
+    if (el.dataset.sig === sig) return;  // rebuild only on change: a refresh never resets focus or scrolling
+    el.dataset.sig = sig;
+    const keep = el.querySelector(".fsf-list")?.scrollTop || 0, hadFocus = document.activeElement?.closest?.("#fs-filter") ? document.activeElement.dataset.fsId || document.activeElement.id : null;
+    const quick = (id, label, on, dis) => `<button type="button" class="fsq ${on ? "on" : ""}" id="${id}" aria-pressed="${!!on}" ${dis ? "disabled" : ""}>${label}</button>`;
+    el.innerHTML = `
+      <div class="fsf-head"><span class="fsf-title">File systems</span><span class="dim mono">${nSel ? `${nSel} of ${fss.length}` : `all ${fss.length}`}</span></div>
+      <div class="fsf-strip" role="group" aria-label="File systems overview">${sorted.map((f) => `<button type="button" class="fcell ${fsHealth(f)} ${ui.fsSel.has(f.id) ? "on" : ""} ${nSel && !ui.fsSel.has(f.id) ? "dim" : ""}"
+        data-fs-id="${esc(f.id)}" style="--p:${Math.round(fsPct(f))}%" title="${esc(tip(f))}" aria-label="${esc(tip(f))}" aria-pressed="${ui.fsSel.has(f.id)}"></button>`).join("")}</div>
+      <div class="fsf-quick">${quick("fs-all", "All", !nSel)}${quick("fs-problems", `Problems${problems.length ? ` <b>${problems.length}</b>` : ""}`, nSel && nSel === problems.length && problems.every((f) => ui.fsSel.has(f.id)), !problems.length)}${nSel ? quick("fs-clear", "Clear ✕", false) : ""}</div>
+      ${fss.length >= FS_SEARCH_MIN ? `<input id="fs-q" class="fsf-q" type="search" placeholder="filter ${fss.length} file systems…" value="${esc(fsq.q)}" autocomplete="off" spellcheck="false" aria-label="Filter file systems">` : ""}
+      <div class="fsf-list" role="group" aria-label="Select file systems">${shown.map((f) => {
+        const h = fsHealth(f), pct = Math.round(fsPct(f)), on = ui.fsSel.has(f.id), n = hosts[f.id] || 0;
+        return `<label class="fsr ${on ? "on" : ""}" title="${esc(tip(f))}"><input type="checkbox" data-fs-id="${esc(f.id)}" ${on ? "checked" : ""}>
+          <i class="fsdot ${h}"></i><span class="fnm">${esc(fsName(f))}</span><span class="fbar ${h} ${pct >= FS_FULL_PCT ? "full" : ""}" style="--p:${pct}%"></span><span class="fcnt">${n}</span></label>`;
+      }).join("") || `<div class="dim fsf-empty">no file system matches “${esc(fsq.q)}”</div>`}</div>`;
+    const list = el.querySelector(".fsf-list");
+    list.scrollTop = keep;
+    const toggle = (id) => { const next = new Set(ui.fsSel); next.has(id) ? next.delete(id) : next.add(id); setFsSel(next); };
+    el.querySelectorAll(".fcell").forEach((b) => b.addEventListener("click", () => toggle(b.dataset.fsId)));
+    el.querySelectorAll(".fsr input").forEach((b) => b.addEventListener("change", () => toggle(b.dataset.fsId)));
+    $("#fs-all").addEventListener("click", () => setFsSel([]));
+    $("#fs-problems").addEventListener("click", () => setFsSel(problems.map((f) => f.id)));
+    $("#fs-clear")?.addEventListener("click", () => setFsSel([]));
+    const qi = $("#fs-q");
+    if (qi) {
+      qi.addEventListener("input", () => { fsq.q = qi.value; renderFsFilter(ui.data); const n = $("#fs-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
+      qi.addEventListener("keydown", (e) => { if (e.key === "Escape" && qi.value) { e.preventDefault(); fsq.q = ""; renderFsFilter(ui.data); $("#fs-q").focus(); } });
     }
-    if (picker.open) { renderPickerList(d); placePicker(); }
+    if (hadFocus) (el.querySelector(`[data-fs-id="${CSS.escape(hadFocus)}"]`) || document.getElementById(hadFocus))?.focus();
   }
-  function chooseFs(id) {
-    const fromPicker = picker.open;
-    setFsFilter(id);
-    closePicker();
-    if (ui.data) render(ui.data);
-    // focus after the re-render: the header buttons were rebuilt
-    if (fromPicker) $("#fs-pill")?.focus();
-    else ($(`#fs-chips [data-fs="${CSS.escape(id)}"]`) || $("#fs-pill"))?.focus();
-  }
-  function openPicker(anchor) {
-    picker.open = true; picker.q = ""; picker.active = 0; picker.anchor = anchor;
-    const p = $("#fs-picker"), q = $("#fs-q");
-    p.hidden = false; q.value = "";
-    $("#fs-pill")?.setAttribute("aria-expanded", "true");
-    if (ui.data) renderPickerList(ui.data);
-    placePicker();
-    q.focus();
-  }
-  function closePicker(refocus) {
-    if (!picker.open) return;
-    picker.open = false;
-    $("#fs-picker").hidden = true;
-    const pill = $("#fs-pill");
-    pill?.setAttribute("aria-expanded", "false");
-    if (refocus) pill?.focus();
-  }
-  function placePicker() {
-    const a = (picker.anchor && picker.anchor.isConnected ? picker.anchor : $("#fs-pill"));
-    if (!a) return;
-    const r = a.getBoundingClientRect(), p = $("#fs-picker");
-    const w = Math.min(360, window.innerWidth - 32);
-    p.style.width = `${w}px`;
-    p.style.left = `${Math.max(16, Math.min(r.left, window.innerWidth - w - 16))}px`;
-    p.style.top = `${r.bottom + 6}px`;
-  }
-  function renderPickerList(d) {
-    const fss = [...fileSystemsOf(d)].sort(worstFirst), hosts = fsHostCounts(d);
-    const q = picker.q.trim().toLowerCase();
-    const match = (f) => !q || [fsName(f), f.id, f.backend, HEALTH_WORD[fsHealth(f)]].some((v) => String(v || "").toLowerCase().includes(q));
-    picker.items = [...(q ? [] : [{ id: "all" }]), ...fss.filter(match)];
-    picker.active = Math.max(0, Math.min(picker.active, picker.items.length - 1));
-    const row = (f, i) => {
-      const act = i === picker.active ? "act" : "", on = ui.fsFilter === f.id ? "on" : "";
-      if (f.id === "all") {
-        return `<li role="option" id="fsopt-${i}" class="fsopt ${act} ${on}" data-i="${i}" aria-selected="${!!act}">
-          <i class="fsdot ${worstOf(fss)}"></i><span class="n">All file systems</span><span class="s"></span><span class="c">${fss.length} FS</span></li>`;
-      }
-      const h = fsHealth(f), pct = Math.round(fsPct(f)), n = hosts[f.id] || 0;
-      return `<li role="option" id="fsopt-${i}" class="fsopt ${act} ${on}" data-i="${i}" aria-selected="${!!act}" title="${esc(f.id)}">
-        <i class="fsdot ${h}"></i><span class="n">${esc(fsName(f))}</span>
-        <span class="s ${h} ${pct >= FS_FULL_PCT ? "full" : ""}">${h === "ok" ? "" : `${HEALTH_WORD[h]} · `}${pct}%</span>
-        <span class="c">${n} host${n === 1 ? "" : "s"}</span></li>`;
-    };
-    const list = $("#fs-list");
-    list.innerHTML = picker.items.length ? picker.items.map(row).join("") : `<li class="fsopt empty">no file system matches “${esc(picker.q)}”</li>`;
-    $("#fs-q").setAttribute("aria-activedescendant", picker.items.length ? `fsopt-${picker.active}` : "");
-    list.querySelector(".act")?.scrollIntoView({ block: "nearest" });
-  }
-  (function wirePicker() {
-    const p = $("#fs-picker"), q = $("#fs-q"), list = $("#fs-list");
-    q.addEventListener("input", () => { picker.q = q.value; picker.active = 0; if (ui.data) renderPickerList(ui.data); });
-    q.addEventListener("keydown", (e) => {
-      const n = picker.items.length;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        if (n) picker.active = (picker.active + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
-        if (ui.data) renderPickerList(ui.data);
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (picker.items[picker.active]) chooseFs(picker.items[picker.active].id);
-      } else if (e.key === "Escape") {
-        e.preventDefault(); closePicker(true);
-      }
-    });
-    list.addEventListener("click", (e) => {
-      const li = e.target.closest("[data-i]");
-      if (li && picker.items[+li.dataset.i]) chooseFs(picker.items[+li.dataset.i].id);
-    });
-    document.addEventListener("mousedown", (e) => {
-      if (picker.open && !p.contains(e.target) && !e.target.closest("[data-picker]")) closePicker();
-    });
-    window.addEventListener("resize", () => { if (ui.data) renderFsChips(ui.data); if (picker.open) placePicker(); });
-  })();
 
   function hostCard(d, h, ghost) {
     const prod = h.instances.find((i) => i.production) || {};
@@ -413,7 +329,7 @@
       html = hosts.map((h) => hostCard(d, h, false)).join("");  // one file system: the flat list, as always
     } else {
       const selFs = new Set(ui.selected ? fsIdsOf(findHost(hosts, ui.selected) || { fsIds: [] }, d) : []);
-      html = hostsByFs(d).filter((g) => ui.fsFilter === "all" || g.fs.id === ui.fsFilter || selFs.has(g.fs.id)).map((g) => {
+      html = hostsByFs(d).filter((g) => fsOn(g.fs.id) || selFs.has(g.fs.id)).map((g) => {
         const own = g.rows.filter((r) => !r.ghost).map((r) => r.h);
         const ready = own.filter((h) => h.readiness?.state === "ready").length;
         const drift = own.filter((h) => ["drift", "failed"].includes(h.readiness?.state)).length;
@@ -747,7 +663,7 @@
     const mine = new Set(host ? fsIdsOf(host, d) : []);
     $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>` + fss.map((f) => {
       const vols = (d.volumes || []).filter((v) => volFs(v, d) === f.id);
-      const open = ui.fsOpen[f.id] ?? (ui.fsFilter === f.id || mine.has(f.id));
+      const open = ui.fsOpen[f.id] ?? (ui.fsSel.has(f.id) || mine.has(f.id));
       const m = f.metrics || {}, pct = fsPct(f);
       return `<div class="fspanel ${open ? "open" : ""}"><button type="button" class="fshead" data-fs-open="${esc(f.id)}" aria-expanded="${open}">
         <i class="fsdot ${esc(f.health || "unknown")}"></i><span class="fsn">${esc(fsName(f))}</span>

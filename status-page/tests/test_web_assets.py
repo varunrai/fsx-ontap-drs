@@ -34,35 +34,35 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=18", html)
-        self.assertNotIn("?v=17", html)
+            self.assertIn(f"{name}?v=20", html)
+        self.assertNotIn("?v=19", html)
 
-    def test_chip_container_starts_hidden_and_stays_hidden(self):
+    def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
-        self.assertRegex(html, r'id="fs-chips"[^>]*\bhidden\b')
-        self.assertRegex(css, r"\.fs-chips\[hidden\]\s*\{[^}]*display\s*:\s*none")
+        status = html[html.index('<main id="view-status"'):html.index('<main id="view-readiness"')]
+        self.assertIn('id="fs-filter"', status)  # inside the DR status tab, not the header
+        self.assertNotIn("fs-filter", html[html.index("<header>"):html.index("</header>")])
+        self.assertRegex(html, r'id="fs-filter"[^>]*\bhidden\b')
+        self.assertRegex(css, r"\.fsf\[hidden\]\s*\{[^}]*display\s*:\s*none")
 
     def test_app_uses_the_multi_file_system_payload(self):
         js = read("app.js")
-        for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsChips", 'p.set("fs"', 'params.get("fs")',
+        for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsFilter", 'p.set("fs"', 'params.get("fs")',
                        "hk(h)", "volFs("):
             self.assertIn(needle, js)
 
-    def test_header_picker(self):
-        html, css, js = read("index.html"), read("style.css"), read("app.js")
-        self.assertRegex(html, r'id="fs-picker"[^>]*\bhidden\b')
-        self.assertRegex(css, r"\.fs-picker\[hidden\]\s*\{[^}]*display\s*:\s*none")
-        self.assertRegex(html, r'id="fs-q"[^>]*role="combobox"')
-        self.assertIn('role="listbox"', html)
-        for needle in ("needsAttention", "FS_PROBLEM_CHIPS", "openPicker", "closePicker", "ArrowDown", "Escape",
-                       "aria-activedescendant", "el._html === html", "fsFitKey"):
+    def test_multi_select_filter(self):
+        css, js = read("style.css"), read("app.js")
+        for needle in ("ui.fsSel", "fsOn(", "setFsSel", "needsAttention", "FS_SEARCH_MIN", "type=\"checkbox\"", "aria-pressed",
+                       "dataset.sig === sig", "fs-problems", "fs-clear"):
             self.assertIn(needle, js)
-        for cls in (".fspill", ".fs-more", ".fsopt"):
+        for cls in (".fsf", ".fcell", ".fsr", ".fsq", ".fsf-list"):
             self.assertIn(cls, css)
+        self.assertNotIn("fs-picker", read("index.html"))
 
     def test_group_chip_and_panel_styles_exist(self):
         css = read("style.css")
-        for cls in (".fsc", ".fsgroup", ".fshead", ".fspanel", ".host.ghost", ".fsdot"):
+        for cls in (".fsgroup", ".fshead", ".fspanel", ".host.ghost", ".fsdot"):
             self.assertIn(cls, css)
 
     def test_reduced_motion_covers_the_diagram(self):
