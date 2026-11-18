@@ -42,14 +42,14 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
 
 These are not implemented in v0.1.0 and are tracked as GitHub issues, many labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity):
 
-- CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret (#22).
-- A narrower ONTAP role for the orchestrator (#83). Custom roles cannot be created on FSx for ONTAP and the built-in
+- CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret ([#22](https://github.com/varunrai/fsx-ontap-drs/issues/22)).
+- A narrower ONTAP role for the orchestrator ([#83](https://github.com/varunrai/fsx-ontap-drs/issues/83)). Custom roles cannot be created on FSx for ONTAP and the built-in
   `vsadmin` is refused on QoS policies, so it stays on `fsxadmin` (the status page uses `fsxadmin-readonly`).
 - TLS verification against a CA-signed ONTAP certificate, instead of disabling verification for the default
-  self-signed one (#24).
-- CloudWatch alarms and runbooks for failed or stuck launches and drills (#25).
-- An option to use VPC endpoints instead of a NAT gateway (#26).
+  self-signed one ([#24](https://github.com/varunrai/fsx-ontap-drs/issues/24)).
+- CloudWatch alarms and runbooks for failed or stuck launches and drills ([#25](https://github.com/varunrai/fsx-ontap-drs/issues/25)).
+- An option to use VPC endpoints instead of a NAT gateway ([#26](https://github.com/varunrai/fsx-ontap-drs/issues/26)).
 
-Other follow-ups (an S3 drill report, #27; status page access tokens, #60) are tracked as enhancements. The status page's
+Other follow-ups (an S3 drill report, [#27](https://github.com/varunrai/fsx-ontap-drs/issues/27); status page access tokens, [#60](https://github.com/varunrai/fsx-ontap-drs/issues/60)) are tracked as enhancements. The status page's
 `lambda:InvokeFunction` permission cannot be limited to its read-only action; see
 [docs/status-page.md](docs/status-page.md).

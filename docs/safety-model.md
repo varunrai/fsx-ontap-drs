@@ -5,24 +5,24 @@ server's iSCSI configuration. The design therefore treats every launched instanc
 otherwise. The orchestrator **fails closed**: when a signal is missing or contradictory, it isolates the instance
 and fails the action rather than guess.
 
-IDs such as G-01, L-17 and T-19 refer to the lab evidence in [validation/evidence.md](./validation/evidence.md).
+IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l-17) and [T-19](validation/evidence.md#t-19) refer to the lab evidence in [validation/evidence.md](./validation/evidence.md).
 
-> **Do not modify or skip the reboot-while-isolated step of the post-launch trigger (L-17, L-18).**
+> **Do not modify or skip the reboot-while-isolated step of the post-launch trigger ([L-17](validation/evidence.md#l-17), [L-18](validation/evidence.md#l-18)).**
 > Any change to it needs a test that proves a drill still cannot reach production.
 
 ## Layers
 
 | Layer | Control | Protects against |
 |---|---|---|
-| Network | Every DRS-launched instance boots in an **isolated security group** (HTTPS only). The trigger refuses to run outside it, removes inherited persistent iSCSI logins and **reboots while isolated**. iSCSI is opened only after the guest has its unique IQN. | The replica logging in to production at boot (G-01), a drill reaching AD or applications (G-11), one launch template serving both modes (G-25) |
-| Identity | Unique IQN per instance: `...:drill-<id>` (drill igroup only) or `...:<host>-<id>` (recovery) | The same IQN on source and replica (G-03) |
-| ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition (G-23), live sessions from the old source (G-02) |
-| Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode (G-05) |
+| Network | Every DRS-launched instance boots in an **isolated security group** (HTTPS only). The trigger refuses to run outside it, removes inherited persistent iSCSI logins and **reboots while isolated**. iSCSI is opened only after the guest has its unique IQN. | The replica logging in to production at boot ([G-01](validation/evidence.md#g-01)), a drill reaching AD or applications ([G-11](validation/evidence.md#g-11)), one launch template serving both modes ([G-25](validation/evidence.md#g-25)) |
+| Identity | Unique IQN per instance: `...:drill-<id>` (drill igroup only) or `...:<host>-<id>` (recovery) | The same IQN on source and replica ([G-03](validation/evidence.md#g-03)) |
+| ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition ([G-23](validation/evidence.md#g-23)), live sessions from the old source ([G-02](validation/evidence.md#g-02)) |
+| Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |
 | Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. | Anything the layers above missed |
-| Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production (G-14) |
+| Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
-Also: drill clones are capped by a QoS policy so a drill cannot starve production (G-08), and the DRS agent
-replicates only the boot disk (G-04).
+Also: drill clones are capped by a QoS policy so a drill cannot starve production ([G-08](validation/evidence.md#g-08)), and the DRS agent
+replicates only the boot disk ([G-04](validation/evidence.md#g-04)).
 
 ## Mode detection
 
@@ -42,7 +42,7 @@ replicates only the boot disk (G-04).
 
 - **Unknown or contradictory mode:** nothing is attached, the instance stays isolated, and DRS marks the
   launch action failed.
-- **Several volumes without an ONTAP consistency group:** a drill does not start (G-09), and `register_source`
+- **Several volumes without an ONTAP consistency group:** a drill does not start ([G-09](validation/evidence.md#g-09)), and `register_source`
   rejects the host. The host-record setting `allowInconsistentSnapshots` turns this off; it makes the clones
   crash-inconsistent across volumes, so do not set it unless you accept that.
 - **Recovery while the old source is running with live sessions:** fails closed unless `allowFenceStop` is true,
@@ -54,22 +54,22 @@ replicates only the boot disk (G-04).
     marks the action failed. Production is unchanged and the recovery instance stays isolated, but the recovery
     does not complete.
   - If the old source is already stopped or has no sessions, the recovery proceeds without a stop and the IQN
-    rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale (L-22).
+    rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale ([L-22](validation/evidence.md#l-22)).
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
-  (B-22). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
+  ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
   treated as possibly ours and isolated, because isolation is the fail-safe direction. A production instance
   passed to AttachLuns during a DRS API outage can therefore be isolated.
-- **ONTAP GET requests wait up to 150 s** for the management endpoint, which follows FSxN's active AZ (L-33).
+- **ONTAP GET requests wait up to 150 s** for the management endpoint, which follows FSxN's active AZ ([L-33](validation/evidence.md#l-33)).
   Write requests never retry.
 
 ## IAM limits
 
 The Lambda role is limited with one gap. `ec2:CreateTags` is restricted to the tag keys `drs-fsxn:mode` and
 `drs-fsxn:host` and to instances that carry `AWSElasticDisasterRecoveryManaged=drs.amazonaws.com`, so the role
-cannot put `drs-fsxn:host` on an ordinary instance (verified live, #52).
+cannot put `drs-fsxn:host` on an ordinary instance (verified live, [#52](https://github.com/varunrai/fsx-ontap-drs/issues/52)).
 `ec2:ModifyNetworkInterfaceAttribute` cannot be limited by tag, because a recovery instance's network interface
-carries no tags (verified). It stays on all resources, and the B-22 rule above is enforced by code, not by IAM.
+carries no tags (verified). It stays on all resources, and the [B-22](validation/evidence.md#b-22) rule above is enforced by code, not by IAM.
 
 Defense in depth that is **not yet implemented** (CHAP for production initiators, a narrower orchestrator ONTAP
 role) is listed in [SECURITY.md](../SECURITY.md).

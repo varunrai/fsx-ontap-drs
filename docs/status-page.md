@@ -55,7 +55,7 @@ module. Nothing is created unless you set `enable_status_page = true`.
 
 > **WARNING: no authentication yet.** The Function URL uses `authorization_type = "NONE"`, so anyone with the link
 > can read the redacted data. Treat the URL as a secret, do not post it in chat or tickets, and **do not enable the
-> hosted page on a production account** until access tokens are in (#60, S-6). Redaction is the only protection.
+> hosted page on a production account** until access tokens are in ([#60](https://github.com/varunrai/fsx-ontap-drs/issues/60), S-6). Redaction is the only protection.
 
 ### What it is
 
@@ -187,5 +187,5 @@ preview output.
 ## Roadmap
 
 Access tokens at two levels (team and viewer), a cookie hand-off and 401 responses for missing or invalid tokens
-are tracked in #60 (S-6, see the [pending table](../status-page/README.md#pending)). Until they land, the hosted
+are tracked in [#60](https://github.com/varunrai/fsx-ontap-drs/issues/60) (S-6, see the [pending table](../status-page/README.md#pending)). Until they land, the hosted
 page is acceptable only on a lab or test account.

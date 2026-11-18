@@ -1,7 +1,7 @@
 # Architecture
 
 How a drill and a real recovery work, and what runs where. The control layers and the mode rules have their own
-page: [safety-model.md](./safety-model.md). IDs such as G-04 and L-17 point into the lab evidence in
+page: [safety-model.md](./safety-model.md). IDs such as [G-04](validation/evidence.md#g-04) and [L-17](validation/evidence.md#l-17) point into the lab evidence in
 [validation/evidence.md](./validation/evidence.md); open work is in the
 [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues).
 
@@ -12,10 +12,10 @@ page: [safety-model.md](./safety-model.md). IDs such as G-04 and L-17 point into
 | S1 | A Windows Server EC2 instance with C: on EBS (replicated by DRS) and every data disk an iSCSI LUN on FSxN |
 | S2 | FSxN **Multi-AZ** in one Region; the DR target is **another AZ** of that Region |
 | S3 | Native MPIO (MSDSM, ALUA) with two sessions to each of the two iSCSI LIFs (one per FSxN node) |
-| S4 | DRS replicates **only the boot disk** (the agent's `--devices` is set to it, G-04) |
+| S4 | DRS replicates **only the boot disk** (the agent's `--devices` is set to it, [G-04](validation/evidence.md#g-04)) |
 | S5 | N LUNs across M volumes per host (several volumes need an ONTAP consistency group); one host per IQN |
 
-**Not covered:** application-consistent snapshots (G-18), Region or FSxN-level failure (G-20), WSFC and shared
+**Not covered:** application-consistent snapshots ([G-18](validation/evidence.md#g-18)), Region or FSxN-level failure ([G-20](validation/evidence.md#g-20)), WSFC and shared
 igroups, Linux guests, on-premises servers.
 
 ## Why it works
@@ -49,11 +49,11 @@ igroups, Linux guests, on-premises servers.
 ## Post-launch action
 
 DRS runs the **Command** document `<prefix>-PostLaunchTrigger` on the launched instance. (The DRS `DYNAMIC`
-parameter for the instance id is rejected at run time, so the trigger reads its own id from IMDS, L-11.) The trigger:
+parameter for the instance id is rejected at run time, so the trigger reads its own id from IMDS, [L-11](validation/evidence.md#l-11).) The trigger:
 
 1. refuses to run, changing nothing, unless the instance is in the isolated security group;
 2. removes persistent iSCSI logins inherited from the source and **reboots while isolated** (`exit 3010`; SSM
-   re-runs the trigger after the reboot). This step is mandatory (L-17);
+   re-runs the trigger after the reboot). This step is mandatory ([L-17](validation/evidence.md#l-17));
 3. starts the Automation `<prefix>-AttachLuns` for itself and waits. It exits non-zero unless the Automation
    succeeded, which is how DRS marks the launch action succeeded or failed.
 
@@ -87,9 +87,9 @@ so a function error always fails the step.
 
 1. If the host record already names this instance and IQN, this is a retry and nothing changes.
 2. **Fence the old source.** Sessions of an instance that EC2 reports stopped or terminated are stale and ignored
-   (L-22). Live sessions from a running source fail closed unless `allowFenceStop` is set, in which case the
+   ([L-22](validation/evidence.md#l-22)). Live sessions from a running source fail closed unless `allowFenceStop` is set, in which case the
    source is force-stopped and the Lambda waits up to 240 s. A partitioned but running source keeps its
-   sessions for about 12 minutes; after that the rotation alone fences it (L-34).
+   sessions for about 12 minutes; after that the rotation alone fences it ([L-34](validation/evidence.md#l-34)).
 3. **Rotate the IQN** in every production igroup: add `…:<host>-<id>`, force-remove the old IQN.
 4. Update the host record (`iqn`, `instanceId`, `previousInstanceId`, `previousIqn`, `recoveredAt`).
 5. `open_network` later moves the instance to the production security group.
@@ -101,7 +101,7 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
 
 - When an instance terminates, EventBridge calls `teardown`: it deletes the instance's disk report, unmaps and
   deletes the igroup and clones, **purges the clones from the SVM recovery queue** (they would pin the snapshot
-  for 12 hours, L-16) and deletes the drill snapshot (consistency-group snapshots through the CG API).
+  for 12 hours, [L-16](validation/evidence.md#l-16)) and deletes the drill snapshot (consistency-group snapshots through the CG API).
 - A daily `sweep` tears down drills whose instance is gone, deletes orphaned `drl_*` snapshots that carry our
   marker, and alerts on expired drills that are still running.
 
