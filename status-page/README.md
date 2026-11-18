@@ -51,7 +51,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
-| ⑧ Many file systems | The fleet of ⑦ plus five file systems without hosts (one unreachable, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
+| ⑧ Many file systems | The fleet of ⑦ plus eleven file systems without hosts (one unreachable, one critical, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
 | ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)

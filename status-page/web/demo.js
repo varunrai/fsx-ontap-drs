@@ -37,7 +37,7 @@ window.Demo = (() => {
     { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
     { id: "fleet", title: "⑦ Several file systems", dur: 40 },
-    { id: "fleetmany", title: "⑧ Many file systems (header)", dur: 30 },
+    { id: "fleetmany", title: "⑧ Many file systems (14)", dur: 30 },
   ];
   let cur = "steady", t0 = Date.now(), touring = false;
   const listeners = [];
@@ -256,6 +256,12 @@ window.Demo = (() => {
       mkFs("f", "fsx-dr3", "drs-fsxn-dr3", ["10.20.1.50", "10.20.2.92"], 0, 1024, "unknown"),
       mkFs("1", "fsx-analytics", "drs-fsxn-analytics", ["10.20.1.51", "10.20.2.93"], 300, 4096, "ok"),
       mkFs("2", "fsx-home", "drs-fsxn-home", ["10.20.1.52", "10.20.2.94"], 410, 2048, "ok"),
+      mkFs("3", "fsx-erp", "drs-fsxn-erp", ["10.20.1.53", "10.20.2.95"], 1500, 2048, "ok"),
+      mkFs("4", "fsx-crm", "drs-fsxn-crm", ["10.20.1.54", "10.20.2.96"], 620, 1024, "ok"),
+      mkFs("5", "fsx-build", "drs-fsxn-build", ["10.20.1.55", "10.20.2.97"], 1900, 2048, "crit"),
+      mkFs("6", "fsx-media", "drs-fsxn-media", ["10.20.1.56", "10.20.2.98"], 3100, 8192, "ok"),
+      mkFs("7", "fsx-test", "drs-fsxn-test", ["10.20.1.57", "10.20.2.99"], 90, 512, "ok"),
+      mkFs("8", "fsx-backup", "drs-fsxn-backup", ["10.20.1.58", "10.20.2.100"], 5200, 8192, "ok"),
     ] : [];
     const out = { generatedAt: nowIso, source: "demo", region: "ap-southeast-1",
       errors: many ? ["drs-fsxn-dr3: ONTAP unreachable (demo)"] : [], fsxn: A, fileSystems: [A, B, C, ...extra],

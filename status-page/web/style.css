@@ -377,7 +377,9 @@ button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outlin
 .fsf-q:focus { border-color: var(--cyan); outline: none; }
 .fsf-list { max-height: 168px; overflow-y: auto; }
 .fsf { position: relative; }
-.fsf-head { gap: 8px; }
+.fsf-head { gap: 6px; flex-wrap: nowrap; align-items: center; }
+.fsf-title, .fsf-head .mono, .fsf-toggle { white-space: nowrap; }
+.fsf-title { letter-spacing: .2px; font-size: 10.5px; }
 .fsf-toggle { margin-left: auto; }
 .fsf-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 12; padding: 8px; background: var(--panel); border: 1px solid #22d3ee66;
   border-radius: 8px; box-shadow: 0 14px 36px #000b; }

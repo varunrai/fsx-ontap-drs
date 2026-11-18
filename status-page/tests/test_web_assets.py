@@ -34,8 +34,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=21", html)
-        self.assertNotIn("?v=20", html)
+            self.assertIn(f"{name}?v=22", html)
+        self.assertNotIn("?v=21", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -128,8 +128,8 @@ class FleetDemoTest(unittest.TestCase):
             "health:d.fileSystems.map(f=>f.health),hosts:d.hosts.length}))")
         out = subprocess.run(["node", "-e", script, os.path.join(WEB, "demo.js")], capture_output=True, text=True, check=True)
         got = json.loads(out.stdout)
-        self.assertEqual(got["n"], 8)
-        self.assertEqual(got["ids"], 8)
+        self.assertEqual(got["n"], 14)
+        self.assertEqual(got["ids"], 14)
         self.assertIn("unknown", got["health"])
         self.assertEqual(got["hosts"], 4)
 
