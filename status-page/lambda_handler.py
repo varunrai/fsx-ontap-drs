@@ -5,7 +5,8 @@ The Function URL is UNAUTHENTICATED, so redaction is the only protection: everyt
 closed (502, generic body, never partial or unredacted data).
 
 Environment (lambda_handler):
-  STATUS_CONFIG           JSON: region, fsxId, svm, paramPrefix, automationDoc, securityGroups
+  STATUS_CONFIG           JSON: region, fsxId, svm, paramPrefix, automationDoc, securityGroups; optional
+                          discover (default true) and discoveryPrefix (default drs-fsxn) for other file systems
   STATUS_ONTAP_SECRET_ARN ONTAP credentials secret (also the source of the redaction key)
   ONTAP_HOST, ONTAP_VERIFY_TLS  read by aws_boto.BotoCli
   REDACTION_KEY           optional override of the derived redaction key (utf-8)
@@ -21,6 +22,7 @@ import os
 import threading
 import time
 
+import backends as backends_mod
 import collector
 import redact as redact_mod
 from aws_boto import BotoCli
@@ -169,12 +171,41 @@ def _build_from_env():
         "progressStaleHours": float(raw.get("progressStaleHours", 2)),
     }
     cli = BotoCli(cfg["region"])
-    readiness = collector.ReadinessFetcher(cli, ttl=float(raw.get("readinessTtl", 300)))
+    rttl = float(raw.get("readinessTtl", 300))
+    discovery = (backends_mod.DiscoveryCache(cli, raw.get("discoveryPrefix") or "drs-fsxn", rttl)
+                 if raw.get("discover", True) else None)
+    clis, fetchers = {}, {}
+
+    def cli_for(backend):
+        name = backend["name"]
+        if name not in clis:
+            clis[name] = cli if backend.get("primary") else cli.for_backend(backend.get("ontapHost"),
+                                                                            backend.get("secretArn"))
+        return clis[name]
+
+    def readiness_for(backend):
+        name = backend["name"]
+        if name not in fetchers:
+            fetchers[name] = collector.ReadinessFetcher(cli_for(backend), ttl=rttl)
+        return fetchers[name]
+
     override = os.environ.get("REDACTION_KEY")
     key = override.encode("utf-8") if override else hashlib.sha256(cli.secret_bytes()).digest()
 
     def produce():
-        return collector.build_status(collector.fetch_raw(cli, cfg, readiness=readiness), cfg)
+        discovered, errors = discovery.get() if discovery else ([], [])
+        errors = list(errors)  # the cache keeps its own list
+        usable = []
+        for b in discovered:  # hosted reads ONTAP itself: it needs the endpoint and the read-only secret
+            if b.get("ontapHost") and b.get("secretArn"):
+                usable.append(b)
+            else:
+                errors.append(f"discovery: {b['name']} lacks the ontap-host or status-secret-arn tag, skipped")
+        backends = backends_mod.resolve_backends(cfg, usable)
+        backends[0] = dict(backends[0], primary=True)
+        status = collector.collect(cli_for, cfg, backends, readiness_for=readiness_for)
+        status["errors"] = errors + status["errors"]
+        return status
 
     ttl = float(os.environ.get("STATUS_CACHE_SECONDS", "30"))
     web_dir = os.environ.get("STATUS_WEB_DIR") or os.path.join(HERE, "web")

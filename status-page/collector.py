@@ -92,6 +92,19 @@ class AwsCli:
         return self.invoke(self.function, {"action": "ontap_get", "requests": requests})
 
 
+class FunctionCli:
+    """A view of one AwsCli (shared credentials) bound to another orchestrator function (one per backend)."""
+
+    def __init__(self, parent, function):
+        self.parent, self.function = parent, function
+
+    def call(self, service, op, *args):
+        return self.parent.call(service, op, *args)
+
+    def ontap_get(self, requests):
+        return self.parent.invoke(self.function, {"action": "ontap_get", "requests": requests})
+
+
 class TtlCache:
     """Caches `produce()` for `ttl` seconds; one production at a time, concurrent callers share it.
 

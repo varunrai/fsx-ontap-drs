@@ -330,5 +330,23 @@ class SecretBytesTest(unittest.TestCase):
         self.assertEqual(len(sm.calls), 1)
 
 
+class ForBackendTest(unittest.TestCase):
+    def test_child_shares_clients_and_has_own_ontap_host_and_secret(self):
+        ssm = FakeClient(responses={"get_automation_execution": {"x": 1}})
+        sm = FakeClient(responses={"get_secret_value": {"SecretString": "{}"}})
+        session = FakeSession(ssm=ssm, secretsmanager=sm)
+        hosts = []
+        parent = aws_boto.BotoCli("r", session=session, ontap_factory_for=lambda h: hosts.append(h) or FakeOntap())
+        child = parent.for_backend("10.0.0.9", "arn:fake-b")
+        child.call("ssm", "get-automation-execution", "--automation-execution-id", "e")
+        parent.call("ssm", "get-automation-execution", "--automation-execution-id", "e")
+        self.assertEqual(session.created, ["ssm"])  # one client, shared
+        self.assertEqual(child.secret_bytes(), b"{}")
+        self.assertEqual(sm.calls[0][1], {"SecretId": "arn:fake-b"})
+        self.assertEqual(child.secret_arn, "arn:fake-b")
+        child._ontap_factory()
+        self.assertEqual(hosts, ["10.0.0.9"])
+
+
 if __name__ == "__main__":
     unittest.main()

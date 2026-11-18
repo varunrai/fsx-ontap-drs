@@ -108,8 +108,12 @@ def _merge_pages(pages):
 
 
 class BotoCli:
-    def __init__(self, region, session=None, ontap_factory=None, ontap_connect_wait=20, ontap_timeout=10):
+    def __init__(self, region, session=None, ontap_factory=None, ontap_connect_wait=20, ontap_timeout=10,
+                 ontap_host=None, secret_arn=None, ontap_factory_for=None):
         self.region = region
+        self.ontap_host, self.secret_arn = ontap_host, secret_arn  # None: ONTAP_HOST / STATUS_ONTAP_SECRET_ARN env
+        self._ontap_factory_for = ontap_factory_for  # host -> client, for tests of the other backends
+        self._parent = None
         self.ontap_connect_wait = ontap_connect_wait
         self.ontap_timeout = ontap_timeout
         self._session, self._clients = session, {}
@@ -119,7 +123,18 @@ class BotoCli:
         self._secret = None
 
     # ------------------------------------------------------------------ AWS
+    def for_backend(self, ontap_host, secret_arn):
+        """Another file system's view: shares this one's AWS session and clients, own ONTAP host and secret."""
+        child = BotoCli(self.region, ontap_connect_wait=self.ontap_connect_wait, ontap_timeout=self.ontap_timeout,
+                        ontap_host=ontap_host, secret_arn=secret_arn,
+                        ontap_factory=(lambda: self._ontap_factory_for(ontap_host)) if self._ontap_factory_for
+                        else None)
+        child._parent = self
+        return child
+
     def _client(self, service):
+        if self._parent is not None:
+            return self._parent._client(service)
         with self._lock:  # called from the collector's worker threads; client creation is not thread-safe
             if self._session is None:
                 import boto3  # lazy: tests and the local server do not need boto3
@@ -152,7 +167,7 @@ class BotoCli:
         """Raw SecretString of the ONTAP secret (env STATUS_ONTAP_SECRET_ARN), fetched once and cached."""
         with self._lock:
             if self._secret is None:
-                arn = os.environ["STATUS_ONTAP_SECRET_ARN"]
+                arn = self.secret_arn or os.environ["STATUS_ONTAP_SECRET_ARN"]
                 client = self._client("secretsmanager")
                 self._secret = client.get_secret_value(SecretId=arn)["SecretString"].encode("utf-8")
             return self._secret
@@ -161,7 +176,7 @@ class BotoCli:
     def _default_ontap_factory(self):
         from ontap import OntapClient  # in the Lambda zip the orchestrator's ontap.py sits at the root
         creds = json.loads(self.secret_bytes())
-        return OntapClient(os.environ["ONTAP_HOST"], creds["username"], creds["password"],
+        return OntapClient(self.ontap_host or os.environ["ONTAP_HOST"], creds["username"], creds["password"],
                            verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() in ("1", "true", "yes"),
                            timeout=self.ontap_timeout, connect_wait=self.ontap_connect_wait)
 
