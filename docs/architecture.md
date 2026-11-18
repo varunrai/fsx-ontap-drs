@@ -3,7 +3,8 @@
 How a drill and a real recovery work, and what runs where. The control layers and the mode rules have their own
 page: [safety-model.md](./safety-model.md). IDs such as [G-04](validation/evidence.md#g-04) and [L-17](validation/evidence.md#l-17) point into the lab evidence in
 [validation/evidence.md](./validation/evidence.md); open work is in the
-[GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues).
+[GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). For what Terraform deploys and what each script
+does, see [workflow.md](./workflow.md).
 
 ## Scope
 

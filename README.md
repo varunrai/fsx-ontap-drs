@@ -91,7 +91,7 @@ source server with the same `onboard.sh`.
 | `scripts/` | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/` |
 | `status-page/` | Read-only status page (Python stdlib server plus a vanilla JS page), with tests; also the code of the optional hosted status Lambda (off by default, unauthenticated in this phase, redacted; see [docs/status-page.md](docs/status-page.md)) |
 | `assets/` | Media used in this README (status page demo) |
-| `docs/` | Architecture, safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log |
+| `docs/` | Architecture, workflow (what Terraform deploys, what each script does), safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log |
 
 ## Not supported
 

@@ -1,0 +1,295 @@
+# Workflow: from `terraform apply` to an attached LUN
+
+What Terraform deploys, what each script does, and what happens when DRS launches an instance. It covers both
+entry paths, the [lab](./lab-guide.md) and [onboarding an existing server](./onboarding.md), which share one
+Terraform module and one `onboard.sh`. The design rationale is in [architecture.md](./architecture.md) and the
+control layers are in [safety-model.md](./safety-model.md). IDs such as [L-17](validation/evidence.md#l-17) point into
+the lab evidence in [validation/evidence.md](./validation/evidence.md).
+
+| Layer | What it is |
+|---|---|
+| Infrastructure | Terraform deploys [modules/orchestrator](../modules/orchestrator). `examples/lab` also builds the VPC, FSxN and a Windows source around it. `examples/existing` wires the module to yours. |
+| Operator scripts | Bash on your machine, using the AWS CLI and SSM Run Command. They read their targets from `terraform output` in `TF_DIR`. Every step reads state first, so a rerun changes nothing that is already right. |
+| Runtime | The DRS post-launch action starts an SSM Automation, which calls the orchestrator Lambda and guest PowerShell. EventBridge cleans up when an instance terminates, and once a day. |
+
+## 1. What Terraform deploys
+
+Both examples call the same module. The difference is who owns the VPC, the file system, the source server and the
+ONTAP secret: the lab creates them, and an existing deployment passes them in as variables.
+
+```mermaid
+flowchart TB
+  subgraph REG["AWS Region"]
+    DRS["AWS DRS<br/>replication template"]
+    SSM["SSM documents<br/>PostLaunchTrigger, AttachLuns, GuestAttach"]
+    PS["Parameter Store<br/>prefix/host and prefix/disks"]
+    SEC["Secrets Manager<br/>ONTAP credentials"]
+    EB["EventBridge<br/>terminated and daily sweep"]
+    SNS["SNS alerts"]
+    subgraph VPC["VPC (lab: created, existing: yours)"]
+      subgraph AZA["AZ-A production subnet"]
+        SRC["Windows source EC2<br/>C: on EBS, D: and E: iSCSI LUNs"]
+      end
+      subgraph AZB["AZ-B DR subnet"]
+        STG["DRS staging<br/>replication server and EBS"]
+        LAM["Orchestrator Lambda"]
+        REC["Drill or recovery EC2<br/>launched by DRS, isolated SG"]
+      end
+      subgraph FSX["FSx for ONTAP, Multi-AZ"]
+        N1["node-1, AZ-A<br/>production LUNs and igroup"]
+        N2["node-2, AZ-B<br/>standby, serves LUNs after AZ-A loss"]
+      end
+    end
+  end
+  SRC -->|"C: block replication"| STG
+  SRC -->|"iSCSI 3260, MPIO"| N1
+  STG -->|"DRS launches"| REC
+  REC -->|"iSCSI, only after IQN change"| N2
+  LAM -->|"ONTAP REST 443"| FSX
+  LAM --> PS
+  LAM --> SNS
+  LAM -.->|"reads"| SEC
+  EB -->|"teardown, sweep"| LAM
+  SSM -->|"prepare, open_network, verify_sessions, finalize"| LAM
+  DRS -.->|"post-launch action"| SSM
+```
+
+The data LUNs are never copied. A DRS-launched instance in AZ-B reaches the same file system through node-2, and
+only after the orchestrator has given it its own IQN and opened iSCSI in its security group.
+
+### The module: `modules/orchestrator`
+
+Deployed by both examples.
+
+| File | Resources | Role |
+|---|---|---|
+| [lambda.tf](../modules/orchestrator/lambda.tf) | Orchestrator Lambda (540 s timeout, in the VPC) and two log groups | The control plane. It zips `src/orchestrator/drs_fsxn`, calls the ONTAP REST API, EC2, DRS, SSM and SNS, and reads its settings from environment variables. |
+| [ssm.tf](../modules/orchestrator/ssm.tf) | `PostLaunchTrigger` (Command) | DRS runs this on the launched instance. Guard: it does nothing unless the instance is in the isolated security group ([post-launch-guard.ps1.tftpl](../modules/orchestrator/ssm/post-launch-guard.ps1.tftpl)). It clears inherited iSCSI logins and **reboots while isolated**, then starts `AttachLuns` and waits for it. |
+| | `AttachLuns` (Automation, [template](../modules/orchestrator/ssm/attach-luns.automation.yaml.tftpl)) | The pipeline in section 4. On any failure it re-isolates the instance and fails the launch action. |
+| | `GuestAttach` (Command) | Writes [FsxnDr.ps1](../src/guest/FsxnDr.ps1) to `C:\ProgramData\FsxnDr` and runs the phase it is given: `identity`, `login` or `attach`. |
+| | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
+| | [invoke_orchestrator.py](../modules/orchestrator/ssm/invoke_orchestrator.py) | Embedded in every `aws:executeScript` step. It calls the Lambda synchronously and raises on a function error, so any Lambda failure fails the step. |
+| [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
+| [security.tf](../modules/orchestrator/security.tf) | `dr-isolated`, `drill-iscsi` and Lambda security groups, plus ingress rules on your FSxN security group | Isolated: outbound HTTPS only, the launch default. Drill-iscsi: outbound 3260 to FSxN only. On FSxN: 3260 from the drill and recovery groups, 443 from the Lambda. |
+| [iam.tf](../modules/orchestrator/iam.tf) | Roles for the Lambda, the Automation and recovery instances; an operator policy | The Lambda can stop only instances tagged `drs-fsxn:host` and tag only DRS-managed ones. The recovery profile lets an instance start `AttachLuns`. |
+| [status_page.tf](../modules/orchestrator/status_page.tf) | Status Lambda and Function URL (off by default) | Optional hosted read-only status page with redacted data. See [status-page.md](./status-page.md). |
+| [outputs.tf](../modules/orchestrator/outputs.tf) | Function name, prefix, document names, security group ids, instance profile, DR subnet | The scripts read these through `terraform output`. |
+
+### Lab additions: `examples/lab`
+
+| File | Creates |
+|---|---|
+| [network.tf](../examples/lab/network.tf) | A VPC with two AZs, public and private subnets, and one NAT gateway in the DR AZ. Routes are separate `aws_route` resources so the routes FSxN injects survive ([L-3](validation/evidence.md#l-3)). |
+| [fsxn.tf](../examples/lab/fsxn.tf) | A generated `fsxadmin` secret, Multi-AZ FSxN with `route_table_ids`, the SVM `svm_drs` and the lab volumes. |
+| [source.tf](../examples/lab/source.tf) | A Windows Server 2022 source in AZ-A tagged `drs-fsxn:host`; optionally the DRS replication template. |
+| [security.tf](../examples/lab/security.tf), [iam.tf](../examples/lab/iam.tf) | The FSxN and app-prod security groups; the source role (SSM, DRS agent, disk report). |
+| [ssm.tf](../examples/lab/ssm.tf) | The `LabSetup` document with the steps `mpio`, `connect` and `labdisks`. |
+| [main.tf](../examples/lab/main.tf) | Calls the module with `enable_lab_actions = true` and `ontap_verify_tls = false`. |
+
+### Existing server: `examples/existing`
+
+The module only. You pass in `vpc_id`, `lambda_subnet_ids`, `dr_subnet_id`, `recovery_security_group_ids`,
+`fsxn_security_group_id`, `fsxn_management_ip`, `svm_name` and `ontap_secret_arn`. It creates no network, file system,
+source server or DRS template. The route tables of the Lambda subnets must be listed in the file system's
+`RouteTableIds`, or the Lambda cannot reach the floating management IP ([G-07](validation/evidence.md#g-07)). Its outputs
+use the same names as the lab's, so the scripts work unchanged with `TF_DIR=examples/existing`.
+
+## 2. Onboarding: two entry paths, one `onboard.sh`
+
+```mermaid
+flowchart LR
+  subgraph LAB["Lab path"]
+    LU["lab-up.sh"] --> TA1["terraform apply<br/>examples/lab"] --> LB["lab-bootstrap.sh<br/>MPIO, LUNs, CG, disks"]
+  end
+  subgraph EXI["Existing server"]
+    TA2["terraform apply<br/>examples/existing"] --> PRE["Already in place on your side:<br/>Multi-AZ FSxN, MPIO, LUN maps,<br/>igroup, consistency group, secret"]
+  end
+  LB --> OB["onboard.sh"]
+  PRE --> OB
+  OB --> S1["1. preflight.sh"] --> S2["2. install-drs-agent.sh"] --> S3["3. tag and register_source"] --> S4["4. configure-drs.sh"]
+  S4 -.->|"after replication is CONTINUOUS"| DR["drs-test.sh drill"]
+```
+
+The lab builds its prerequisites itself, then hands over to the same `onboard.sh` that an existing server uses. Each
+step reads the current state and writes only what differs.
+
+1. **Preflight, [preflight.sh](../scripts/preflight.sh) (read only).** It collects facts and hands them as JSON to
+   [src/onboarding/preflight.py](../src/onboarding/preflight.py), which prints `PASS`, `WARN` or `FAIL` per check.
+   - From AWS: the FSx deployment type, the SSM ping status, the DRS replication state.
+   - From the guest over SSM: MPIO claim, initiator IQN, computer name, iSCSI sessions per LIF, TCP 3260 to each LIF.
+   - From ONTAP: the Lambda's `preflight_facts` action (GET requests only) returns the LUNs mapped to the IQN, the
+     volumes, the consistency group and the LIFs.
+   - It fails on: FSxN not Multi-AZ, MPIO not claiming iSCSI, no LUNs mapped, several volumes without a consistency
+     group, an unreachable LIF, replication `STALLED` or `DISCONNECTED`. A fact it cannot read is only a warning.
+2. **DRS agent, [install-drs-agent.sh](../scripts/install-drs-agent.sh).**
+   - It looks up existing DRS source servers by instance id and hostname. It stops on an ambiguous hostname, and an
+     existing server must replicate at most one disk.
+   - It checks that DRS is initialised, has a replication template, and that the two DRS service instance profiles hold
+     a role ([L-10](validation/evidence.md#l-10)).
+   - It finds the boot disk (and refuses if it is iSCSI), then runs the installer with `--devices \\?\PhysicalDriveN`.
+   - It applies per-server replication settings: staging in the DR subnet, private routing, no public IP.
+3. **Fencing tag and host record.**
+   - It sets `drs-fsxn:host=<HOST>`. The tag is what allows the Lambda to stop this instance as a fence, and it enrols
+     the server in `DiskReport`.
+   - The Lambda's `register_source` action checks against ONTAP that the IQN maps LUNs, then writes
+     `<prefix>/host/<HOST>`: the IQN, instance id, consistency group, volume-to-letter map, services,
+     `allowFenceStop` and `snapshotSelection`.
+4. **Launch settings, [configure-drs.sh](../scripts/configure-drs.sh).**
+   - The DRS launch configuration: no private-IP copy, copy tags, started, no right-sizing, post-launch actions on.
+   - A new default version of the EC2 launch template: the source's instance type, the DR subnet, **the isolated
+     security group only**, the recovery instance profile, IMDSv2.
+   - A DRS launch action that runs `PostLaunchTrigger` (order 2000, not optional).
+
+`onboard.sh` then starts the `DiskReport` association once. With `--drill` it runs a first drill afterwards.
+
+## 3. The lab: build a production-like source, then onboard it
+
+### Bring it up: `lab-up.sh` (resumable)
+
+1. `terraform init`.
+2. `terraform apply` on `examples/lab`. FSxN creation takes about 45 minutes.
+3. [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) turns the empty source into a production-like iSCSI server:
+   - It waits for SSM and for the computer rename.
+   - MPIO runs in up to three passes with a reboot after each, until iSCSI is claimed (about 20 minutes).
+   - The Lambda's `lab_setup` creates the LUNs (`app01_data` 50 GB, `app01_log` 20 GB), the igroup `ig_app01` and the
+     consistency group `cg_app01`.
+   - The `LabSetup` document logs in with two sessions per LIF and formats D: and E:.
+   - It calls `register_source` and writes `drs-marker.txt` on D: and E:, which later proves what a drill sees.
+4. `onboard.sh --cg cg_app01`, the same path as section 2.
+
+Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB) before the first drill.
+
+### Tear it down: `lab-down.sh --yes` (the order matters)
+
+1. Terminate the DRS recovery instances of the lab source.
+2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
+3. Disconnect and delete the DRS source server.
+4. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
+5. Delete the SSM parameters under `<prefix>/host` and `<prefix>/disks`.
+6. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
+7. Run `terraform destroy`, retried once after step 6.
+8. Delete the collected snapshots. Other DRS volumes and snapshots are listed, never deleted, unless you pass a
+   `--purge-*` flag. Without `--yes` the script prints the plan and exits.
+
+## 4. What happens when DRS launches an instance
+
+> **The [L-17](validation/evidence.md#l-17) step.** The C: replica carries the source's persistent iSCSI logins. In the
+> lab, a drill that reached the iSCSI network with them mounted the production LUNs and corrupted NTFS. The trigger
+> therefore clears them and reboots while the instance is still isolated, before anything else runs.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant D as AWS DRS
+  participant G as Guest (Windows)
+  participant A as AttachLuns (SSM Automation)
+  participant L as Orchestrator Lambda
+  participant F as FSxN ONTAP
+  D->>G: launch in the isolated SG, run PostLaunchTrigger
+  Note over G: guard: must be in the isolated SG
+  Note over G: clear inherited logins, reboot while isolated
+  G->>A: start AttachLuns for this instance
+  A->>L: prepare
+  L->>F: drill: snapshot and FlexClones. recovery: fence, rotate IQN
+  L-->>A: mode and plan
+  A->>G: Identity phase, new unique IQN
+  A->>L: open_network
+  Note over L: drill: isolated plus drill-iscsi SG. recovery: production SG
+  A->>G: Login phase
+  G->>F: iSCSI login with the new IQN, MPIO check
+  A->>L: verify_sessions
+  L->>F: only the assigned IQN logged in?
+  A->>G: Attach phase, disks online, letters, services
+  A->>L: finalize, containment check, SNS
+  A-->>G: success
+  G-->>D: exit 0, launch action succeeded
+  Note over A,L: any failure: NotifyFailure re-isolates a drill and alerts, FailExecution fails the action
+```
+
+All Lambda calls go through one `aws:executeScript` invoker, so a function error always fails the step. If any step
+fails, the trigger exits non-zero and DRS marks the launch action failed.
+
+| Step | Runs as | What it does |
+|---|---|---|
+| WaitForSsmOnline | Automation | Waits for the instance's SSM ping status to be Online (up to 30 minutes). |
+| Prepare | Lambda `prepare` | Decides drill or recovery from the DRS job and fails closed when unsure. Drill: snapshot, FlexClones, drill igroup. Recovery: fence the old source, rotate the IQN, update the host record. Returns the plan. |
+| GuestIdentity | GuestAttach `identity` | Sets a unique IQN, removes persistent targets and, for a drill, turns off DNS registration. |
+| OpenNetwork | Lambda `open_network` | Drill: isolated plus drill-iscsi security groups. Recovery: the production security groups. |
+| GuestLogin | GuestAttach `login` | Persistent logins with the new IQN, two per LIF, and an MPIO check. |
+| VerifySessions | Lambda `verify_sessions` | Checks on ONTAP that only the assigned IQN is logged in from this instance. Otherwise it re-isolates the instance and fails. |
+| GuestAttach | GuestAttach `attach` | Brings disks online, restores drive letters and restarts the listed services. |
+| Finalize | Lambda `finalize` | Containment check and SNS notification. |
+
+On termination, EventBridge calls `teardown`, which removes the instance's igroup, clones and snapshot and purges the
+SVM recovery queue ([L-16](validation/evidence.md#l-16)). A daily `sweep` removes orphaned drills and alerts on expired
+ones.
+
+## 5. Drill vs recovery: what changes on ONTAP
+
+A drill gets its own copy of the data and its own igroup. A recovery takes over the production igroup by swapping the
+IQN in it, so the old server cannot log in again even if it comes back.
+
+**Drill.** Production is untouched.
+
+```mermaid
+flowchart LR
+  subgraph PROD["Production, unchanged"]
+    SRC["Source EC2<br/>IQN host"] -->|"logged in"| IGP["igroup ig_app01<br/>production IQN only"] -->|"maps"| LUN["app01_data / lun0"]
+  end
+  subgraph DRILL["Drill, created by prepare"]
+    DEC["Drill EC2<br/>IQN host-drill-id"] -->|"logs in"| IGD["igroup drl_id<br/>drill IQN only"] -->|"maps"| CLN["FlexClone drl_id_app01_data<br/>QoS drs_drill_qos"]
+  end
+  LUN -->|"snapshot and clone"| CLN
+```
+
+One volume gets a volume snapshot. Several volumes get a consistency-group snapshot; without a consistency group the
+drill fails closed. Each clone carries the comment `drs-fsxn-drill ... expires=...` and is mapped with the production
+LUN ids.
+
+**Recovery.** Same LUN, new owner.
+
+```mermaid
+flowchart LR
+  OLD["Old source EC2<br/>fenced, stopped if allowed"] -.->|"IQN removed"| IG["igroup ig_app01<br/>remove old IQN, add new IQN"]
+  REC["Recovery EC2<br/>IQN host-id"] -->|"logs in"| IG
+  IG -->|"maps"| LUN["app01_data / lun0<br/>same production LUN"]
+```
+
+Sessions from a stopped or terminated old source are ignored. Live sessions fail closed unless `allowFenceStop` is
+true; then the Lambda stops the source and waits up to 240 seconds. A partitioned but running source keeps its sessions
+for about 12 minutes ([L-34](validation/evidence.md#l-34)); after that the IQN rotation alone fences it. The host record
+then gets the new IQN and instance id, and `open_network` moves the instance to the production security group. Failback
+is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
+
+## 6. Reference
+
+### Scripts
+
+| Script | Used in | Effect | Role |
+|---|---|---|---|
+| [common.sh](../scripts/common.sh) | all | library | Terraform output reader, Region resolution, `invoke_lambda`, `run_ps` and `run_doc` over SSM, reboot and wait, source-server lookups, replication settings. |
+| [lab-up.sh](../scripts/lab-up.sh) | lab | creates | init, apply, bootstrap, onboard. |
+| [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs, igroup, consistency group, iSCSI login, disks, host record, marker files. |
+| [preflight.sh](../scripts/preflight.sh) | both | read only | Collects facts; `onboarding.preflight` judges them. |
+| [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs. |
+| [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |
+| [configure-drs.sh](../scripts/configure-drs.sh) | both, failback | writes | Launch configuration, launch template, post-launch action. `LAUNCH_SUBNET_ID` points a failback at production. |
+| [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate`, `settings`. |
+| [lab-down.sh](../scripts/lab-down.sh) | lab | destroys | Ordered, guarded teardown; plan only without `--yes`. |
+| [check-no-ids.sh](../scripts/check-no-ids.sh) | CI | read only | Fails if real AWS identifiers appear in the repository. |
+
+### Lambda actions by caller
+
+| Caller | Actions |
+|---|---|
+| AttachLuns Automation | `prepare`, `open_network`, `verify_sessions`, `finalize` |
+| EventBridge | `teardown` (EC2 terminated), `sweep` (daily) |
+| Operator scripts | `register_source`, `preflight_facts`, `inspect`, `ontap_get` |
+| Lab scripts only | `lab_setup`, `lab_cleanup`; refused unless `ENABLE_LAB_ACTIONS=true` |
+
+### Guest library: `src/guest/FsxnDr.ps1`
+
+One PowerShell library, rewritten to `C:\ProgramData\FsxnDr` by every document that uses it.
+- Post-launch: `Invoke-FsxnIdentity`, `Invoke-FsxnLogin`, `Invoke-FsxnAttach`.
+- Lab: `Initialize-FsxnMpio`, `Connect-FsxnTarget`, `Initialize-FsxnLabDisk`.
+- Status: `Publish-FsxnDiskReport`.
