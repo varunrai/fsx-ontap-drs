@@ -64,14 +64,9 @@ def _c(cid, status, text="", fix=""):
 
 
 # ------------------------------------------------------------------ individual checks
-def _preflight(prog, stale, now):
+def _preflight(prog):
     if prog is None:
         return _c("preflight", "pending", "no progress record (onboarded before progress records or without onboard.sh)")
-    if stale:
-        upd = _time(prog.get("updatedAt"))
-        ago = _age((now - upd).total_seconds()) if upd else "?"
-        return _c("preflight", "warn", f"onboard.sh stopped reporting at step {prog.get('step')} "
-                                       f"({prog.get('stepName')}), last update {ago} ago")
     pf = prog.get("preflight") if isinstance(prog.get("preflight"), dict) else None
     if pf is None:
         return _c("preflight", "pending", "no preflight result recorded")
@@ -139,7 +134,7 @@ def _tag(host, inst, fix):
 def _record(rec, ss, inst, failed_over, fix):
     if not rec:
         return _c("record", "crit", "no host record", fix["onboard"])
-    hint = ((ss or {}).get("sourceProperties") or {}).get("identificationHints", {}).get("awsInstanceID")
+    hint = (((ss or {}).get("sourceProperties") or {}).get("identificationHints") or {}).get("awsInstanceID")
     expected = (inst or {}).get("InstanceId") if failed_over or not hint else hint
     if expected and rec.get("instanceId") != expected:
         return _c("record", "crit", f"host record names {rec.get('instanceId')}, expected {expected}", fix["onboard"])
@@ -250,7 +245,7 @@ def evaluate(inp, cfg, now):
            "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}"}
 
     builders = {
-        "preflight": lambda: _preflight(prog, stale, now),
+        "preflight": lambda: _preflight(prog),
         "agent": lambda: _agent(ss, fix),
         "replication": lambda: _replication(ss),
         "tag": lambda: _tag(host, inst, fix),
@@ -260,7 +255,14 @@ def evaluate(inp, cfg, now):
         "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
         "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix),
     }
-    step = prog.get("step") if onboarding and isinstance(prog.get("step"), int) else None
+    # A running record (live or stale) means later steps have not run: pending, not failures.
+    running = bool(prog and prog.get("status") == "running")
+    step = prog.get("step") if running and isinstance(prog.get("step"), int) else None
+    stale_text = ""
+    if stale:
+        upd = _time((prog or {}).get("updatedAt"))
+        stale_text = (f"onboard.sh stopped reporting at step {step} ({prog.get('stepName')}), last update "
+                      f"{_age((now - upd).total_seconds()) if upd else '?'} ago")
     checks = []
     for cid in CHECK_IDS:
         if failed_over and cid in _NA_FAILED_OVER:
@@ -268,7 +270,8 @@ def evaluate(inp, cfg, now):
         elif step is not None and _STEP[cid] > step:
             checks.append(_c(cid, "pending", "waiting for onboarding"))
         elif step is not None and _STEP[cid] == step:
-            checks.append(_c(cid, "running", f"onboard.sh step {step}/4 in progress"))
+            checks.append(_c(cid, "warn", stale_text) if stale
+                          else _c(cid, "running", f"onboard.sh step {step}/4 in progress"))
         elif cid in unknown:
             checks.append(_c(cid, "unknown", f"could not read the {LABELS[cid].lower()}"))
         else:
@@ -281,6 +284,8 @@ def evaluate(inp, cfg, now):
         state = "failed"
     elif onboarding:
         state = "onboarding"
+    elif stale and "crit" not in statuses:
+        state = "warn"
     elif "crit" in statuses:
         state = "drift"
     elif statuses & {"warn", "unknown"}:

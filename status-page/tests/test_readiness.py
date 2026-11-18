@@ -180,7 +180,30 @@ class ReadinessTest(unittest.TestCase):
         inp["progress"] = progress("running", 3, updated=dt.timedelta(hours=3))
         res = run(inp)
         self.assertEqual(res["state"], "warn")
-        self.assertIn("stopped reporting", check(res, "preflight")["text"])
+        self.assertTrue(res["progress"]["stale"])
+        self.assertIn("stopped reporting", check(res, "tag")["text"])
+        self.assertEqual(check(res, "preflight")["status"], "pass")  # real preflight result stays visible
+
+    def test_stale_progress_mid_onboarding_is_warn_not_drift(self):
+        """Final review I-2: a run that stopped at step 2 (no source server yet) is warn, not drift."""
+        inp = ready_inputs()
+        inp.update(progress=progress("running", 2, updated=dt.timedelta(hours=3)), sourceServer=None,
+                   launchConfig=None, launchActions=None, launchTemplate=None, record=None, drillJobs=[],
+                   drState="unprotected")
+        inp["productionInstance"]["Tags"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "warn")
+        self.assertNotIn("crit", {c["status"] for c in res["checks"]}, res["checks"])
+        self.assertEqual(check(res, "agent")["status"], "warn")
+        self.assertIn("stopped reporting at step 2", check(res, "agent")["text"])
+        for cid in ("replication", "tag", "record", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"):
+            self.assertEqual(check(res, cid)["status"], "pending", cid)
+
+    def test_null_identification_hints_do_not_raise(self):
+        """Final review M-4 (re-graded): identificationHints null must not fail the evaluation."""
+        inp = ready_inputs()
+        inp["sourceServer"]["sourceProperties"]["identificationHints"] = None
+        self.assertEqual(check(run(inp), "record")["status"], "pass")
 
     def test_failed_over_is_na(self):
         inp = ready_inputs()

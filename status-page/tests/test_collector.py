@@ -467,6 +467,73 @@ class ReadinessStatusTest(unittest.TestCase):
         flt = next(json.loads(a[1]) for s, o, a in cli.calls if o == "describe-instances")
         self.assertIn("i-0cccccccccccccccc", flt[0]["Values"])
 
+class FinalReviewTest(unittest.TestCase):
+    def test_malformed_progress_records_do_not_fail_the_page(self):
+        """Final review I-1: non-object JSON or a non-string instanceId must not raise."""
+        raw = base_raw()
+        raw["onboardingParams"] = [{"Name": "/drs-fsxn/onboarding/LIST01", "Value": "[1]"},
+                                   {"Name": "/drs-fsxn/onboarding/OBJ01", "Value": json.dumps({"v": 2, "instanceId": {}})},
+                                   {"Name": "/drs-fsxn/onboarding/LST02", "Value": json.dumps(
+                                       {"v": 1, "status": "running", "step": 1, "instanceId": ["i-0aaaaaaaaaaaaaaaa"]})}]
+        hosts = {h["hostname"]: h for h in collector.build_status(raw, CFG, NOW)["hosts"]}
+        self.assertTrue({"LIST01", "OBJ01", "LST02", "APP01"} <= set(hosts))
+        self.assertIsNone(hosts["LST02"]["productionInstanceId"])
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path") and "/drs-fsxn/onboarding" in args:
+                    return {"Parameters": raw["onboardingParams"]}
+                return super().call(service, op, *args)
+        collector.fetch_raw(Cli(), CFG, NOW)  # must not raise
+
+    def test_failed_base_reads_are_unknown_not_drift(self):
+        """Final review I-3: a failed existing read makes the dependent checks unknown, not crit."""
+        for key, ids in (("sourceServers", {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}),
+                         ("instances", {"tag"}), ("jobs", {"lastDrill"})):
+            raw = base_raw()
+            raw[key] = None
+            raw["errors"] = [f"{key}: Throttling"]
+            host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+            st = {c["id"]: c["status"] for c in host["readiness"]["checks"]}
+            for cid in ids:
+                self.assertEqual(st[cid], "unknown", (key, cid))
+            self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), (key, host["alerts"]))
+
+    def test_progress_change_invalidates_readiness_cache(self):
+        """Final review I-4: configure-drs.sh runs after the id set settled; a progress update must refetch."""
+        cli, now = RecordingCli(), [1000.0]
+        f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
+        f.get(["s-1"], version=("running", 2))
+        f.get(["s-1"], version=("running", 2))
+        self.assertEqual(len(cli.calls), 3)
+        f.get(["s-1"], version=("done", 4))
+        self.assertEqual(len(cli.calls), 6)
+
+    def test_fetch_raw_passes_progress_version(self):
+        class Stub:
+            def get(self, ids, version=None):
+                self.version = version
+                return {"bySource": {}, "errors": []}
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path") and "/drs-fsxn/onboarding" in args:
+                    return {"Parameters": [{"Name": "/drs-fsxn/onboarding/SQL02", "Value": self.value}]}
+                return super().call(service, op, *args)
+        a, b, stub = Cli(), Cli(), Stub()
+        a.value, b.value = '{"v": 1, "status": "running"}', '{"v": 1, "status": "done"}'
+        collector.fetch_raw(a, CFG, NOW, readiness=stub)
+        v1 = stub.version
+        collector.fetch_raw(b, CFG, NOW, readiness=stub)
+        self.assertNotEqual(v1, stub.version)
+
+    def test_jobs_window_covers_drill_limit(self):
+        """Final review I-5: a drill limit above 30 days must widen the DRS job window."""
+        cli = RecordingCli()
+        collector.fetch_raw(cli, dict(CFG, drillMaxAgeDays=60), NOW)
+        jobs = next(a for s, o, a in cli.calls if o == "describe-jobs")
+        self.assertEqual(json.loads(jobs[1])["fromDate"], "2024-11-10T12:00:00Z")  # 61 days before NOW
+
 class RecordingCli:
     """Answers every read; one source server; records calls. `fail` = set of (service, op) that raise."""
 
@@ -535,7 +602,7 @@ class ReadinessFetchTest(unittest.TestCase):
 
     def test_injected_fetcher_is_used(self):
         class Stub:
-            def get(self, ids):
+            def get(self, ids, version=None):
                 self.ids = ids
                 return {"bySource": {}, "errors": ["readiness x: boom"]}
         stub = Stub()

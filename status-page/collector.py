@@ -7,6 +7,7 @@ reachable from inside the VPC). Output schema: see README.md.
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -180,11 +181,13 @@ class ReadinessFetcher:
         self._lock = threading.Lock()
         self._key, self._value, self._at = None, None, 0.0
 
-    def get(self, source_server_ids):
-        key = tuple(sorted({i for i in source_server_ids if i}))
+    def get(self, source_server_ids, version=None):
+        """`version` (the onboard.sh progress records) also keys the cache: configure-drs.sh changes the launch
+        settings minutes after the source server appeared, so a progress update must refetch them."""
+        key = (tuple(sorted({i for i in source_server_ids if i})), version)
         with self._lock:
             if self._value is None or key != self._key or self._clock() - self._at > self._ttl:
-                self._value, self._key, self._at = self._fetch(key), key, self._clock()
+                self._value, self._key, self._at = self._fetch(key[0]), key, self._clock()
             return self._value
 
     def _fetch(self, ids):
@@ -220,8 +223,9 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
     settings are read on every call.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
-    # 31 days of DRS jobs: the readiness "last drill" check looks back 30 days; the events feed keeps 24 h.
-    since = (now - dt.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+    # DRS jobs for the readiness "last drill" check (its limit plus a day, at least 31 days); the feed keeps 24 h.
+    days = max(31, math.ceil(float(cfg.get("drillMaxAgeDays") or 30)) + 1)
+    since = (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
     tasks = {
         "hostParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                        f"{cfg['paramPrefix']}/host", "--recursive")["Parameters"],
@@ -250,13 +254,16 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
     raw.update(raw.pop("ontap") or {})
 
     ids = set()
-    for p in (raw.get("hostParams") or []) + (raw.get("onboardingParams") or []):
+    for p in raw.get("hostParams") or []:
         ids.add(_json(p.get("Value")).get("instanceId"))
+    for p in raw.get("onboardingParams") or []:
+        iid = (readiness_mod.parse_progress(p.get("Value")) or {}).get("instanceId")
+        ids.add(iid if isinstance(iid, str) else None)
     for s in raw.get("sourceServers") or []:
         ids.add(_source_instance_id(s))
     for r in raw.get("recoveryInstances") or []:
         ids.add(r.get("ec2InstanceID"))
-    ids = sorted(i for i in ids if i)
+    ids = sorted(i for i in ids if isinstance(i, str) and i)
     fs_subnets = (raw.get("fileSystem") or {}).get("SubnetIds", [])
     second = {
         "instances": lambda: [i for r in cli.call("ec2", "describe-instances", "--filters", json.dumps(
@@ -276,7 +283,8 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
                 errors.append(f"{key}: {e}")
     sids = [s.get("sourceServerID") for s in raw.get("sourceServers") or []]
     try:
-        raw["readiness"] = (readiness or ReadinessFetcher(cli, ttl=0)).get(sids)
+        version = tuple(sorted((p.get("Name"), p.get("Value")) for p in raw.get("onboardingParams") or []))
+        raw["readiness"] = (readiness or ReadinessFetcher(cli, ttl=0)).get(sids, version=version)
         errors.extend(raw["readiness"].get("errors") or [])
     except Exception as e:  # noqa: BLE001
         raw["readiness"] = {"bySource": {}, "errors": []}
@@ -287,10 +295,12 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
 
 # ------------------------------------------------------------------ helpers
 def _json(text):
+    """Parameter JSON -> dict; anything else (invalid, a list, a number) -> {} so one bad value never fails a page."""
     try:
-        return json.loads(text or "{}")
+        doc = json.loads(text or "{}")
     except ValueError:
         return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def _source_instance_id(ss):
@@ -551,7 +561,8 @@ def build_status(raw, cfg, now=None):
     stubs = set()
     for key, prog in sorted(progress.items()):
         if key not in known:
-            records.append({"hostname": key, "instanceId": (prog or {}).get("instanceId")})
+            iid = (prog or {}).get("instanceId")
+            records.append({"hostname": key, "instanceId": iid if isinstance(iid, str) else None})
             stubs.add(key)
     ec2_by_id = {i.get("InstanceId"): i for i in raw.get("instances") or []}
     rd = raw.get("readiness") or {}
@@ -637,6 +648,14 @@ def build_status(raw, cfg, now=None):
         sid = (ss or {}).get("sourceServerID")
         settings = rd_by_source.get(sid) or {}
         sid_failed = bool(sid) and (sid not in rd_by_source or any(f"readiness {sid} " in e for e in rd_errors))
+        # a failed existing read makes the checks that depend on it unknown, not false drift
+        base_unknown = set()
+        if raw.get("sourceServers") is None:
+            base_unknown |= {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}
+        if raw.get("instances") is None:
+            base_unknown.add("tag")
+        if raw.get("jobs") is None:
+            base_unknown.add("lastDrill")
         rd_inputs = {
             "host": host, "drState": state, "progress": progress.get(host.upper()),
             "record": None if host.upper() in stubs else rec, "sourceServer": ss,
@@ -649,6 +668,7 @@ def build_status(raw, cfg, now=None):
         # launchActions feeds the postLaunch check
         if "launchActions" in rd_inputs["unknown"]:
             rd_inputs["unknown"] = (rd_inputs["unknown"] - {"launchActions"}) | {"postLaunch"}
+        rd_inputs["unknown"] |= base_unknown
         host_readiness = readiness_mod.evaluate(rd_inputs, cfg, now)
         for c in host_readiness["checks"]:
             if c["status"] == "crit":

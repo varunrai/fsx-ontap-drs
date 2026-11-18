@@ -35,11 +35,12 @@ anything it flags is one of the operator scripts, and the page shows that comman
 
 **Progress record.** `onboard.sh` writes `<prefix>/onboarding/<HOST>` in SSM at each of its four steps and when it
 finishes or fails, with a summary of the preflight result. Writes are best effort and never change what the script
-does. A record still `running` with no update for 2 hours is shown as stale ("onboard.sh stopped reporting").
+does. A record still `running` with no update for 2 hours is stale: the step it stopped at shows a warning
+("onboard.sh stopped reporting at step N"), later steps stay `pending`, and the host is `warn`, not drift.
 
 | Check | Pass | Warn | Crit |
 |---|---|---|---|
-| Preflight | the last `onboard.sh` preflight passed | it passed with warnings, or the run went stale | it failed |
+| Preflight | the last `onboard.sh` preflight passed | it passed with warnings | it failed |
 | DRS agent | exactly one replicated disk (the boot disk) | no replicated disk reported yet | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
 | Replication | `CONTINUOUS` | initial sync (with %), rescan, lag over 300 s | `STALLED` or `DISCONNECTED` |
 | Fencing tag | `drs-fsxn:host` on the production instance matches the host | | missing or different: a recovery cannot stop the old source as a fence |
