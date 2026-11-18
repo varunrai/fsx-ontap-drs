@@ -61,6 +61,11 @@ resource "aws_lambda_function" "orchestrator" {
     "drs-fsxn:param-prefix"   = local.param_prefix
     "drs-fsxn:automation-doc" = "${var.name_prefix}-AttachLuns" # same name as aws_ssm_document.attach_luns (referencing it would be a cycle)
     "drs-fsxn:ontap-host"     = var.status_ontap_host != "" ? var.status_ontap_host : var.fsxn_management_ip
+    # what this deployment's hosts must be launched with: the readiness checks compare against it
+    "drs-fsxn:isolated-sg"      = aws_security_group.isolated.id
+    "drs-fsxn:recovery-profile" = "${var.name_prefix}-recovery"          # same name as aws_iam_instance_profile.recovery
+    "drs-fsxn:post-launch-doc"  = "${var.name_prefix}-PostLaunchTrigger" # same name as aws_ssm_document.post_launch_trigger
+    "drs-fsxn:dr-subnet"        = var.dr_subnet_id
   }, var.status_ontap_secret_arn != "" ? { "drs-fsxn:status-secret-arn" = var.status_ontap_secret_arn } : {})
 
   depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc]

@@ -41,6 +41,25 @@ class BackendFromTags(unittest.TestCase):
         self.assertEqual(b["automationDoc"], "drs-fsxn-a-drill")
         self.assertEqual(b["ontapHost"], "10.0.0.1")
 
+    def test_launch_setup_tags(self):
+        b = backends.backend_from_tags("drs-fsxn-a", {**TAGS, "drs-fsxn:isolated-sg": "sg-0iso", "drs-fsxn:recovery-profile": "p-rec",
+                                                      "drs-fsxn:post-launch-doc": "d-pl", "drs-fsxn:dr-subnet": "subnet-0dr"})
+        self.assertEqual((b["isolatedSg"], b["recoveryProfile"], b["postLaunchDoc"], b["drSubnetId"]),
+                         ("sg-0iso", "p-rec", "d-pl", "subnet-0dr"))
+        self.assertNotIn("isolatedSg", backends.backend_from_tags("drs-fsxn-a", TAGS))
+
+    def test_backend_cfg_expected_launch_setup(self):
+        base = {"function": "f", "securityGroups": {"isolated": ["sg-0first"], "drill": ["sg-0d"]},
+                "recoveryProfile": "p-first", "postLaunchDoc": "d-first", "drSubnetId": "subnet-0first"}
+        out = backends.backend_cfg(base, {"name": "n2", "isolatedSg": "sg-0iso2", "recoveryProfile": "p-2",
+                                          "postLaunchDoc": "d-2", "drSubnetId": "subnet-0dr2"})
+        self.assertEqual(out["securityGroups"], {"isolated": ["sg-0iso2"], "drill": ["sg-0d"]})
+        self.assertEqual((out["recoveryProfile"], out["postLaunchDoc"], out["drSubnetId"]), ("p-2", "d-2", "subnet-0dr2"))
+        self.assertEqual(base["securityGroups"]["isolated"], ["sg-0first"])  # the base is not modified
+        # a backend without them keeps the page's own expectations
+        same = backends.backend_cfg(base, {"name": "n3"})
+        self.assertEqual((same["securityGroups"]["isolated"], same["postLaunchDoc"]), (["sg-0first"], "d-first"))
+
     def test_missing_svm(self):
         tags = {k: v for k, v in TAGS.items() if k != "drs-fsxn:svm"}
         self.assertIsNone(backends.backend_from_tags("x", tags))

@@ -79,7 +79,8 @@ def build_config(args):
 
 
 _BACKEND_FLAG_KEYS = {"name": "name", "function": "function", "fsx-id": "fsxId", "svm": "svm",
-                      "prefix": "paramPrefix", "doc": "automationDoc"}
+                      "prefix": "paramPrefix", "doc": "automationDoc", "isolated-sg": "isolatedSg",
+                      "recovery-profile": "recoveryProfile", "post-launch-doc": "postLaunchDoc", "dr-subnet": "drSubnetId"}
 
 
 def parse_backend(text):

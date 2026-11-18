@@ -8,11 +8,15 @@ import json
 import threading
 import time
 
-BACKEND_KEYS = ("name", "function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn")
+BACKEND_KEYS = ("name", "function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn",
+                "isolatedSg", "recoveryProfile", "postLaunchDoc", "drSubnetId")
 TAG_PREFIX = "drs-fsxn:"
 _REQUIRED = (("fsxId", "fsx-id"), ("svm", "svm"), ("paramPrefix", "param-prefix"),
              ("automationDoc", "automation-doc"))
-_OPTIONAL = (("ontapHost", "ontap-host"), ("secretArn", "status-secret-arn"))
+# The expected launch setup of the deployment's hosts (readiness checks): each deployment has its own isolated SG,
+# recovery profile and post-launch document. A backend without them is checked against the page's own config.
+_OPTIONAL = (("ontapHost", "ontap-host"), ("secretArn", "status-secret-arn"), ("isolatedSg", "isolated-sg"),
+             ("recoveryProfile", "recovery-profile"), ("postLaunchDoc", "post-launch-doc"), ("drSubnetId", "dr-subnet"))
 
 
 def backend_from_tags(function_name, tags):
@@ -71,6 +75,12 @@ def backend_cfg(base, backend):
     for key in ("function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn"):
         if backend.get(key):
             out[key] = backend[key]
+    # what this deployment's hosts are expected to be launched with (readiness checks)
+    for key in ("recoveryProfile", "postLaunchDoc", "drSubnetId"):
+        if backend.get(key):
+            out[key] = backend[key]
+    if backend.get("isolatedSg"):
+        out["securityGroups"] = {**(base.get("securityGroups") or {}), "isolated": [backend["isolatedSg"]]}
     out["backendName"] = backend.get("name")
     return out
 
