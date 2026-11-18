@@ -94,6 +94,17 @@ variable "additional_source_hostnames" {
   }
 }
 
+variable "secondary_fs_source_hostnames" {
+  description = "Lab sources (a subset of additional_source_hostnames) whose LUNs live on a second FSx for ONTAP file system, e.g. [\"APP03\"]. Empty (default) builds one file system. A non-empty list adds a second file system with its own SVM, ONTAP secret, security group and orchestrator deployment (name_prefix + \"2\"), the setup the status page shows as several file systems."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for h in var.secondary_fs_source_hostnames : contains([for a in var.additional_source_hostnames : upper(a)], upper(h))]) && length(distinct([for h in var.secondary_fs_source_hostnames : upper(h)])) == length(var.secondary_fs_source_hostnames)
+    error_message = "secondary_fs_source_hostnames must be distinct and each must also be listed in additional_source_hostnames (the primary source stays on the first file system)."
+  }
+}
+
 variable "source_instance_type" {
   description = "Instance type for the lab source server (configure-drs.sh sets the same type in the DRS launch template)."
   type        = string

@@ -28,6 +28,26 @@ PREFIX="${DRS_FSXN_PREFIX:-$(tf_out_opt param_prefix)}"
 # host_key <hostname>: the normalised upper-case short name the Lambda stores host records under (SSM <prefix>/host/<key>).
 host_key() { local h="${1%%.*}"; printf '%s' "${h^^}"; }
 
+# host_backend <hostname>: the lab's orchestrator deployment that manages the host's file system, as a JSON object
+# (Terraform output host_backends: function, param_prefix, fsx_file_system_id, iscsi_ips, ...). Empty when the
+# output does not exist (a single-file-system lab state, or no Terraform): callers then use the defaults above.
+host_backend() {
+  local hb=""
+  [[ -d "$TF_DIR" ]] && hb="$(tf_out_json host_backends 2>/dev/null || true)"
+  jq -c --arg h "$(host_key "$1")" 'select(type == "object") | .[$h] // empty' <<<"${hb:-null}" 2>/dev/null || true
+}
+
+# A lab with several file systems has one orchestrator deployment per file system. When the caller names the host
+# (DRS_FSXN_HOST) and did not pin the function or prefix itself, use the deployment of that host's file system.
+if [[ -n "${DRS_FSXN_HOST:-}" ]]; then
+  _hb="$(host_backend "$DRS_FSXN_HOST")"
+  if [[ -n "$_hb" ]]; then
+    [[ -n "${DRS_FSXN_FN:-}" ]] || FN="$(jq -r '.function' <<<"$_hb")"
+    [[ -n "${DRS_FSXN_PREFIX:-}" ]] || PREFIX="$(jq -r '.param_prefix' <<<"$_hb")"
+  fi
+  unset _hb
+fi
+
 log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 require_region() { [[ -n "$REGION" ]] || die "no region: pass --region, set REGION/AWS_REGION, or provide Terraform outputs in $TF_DIR"; }

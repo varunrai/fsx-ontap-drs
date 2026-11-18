@@ -8,8 +8,8 @@ CIDR, which must not be copied into production. It costs money while it runs ([c
 
 ## What it creates
 
-- `examples/lab`: a VPC with two AZs, a Multi-AZ FSxN file system with an SVM and volumes, a generated ONTAP admin
-  secret, a NAT gateway in the DR AZ, a Windows Server source instance with its role, and optionally the
+- `examples/lab`: a VPC with two AZs, a Multi-AZ FSxN file system with an SVM and volumes (optionally a second one,
+  see `secondary_fs_source_hostnames`), a generated ONTAP admin secret, a NAT gateway in the DR AZ, a Windows Server source instance with its role, and optionally the
   account-level DRS replication template. It calls the orchestrator module for everything else (Lambda, SSM
   documents, EventBridge rules, IAM, SNS, security groups).
 - `scripts/lab-up.sh` then sets up MPIO, LUNs, an igroup and a consistency group, formats two lab disks, installs
@@ -37,6 +37,15 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
 - `additional_source_hostnames`: more Windows source servers next to `source_hostname` (default `APP01`), for
   example `["APP02"]`. Each gets its own instance, volumes `<host>_data` and `<host>_log`, LUNs, igroup `ig_<host>` and
   consistency group `cg_<host>` (hyphens become underscores in these names).
+- `secondary_fs_source_hostnames`: the sources (a subset of `additional_source_hostnames`) whose LUNs live on a
+  **second FSx for ONTAP file system**, for example `additional_source_hostnames = ["APP02", "APP03"]` with
+  `secondary_fs_source_hostnames = ["APP03"]`: APP01 and APP02 share the first file system, APP03 has its own. The
+  second file system gets its own SVM, ONTAP secret, security group and orchestrator deployment (`<name_prefix>2`), so
+  the status page shows two file systems ([status-page.md](./status-page.md#several-file-systems)). The Terraform
+  output `host_backends` maps each source to its deployment and the lab scripts use it: `lab-bootstrap.sh`,
+  `lab-up.sh` (onboarding) and `lab-down.sh` act on each host's own file system, and `drs-test.sh` for another host:
+  `DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill`. A second file system doubles the FSxN cost and creation time
+  (they are created in parallel).
 - Optional: `alert_email`, `admin_cidr` (RDP; empty disables it and you use SSM Fleet Manager),
   `source_instance_type` (default `t3.large`), `source_root_volume_gb` (default 35),
   `manage_drs_replication_template`.

@@ -11,8 +11,13 @@
 
 # DRS_FSXN_HOST/DRS_FSXN_SRC (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
 # Generic HOST/SRC from the environment are ignored: a stray exported HOST must never pick the server.
+# Another lab source: DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill (its file system's orchestrator is used, see common.sh).
 HOST="${DRS_FSXN_HOST:-$(tf_out source_hostname)}"
-SRC="${DRS_FSXN_SRC:-$(tf_out source_instance_id)}"
+if [[ -n "${DRS_FSXN_SRC:-}" ]]; then SRC="$DRS_FSXN_SRC"
+elif [[ -n "${DRS_FSXN_HOST:-}" ]]; then   # another lab source: look its instance up (Terraform output sources)
+  SRC="$(tf_out_json sources 2>/dev/null | jq -r --arg h "$(host_key "$HOST")" '.[$h] // empty' 2>/dev/null || true)"
+  [[ -n "$SRC" ]] || die "no instance for $HOST: set DRS_FSXN_SRC (it is not a lab source in Terraform output sources)"
+else SRC="$(tf_out source_instance_id)"; fi
 
 start_launch() { # $1 = --is-drill | --no-is-drill
   local sid job iid status i

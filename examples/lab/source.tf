@@ -2,11 +2,30 @@ locals {
   # every lab source: upper-case hostname -> hostname as given. The primary (source_hostname) is onboarded by lab-up.sh.
   sources        = { for h in concat([var.source_hostname], var.additional_source_hostnames) : upper(h) => h }
   primary_source = upper(var.source_hostname)
-  # ONTAP names allow letters, digits and underscores: <host>_data / <host>_log per source unless lab_volumes is set
-  lab_volumes = var.lab_volumes != null ? var.lab_volumes : merge([for h in keys(local.sources) : {
+
+  # Sources on the second file system (secondary_fs_source_hostnames); every other source is on the primary one.
+  secondary_hosts = [for h in keys(local.sources) : h if contains([for s in var.secondary_fs_source_hostnames : upper(s)], h)]
+  primary_hosts   = [for h in keys(local.sources) : h if !contains(local.secondary_hosts, h)]
+
+  # One entry per FSx for ONTAP file system; the file system, SVM, secret, security group, volumes and orchestrator
+  # deployment are all for_each over this map. The secondary prefix starts with name_prefix so the status page
+  # discovers its deployment (docs/status-page.md#several-file-systems).
+  file_systems = merge(
+    { primary = { prefix = var.name_prefix, hosts = local.primary_hosts } },
+    length(local.secondary_hosts) > 0 ? { secondary = { prefix = "${var.name_prefix}2", hosts = local.secondary_hosts } } : {},
+  )
+  # sources -> the file system key they live on
+  host_fs = merge([for k, fs in local.file_systems : { for h in fs.hosts : h => k }]...)
+
+  # ONTAP names allow letters, digits and underscores: <host>_data / <host>_log per source. lab_volumes, when set,
+  # replaces the volumes of the primary file system only.
+  default_volumes = { for h in keys(local.sources) : h => {
     "${replace(lower(h), "-", "_")}_data" = 102400
     "${replace(lower(h), "-", "_")}_log"  = 51200
-  }]...)
+  } }
+  fs_volumes = { for k, fs in local.file_systems : k => (k == "primary" && var.lab_volumes != null ? var.lab_volumes : merge([for h in fs.hosts : local.default_volumes[h]]...)) }
+  # flat map for the volume resource: "<fs key>/<volume>"
+  lab_volumes = merge([for k, vols in local.fs_volumes : { for v, mb in vols : "${k}/${v}" => { fs = k, name = v, mb = mb } }]...)
 }
 
 data "aws_ssm_parameter" "windows_2022" {

@@ -228,6 +228,13 @@ reset "$FULL"; run lab-down.sh --yes --extra-host "$X:bad;cg"
 reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q "delete-source-server --source-server-id $XS" "$LOG" && grep -q 'lab_cleanup.*cg_app02' "$LOG" \
   && grep -q 'lab_cleanup.*cg_app01' "$LOG" && ok "lab sources output: second source and its consistency group torn down" || bad "lab sources (rc=$RC)"
+# lab with two file systems (host_backends): each consistency group is cleaned on its own file system's Lambda, and
+# the SSM parameters of both prefixes are deleted
+HB3='{"APP01":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn"},"APP02":{"function":"drs-fsxn2-orchestrator","param_prefix":"/drs-fsxn2"}}'
+reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB3" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke.*drs-fsxn2-orchestrator' "$LOG" && grep -q 'lambda invoke.*drs-fsxn-orchestrator' "$LOG" \
+  && grep -q 'get-function --function-name drs-fsxn2-orchestrator' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn2/host' "$LOG" \
+  && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG" && ok "two file systems: cleanup on each file system's Lambda and prefix" || bad "two file systems (rc=$RC)"
 reset "$FULL"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --dry-run
 grep -q 'other lab sources: *(terraform output sources)' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run names the lab's other sources without calling terraform" || bad "dry-run lab sources"
 reset "$FULL"; run lab-down.sh --dry-run --extra-host "$X:cg_app02"

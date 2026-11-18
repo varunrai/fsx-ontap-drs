@@ -21,6 +21,13 @@ SRC="$(jq -r --arg h "$HOST" '.[$h] // empty' <<<"$SOURCES" 2>/dev/null || true)
 LC="$(tr '[:upper:]' '[:lower:]' <<<"$HOST")" NM="$(tr '[:upper:]-' '[:lower:]_' <<<"$HOST")"
 IQN="iqn.1991-05.com.microsoft:$LC"
 TARGETS="$(tf_out_json iscsi_ips | jq -r 'join(",")')"
+# A source on another file system: its own orchestrator Lambda (lab_setup) and iSCSI endpoints.
+HB="$(host_backend "$HOST")"
+if [[ -n "$HB" ]]; then
+  FN="$(jq -r '.function' <<<"$HB")"
+  TARGETS="$(jq -r '.iscsi_ips | join(",")' <<<"$HB")"
+  log "$HOST is on file system $(jq -r '.fsx_file_system_id' <<<"$HB") (orchestrator $FN)"
+fi
 DOC="$(tf_out lab_setup_document)"
 
 log "waiting for $SRC in SSM and for the rename to $HOST (user data reboots once)"
