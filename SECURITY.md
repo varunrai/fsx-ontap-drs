@@ -40,16 +40,16 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
 
 ## Known hardening items still open
 
-These are not implemented in v0.1.0 and are tracked, or will be, as GitHub issues labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity) (no such issues are open yet, so the list below is the record):
+These are not implemented in v0.1.0 and are tracked as GitHub issues, many labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity):
 
-- CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret.
-- A narrower ONTAP role for the orchestrator. Custom roles cannot be created on FSx for ONTAP and the built-in
+- CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret (#22).
+- A narrower ONTAP role for the orchestrator (#83). Custom roles cannot be created on FSx for ONTAP and the built-in
   `vsadmin` is refused on QoS policies, so it stays on `fsxadmin` (the status page uses `fsxadmin-readonly`).
-- TLS verification against a CA-signed ONTAP certificate (instead of disabling verification for the default
-  self-signed one).
-- CloudWatch alarms and runbooks for failed or stuck launches and drills.
-- An option to use VPC endpoints instead of a NAT gateway.
+- TLS verification against a CA-signed ONTAP certificate, instead of disabling verification for the default
+  self-signed one (#24).
+- CloudWatch alarms and runbooks for failed or stuck launches and drills (#25).
+- An option to use VPC endpoints instead of a NAT gateway (#26).
 
-Other follow-ups (an S3 drill report, a hosted status page) are tracked as enhancements. The status page's
+Other follow-ups (an S3 drill report, #27; status page access tokens, #60) are tracked as enhancements. The status page's
 `lambda:InvokeFunction` permission cannot be limited to its read-only action; see
 [docs/status-page.md](docs/status-page.md).

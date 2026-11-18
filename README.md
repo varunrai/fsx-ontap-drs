@@ -11,6 +11,14 @@ Disaster recovery drills and recovery for Windows EC2 servers whose **C: drive i
 > The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
 > still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
 
+## See it
+
+The read-only status page running in demo mode (simulated data): a drill, a real recovery with fencing, and a
+failback, with the iSCSI paths, FlexClones and post-launch pipeline updating live. Full quality:
+[status-page-demo.mp4](assets/status-page-demo.mp4). Try it yourself with `python3 status-page/server.py --demo`.
+
+![Status page demo: drill, recovery and failback](assets/status-page-demo.gif)
+
 ## The problem
 
 AWS Elastic Disaster Recovery (DRS) replicates EBS volumes. It cannot replicate iSCSI LUNs that live on FSxN,
@@ -82,6 +90,7 @@ source server with the same `onboard.sh`.
 | `src/onboarding/` | Preflight evaluation logic and tests |
 | `scripts/` | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/` |
 | `status-page/` | Read-only status page (Python stdlib server plus a vanilla JS page), with tests; also the code of the optional hosted status Lambda (off by default, unauthenticated in this phase, redacted; see [docs/status-page.md](docs/status-page.md)) |
+| `assets/` | Media used in this README (status page demo) |
 | `docs/` | Architecture, safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log |
 
 ## Not supported
@@ -96,20 +105,19 @@ source server with the same `onboard.sh`.
 
 ## Status
 
-- **Validated in a lab before the repository refactor.** The solution (drills, real recovery including a
-  network partition with the old source still running, failback, iSCSI path loss, FSxN HA failover under I/O)
-  was exercised in two AWS accounts. The evidence log is in [docs/validation/evidence.md](docs/validation/evidence.md).
-- **Post-refactor re-validation (2026-11) passed.** A first live run found defects; they were fixed, and a second
-  run on the final code confirmed the fixes: `lab-up`, `onboard` (idempotent rerun), a drill, a real recovery
-  (fencing the old source) and a clean `lab-down`. The record, the findings and what was not covered (status page
-  against a live lab, the drill QoS cap, refusal paths of the new guards, a DRS volume that lingers for a while after teardown)
-  are in [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
-
-- **Automated tests run in CI** on every pull request: Python unit tests (orchestrator, status page,
-  onboarding), the hermetic shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check`
-  and `terraform validate` for the module and both examples, and an identifier scrub gate.
-- **Open hardening items** (CHAP for production initiators, a narrower orchestrator ONTAP role, CA-signed TLS for
-  ONTAP and others) are listed in [SECURITY.md](SECURITY.md).
+- **Validated in a lab.** Drills, a real recovery including a network partition with the old source still
+  running, failback, iSCSI path loss and FSxN HA failover under I/O, in two AWS accounts.
+- **Re-validated after the refactor (2026-11).** Two live runs on the refactored repository: `lab-up`, `onboard`
+  (idempotent rerun), a drill, a real recovery (fencing the old source) and a clean `lab-down`. The first run
+  found defects, which were fixed and confirmed in the second.
+  The record, the findings and what was not covered are in
+  [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
+- **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
+  shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check` and
+  `terraform validate` for the module and both examples, and an identifier scrub gate.
+- **Open work** is tracked as [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues), including the
+  hardening items (CHAP for production initiators, CA-signed TLS for ONTAP, a narrower orchestrator ONTAP role).
+  See also [SECURITY.md](SECURITY.md).
 
 ## Documents
 
