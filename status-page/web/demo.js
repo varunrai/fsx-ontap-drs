@@ -32,6 +32,7 @@ window.Demo = (() => {
     { id: "failover", title: "③ Recovery (failover)", dur: 50 },
     { id: "failback", title: "④ Failback", dur: 70 },
     { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
+    { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
   ];
   let cur = "steady", t0 = Date.now(), touring = false;
   const listeners = [];
@@ -146,8 +147,30 @@ window.Demo = (() => {
     return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)) };
   }
 
-  function finishHost(hostname, state, instances, replication, volumes, nowIso) {
+  // ---------------------------------------------------------------- readiness (Onboarding & readiness tab)
+  const RD = [["preflight", "Preflight", "all checks passed"], ["agent", "DRS agent", "boot disk only"],
+    ["replication", "Replication", "continuous"], ["tag", "Fencing tag", "drs-fsxn:host set"],
+    ["record", "Host record", "IQN and instance match"],
+    ["launchTemplate", "Launch template", "isolated SG, DR subnet, recovery profile, IMDSv2"],
+    ["launchConfig", "Launch configuration", "post-launch enabled, started, no IP copy"],
+    ["postLaunch", "Post-launch action", "runs drs-fsxn-PostLaunchTrigger"], ["lastDrill", "Last drill", "succeeded 3 d ago"]];
+  const RD_NA = ["replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"];
+  function readiness(state, over = {}, progress = null) {
+    return { state, progress, checks: RD.map(([id, label, text]) => ({ id, label, status: "pass", text, fix: "", ...(over[id] || {}) })) };
+  }
+  const done = (daysAgo) => ({ status: "done", step: 4, stepName: "launch", startedAt: iso(daysAgo * 86400 + 1500),
+    updatedAt: iso(daysAgo * 86400), error: null, stale: false });
+  const fix = (h, script) => `DRS_FSXN_HOST=${h} DRS_FSXN_SRC=${HOSTS[h]?.src || "i-03333333333333333"} scripts/${script}`;
+  function readinessFor(h, state) {
+    if (state === "recovered" || state === "failback") {
+      return readiness("failed-over", Object.fromEntries(RD_NA.map((id) => [id, { status: "na", text: "host is failed over" }])), done(9));
+    }
+    return readiness("ready", {}, done(9));
+  }
+
+  function finishHost(hostname, state, instances, replication, volumes, nowIso, rd) {
     const alerts = [];
+    rd = rd || readinessFor(hostname, state);
     instances.filter((i) => i.state === "running" || i.state === "pending").forEach((i) => {
       if ((i.production || i.role === "drill") && !/InProgress|Pending/.test(i.workflow?.status || "")) {
         const up = i.paths.filter((p) => p.state === "up").reduce((a, p) => a + p.sessions, 0);
@@ -160,12 +183,15 @@ window.Demo = (() => {
     if (replication?.lagSeconds > 300) alerts.push({ level: "warn", text: `replication lag ${Math.round(replication.lagSeconds)}s` });
     const expired = volumes.filter((v) => v.kind === "clone" && v.host === hostname && v.expiresAt < nowIso).length;
     if (expired) alerts.push({ level: "warn", text: `${expired} drill clone(s) past TTL` });
+    rd.checks.forEach((c) => {
+      if (c.status === "crit" || (c.status === "warn" && c.id === "lastDrill")) alerts.push({ level: c.status, text: `readiness: ${c.label}: ${c.text}` });
+    });
     const prod = instances.find((i) => i.production);
     return {
       hostname, iqn: prod?.iqn || IQN(hostname.toLowerCase()), state, alerts,
       health: alerts.some((a) => a.level === "crit") ? "crit" : alerts.length ? "warn" : "ok",
-      consistencyGroup: HOSTS[hostname].cg, productionInstanceId: prod?.instanceId,
-      volumes: prodNames(hostname), replication, instances,
+      consistencyGroup: HOSTS[hostname]?.cg ?? null, productionInstanceId: prod?.instanceId,
+      volumes: HOSTS[hostname] ? prodNames(hostname) : [], replication, instances, readiness: rd,
     };
   }
 
@@ -280,14 +306,52 @@ window.Demo = (() => {
       events.push({ time: iso(95), level: "warn", text: "FILE01: 1 of 4 iSCSI sessions to node 01 lost (MPIO 7/8)" });
     }
 
+    if (id === "onboarding") {
+      hosts.APP01 = ["protected", steady("APP01"), rep("APP01")];
+      hosts.SQL01 = ["protected", steady("SQL01"), rep("SQL01")];
+      hosts.FILE01 = ["protected", steady("FILE01"), rep("FILE01"), readiness("drift", {
+        launchTemplate: { status: "crit", fix: fix("FILE01", "configure-drs.sh"),
+          text: "security groups sg-0ffffffffffffffff, expected only the isolated SG (a drill could boot with network access)" },
+        lastDrill: { status: "warn", text: "last drill 41 d ago (limit 30 d)", fix: fix("FILE01", "drs-test.sh drill") },
+      }, done(60))];
+      // SQL02: a new server onboarded live. onboard.sh steps 1-4, then the initial sync.
+      const STEP_AT = [0, 8, 20, 28, 36];  // seconds at which steps 1..4 start, and onboarding ends
+      const step = t < STEP_AT[1] ? 1 : t < STEP_AT[2] ? 2 : t < STEP_AT[3] ? 3 : t < STEP_AT[4] ? 4 : null;
+      const sid = "s-03333333333333333", sqlSrc = "i-03333333333333333";
+      const sync = step ? 0 : Math.min(100, Math.round((t - STEP_AT[4]) * 5));
+      const over = { preflight: { status: "warn", text: "passed with warnings: iscsi_sessions" } };
+      const pend = { status: "pending", text: "waiting for onboarding" };
+      const order = [["agent", 2], ["replication", 5], ["tag", 3], ["record", 3], ["launchTemplate", 4], ["launchConfig", 4], ["postLaunch", 4], ["lastDrill", 5]];
+      if (step) {
+        if (step === 1) over.preflight = { status: "running", text: "onboard.sh step 1/4 in progress" };
+        order.forEach(([cid, at]) => { if (at > step) over[cid] = pend; else if (at === step) over[cid] = { status: "running", text: `onboard.sh step ${step}/4 in progress` }; });
+      } else {
+        over.replication = sync < 100 ? { status: "warn", text: `initial sync, ${sync}%` } : { status: "pass", text: "continuous" };
+        over.lastDrill = { status: "warn", text: "no drill in the DRS job history", fix: `DRS_FSXN_HOST=SQL02 DRS_FSXN_SRC=${sqlSrc} scripts/drs-test.sh drill` };
+      }
+      const names = ["preflight", "agent", "record", "launch"];
+      const progress = step
+        ? { status: "running", step, stepName: names[step - 1], startedAt: iso(t + 5), updatedAt: iso(t - STEP_AT[step - 1]), error: null, stale: false }
+        : { status: "done", step: 4, stepName: "launch", startedAt: iso(t + 5), updatedAt: iso(t - STEP_AT[4]), error: null, stale: false };
+      const sqlRep = step && step < 3 ? null : { sourceServerId: sid, state: sync < 100 ? "INITIAL_SYNC" : "CONTINUOUS", lagSeconds: null,
+        lastSnapshot: null, direction: "failover", stagingAz: AZ[1], replicatingInstanceId: sqlSrc };
+      const sqlInst = inst({ instanceId: sqlSrc, name: "SQL02", ips: ["10.20.1.24"], iqn: IQN("sql02"), production: true, paths: paths(fsxn, true) });
+      hosts.SQL02 = [sqlRep ? "protected" : "unprotected", [sqlInst], sqlRep, readiness(step ? "onboarding" : "warn", over, progress)];
+      events.push({ time: iso(t + 5), level: "info", text: "onboard.sh started for SQL02 (progress record /drs-fsxn/onboarding/SQL02)" });
+      if (!step) events.push({ time: iso(t - STEP_AT[4]), level: "info", text: "onboard.sh finished for SQL02; initial DRS sync running" });
+      events.push({ time: iso(3600), level: "warn", text: "readiness: FILE01 launch template uses a non-isolated security group" });
+    }
+
     const nowIso = new Date().toISOString();
     fsxn.metrics = metrics(load, latBump);
     fsxn.capacity.usedGiB = +(1148 + volumes.filter((v) => v.kind === "clone").reduce((a, v) => a + v.usedGiB, 0)).toFixed(1);
-    return {
+    const out = {
       generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn, volumes,
-      hosts: Object.entries(hosts).map(([h, [state, insts, r]]) => finishHost(h, state, insts, r, volumes, nowIso)),
+      hosts: Object.entries(hosts).map(([h, [state, insts, r, rd]]) => finishHost(h, state, insts, r, volumes, nowIso, rd)),
       events: events.sort((a, b) => b.time.localeCompare(a.time)),
     };
+    out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };
+    return out;
   }
 
   function set(id) {
