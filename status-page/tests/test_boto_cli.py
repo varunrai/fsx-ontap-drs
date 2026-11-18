@@ -69,6 +69,18 @@ class BotoCliTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             cli.call("drs", "get-launch-configuration", "--resource-id", "s-1")
 
+    def test_tagging_get_resources(self):
+        tag = FakeClient(pages={"get_resources": [{"ResourceTagMappingList": [{"ResourceARN": "a"}]},
+                                                  {"ResourceTagMappingList": [{"ResourceARN": "b"}]}]})
+        cli = cli_for(FakeSession(resourcegroupstaggingapi=tag))
+        out = cli.call("resourcegroupstaggingapi", "get-resources", "--tag-filters", '[{"Key": "k"}]',
+                       "--resource-type-filters", "lambda:function")
+        self.assertEqual(len(out["ResourceTagMappingList"]), 2)
+        self.assertEqual(tag.calls[0], ("get_resources", {"TagFilters": [{"Key": "k"}],
+                                                          "ResourceTypeFilters": ["lambda:function"]}, "paginate"))
+        with self.assertRaises(RuntimeError):
+            cli.call("resourcegroupstaggingapi", "get-resources", "--tags-per-page", "5")
+
     def test_get_parameters_by_path_merges_pages(self):
         ssm = FakeClient(pages={"get_parameters_by_path": [
             {"Parameters": [{"Name": "/p/host/a"}], "ResponseMetadata": {"x": 1}},

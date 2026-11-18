@@ -42,6 +42,9 @@ _OPS = {
     ("drs", "list-launch-actions"): ("list_launch_actions", True, {"--resource-id": ("resourceId", "str")}),
     ("ec2", "describe-launch-template-versions"): ("describe_launch_template_versions", False, {
         "--launch-template-id": ("LaunchTemplateId", "str"), "--versions": ("Versions", "list")}),
+    # discovery of orchestrator deployments by tag
+    ("resourcegroupstaggingapi", "get-resources"): ("get_resources", True, {
+        "--tag-filters": ("TagFilters", "json"), "--resource-type-filters": ("ResourceTypeFilters", "list")}),
 }
 
 
