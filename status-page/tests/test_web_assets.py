@@ -34,8 +34,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=22", html)
-        self.assertNotIn("?v=21", html)
+            self.assertIn(f"{name}?v=23", html)
+        self.assertNotIn("?v=22", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -67,6 +67,11 @@ class SeveralFileSystemsTest(unittest.TestCase):
         for needle in ("FS_INLINE_MAX", "fs-toggle", "fsf-pop", "fsq.open", "if (list) list.scrollTop"):
             self.assertIn(needle, js)
         self.assertRegex(css, r"\.fsf-pop\s*\{[^}]*position\s*:\s*absolute")
+
+    def test_matrix_progress_label_does_not_move_the_icon(self):
+        css = read("style.css")
+        self.assertRegex(css, r"\.rd-pct\s*\{[^}]*position\s*:\s*absolute")  # beside the icon, not under it
+        self.assertRegex(css, r"\.rd-matrix td\s*\{[^}]*vertical-align\s*:\s*middle")
 
     def test_multi_select_filter(self):
         css, js = read("style.css"), read("app.js")

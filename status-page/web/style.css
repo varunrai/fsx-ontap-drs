@@ -303,7 +303,10 @@ main[hidden] { display: none; }
 .g.pending { background: var(--panel2); color: var(--dim); }
 .g.untested { background: #a78bfa22; color: var(--violet); }
 .g.running { animation: rdpulse 1.4s ease-in-out infinite; }
-.rd-pct { font: 600 10px var(--mono); color: var(--cyan); margin-top: 2px; } .g.na { background: transparent; color: var(--dim); }
+/* the percentage sits beside the icon, so a syncing cell is not taller than the others and every icon stays on the row's line */
+.rd-matrix td { position: relative; vertical-align: middle; }
+.rd-matrix td .g { vertical-align: middle; }
+.rd-pct { position: absolute; left: calc(50% + 17px); top: 50%; transform: translateY(-50%); font: 600 10px var(--mono); color: var(--cyan); white-space: nowrap; } .g.na { background: transparent; color: var(--dim); }
 table.rd-matrix { border-collapse: collapse; width: 100%; font-size: 12px; min-width: 760px; }
 .rd-matrix th, .rd-matrix td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: center; }
 .rd-matrix th { color: var(--dim); font: 600 10px var(--mono); letter-spacing: .6px; text-transform: uppercase; }
