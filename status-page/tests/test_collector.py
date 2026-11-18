@@ -667,5 +667,45 @@ class ReadinessFetchTest(unittest.TestCase):
         self.assertEqual(stub.ids, ["s-0bbbbbbbbbbbbbbbb"])
         self.assertIn("readiness x: boom", raw["errors"])
 
+class SharedFetchTest(unittest.TestCase):
+    def test_shared_skips_drs_reads_and_restricts_readiness_ids(self):
+        seen = {}
+
+        class Stub:
+            def get(self, ids, version=None):
+                seen["ids"] = ids
+                return {"bySource": {}, "errors": []}
+        servers = [{"sourceServerID": f"s-0{c}{c}", "sourceProperties": {"identificationHints": {
+            "awsInstanceID": f"i-0{c * 16}", "hostname": f"h{c}.corp"}}} for c in "abc"]
+        shared = {"sourceServers": servers, "recoveryInstances": [], "jobs": [], "errors": []}
+        params = [{"Name": f"{CFG['paramPrefix']}/host/H{c.upper()}", "Value": json.dumps(
+            {"hostname": f"H{c.upper()}", "instanceId": f"i-0{c * 16}"})} for c in "ab"]
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                out = super().call(service, op, *args)
+                if (service, op) == ("ssm", "get-parameters-by-path") and args[1].endswith("/host"):
+                    return {"Parameters": params}
+                return out
+        cli = Cli()
+        raw = collector.fetch_raw(cli, CFG, NOW, readiness=Stub(), shared=shared)
+        self.assertEqual(seen["ids"], ["s-0aa", "s-0bb"])
+        self.assertEqual(raw["sourceServers"], servers)
+        self.assertFalse([c for c in cli.calls if c[0] == "drs" and c[1].startswith("describe-")])
+
+    def test_without_shared_drs_is_read(self):
+        cli = RecordingCli()
+        collector.fetch_raw(cli, CFG, NOW)
+        self.assertTrue([c for c in cli.calls if c[:2] == ("drs", "describe-jobs")])
+
+    def test_fetch_shared_reports_errors(self):
+        cli = RecordingCli(fail={("drs", "describe-jobs")})
+        shared = collector.fetch_shared(cli, CFG, NOW)
+        self.assertIsNone(shared["jobs"])
+        self.assertEqual(len(shared["errors"]), 1)
+        self.assertTrue(shared["errors"][0].startswith("jobs: "))
+        self.assertIsNotNone(shared["sourceServers"])
+
+
 if __name__ == "__main__":
     unittest.main()
