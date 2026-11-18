@@ -48,6 +48,98 @@
     return { up, exp };
   };
 
+  // ------------------------------------------------------------ readiness (Onboarding & readiness tab)
+  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", failed: "failed", "failed-over": "failed over" };
+  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, warn: 3, ready: 4, "failed-over": 5 };
+  const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", na: "–" };
+  const GLYPH_CLS = { unknown: "warn" };
+  const WORST = ["crit", "warn", "unknown", "running", "pending", "pass", "na"];
+  // stepper stages -> the checks each one summarises
+  const STAGES = [["Preflight", ["preflight"]], ["DRS agent", ["agent"]], ["Replication", ["replication"]],
+    ["Tag + record", ["tag", "record"]], ["Launch settings", ["launchTemplate", "launchConfig"]],
+    ["Post-launch", ["postLaunch"]], ["First drill", ["lastDrill"]]];
+  const glyph = (st) => `<i class="g ${GLYPH_CLS[st] || st}" title="${esc(st)}">${GLYPH[st] || "?"}</i>`;
+  const worst = (sts) => WORST.find((w) => sts.includes(w)) || "pending";
+  const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—");
+
+  function readinessBadge(h) {
+    const r = h.readiness;
+    if (!r) return "";
+    const txt = r.state === "onboarding" ? `onboarding ${r.progress?.step ?? "?"}/4` : RD_LABEL[r.state] || r.state;
+    return ` <span class="chip rd rd-${esc(r.state)}" title="readiness">${esc(txt)}</span>`;
+  }
+
+  function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
+  function applyView() {
+    const v = view();
+    $("#view-status").hidden = v !== "status";
+    $("#view-readiness").hidden = v !== "readiness";
+    $("#tab-status").setAttribute("aria-selected", String(v === "status"));
+    $("#tab-readiness").setAttribute("aria-selected", String(v === "readiness"));
+  }
+
+  function renderReadiness(d) {
+    const hosts = (d.hosts || []).filter((h) => h.readiness)
+      .sort((a, b) => (RD_ORDER[a.readiness.state] ?? 9) - (RD_ORDER[b.readiness.state] ?? 9) || a.hostname.localeCompare(b.hostname));
+    const bad = hosts.filter((h) => ["drift", "failed"].includes(h.readiness.state)).length;
+    $("#rd-count").innerHTML = bad ? `<b class="crit">${bad}</b>` : "";
+    if (!hosts.length) {
+      $("#rd-matrix").innerHTML = `<div class="dim">No hosts yet. Onboard a server with scripts/onboard.sh and it appears here while it runs.</div>`;
+      $("#rd-detail").innerHTML = "";
+      return;
+    }
+    if (!hosts.find((h) => h.hostname === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => h.hostname === ui.selected) ? ui.selected : hosts[0].hostname;
+    const labels = hosts[0].readiness.checks.map((c) => c.label);
+    $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
+      hosts.map((h) => `<tr class="${h.hostname === ui.rdSelected ? "sel" : ""}" data-rd-host="${esc(h.hostname)}" tabindex="0">
+        <td><b>${esc(h.hostname)}</b></td>
+        ${h.readiness.checks.map((c) => `<td title="${esc(`${c.label}: ${c.text}`)}">${glyph(c.status)}</td>`).join("")}
+        <td>${readinessBadge(h)}</td></tr>`).join("")}</tbody></table>`;
+    document.querySelectorAll("[data-rd-host]").forEach((el) => {
+      const pick = () => { ui.rdSelected = el.dataset.rdHost; renderReadiness(ui.data || d); };
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+    });
+    renderReadinessDetail(hosts.find((h) => h.hostname === ui.rdSelected));
+  }
+
+  function progressLine(p) {
+    if (!p) return `<span class="dim">No onboard.sh progress record (onboarded before progress records, or another way).</span>`;
+    if (p.status === "running" && p.stale) return `<span class="warn">onboard.sh stopped reporting at step ${esc(p.step)}/4 (${esc(p.stepName)}) · last update ${ago(p.updatedAt)} ago</span>`;
+    if (p.status === "running") return `<span class="running">onboard.sh running · step ${esc(p.step)}/4 (${esc(p.stepName)}) · started ${hhmm(p.startedAt)} · updated ${ago(p.updatedAt)} ago</span>`;
+    if (p.status === "failed") return `<span class="crit">onboard.sh failed at step ${esc(p.step)}/4 (${esc(p.stepName)}): ${esc(p.error || "see the operator's terminal")}</span>`;
+    return `<span class="dim">onboarded · onboard.sh finished ${ago(p.updatedAt)} ago</span>`;
+  }
+
+  function renderReadinessDetail(h) {
+    const el = $("#rd-detail");
+    if (!h) { el.innerHTML = ""; return; }
+    const r = h.readiness;
+    const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
+    const stages = STAGES.map(([name, ids], i) => {
+      const st = worst(ids.map((id) => byId[id]?.status || "pending"));
+      return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : i + 1}</div>
+        <div class="t">${esc(name)}</div><div class="m">${esc(st === "na" ? "n/a" : st)}</div></div>`;
+    }).join("");
+    el.innerHTML = `<div class="rd-head"><span class="title">${esc(h.hostname)}</span>${readinessBadge(h)}
+        <span class="meta">${esc(h.productionInstanceId || "")}</span></div>
+      <div class="rd-progress">${progressLine(r.progress)}</div>
+      <div class="rd-stepper">${stages}</div>
+      <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check">${glyph(c.status)}
+          <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}</span>
+          ${c.fix && !["pass", "na", "pending", "running"].includes(c.status) ? `<div class="fix"><code>${esc(c.fix)}</code>
+            <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`;
+  }
+
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button.copy");
+    if (!b) return;
+    const done = () => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); };
+    const select = () => { const r = document.createRange(); r.selectNodeContents(b.previousElementSibling); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = "Selected"; };
+    try { navigator.clipboard.writeText(b.dataset.fix).then(done, select); } catch { select(); }
+  });
+  window.addEventListener("hashchange", () => { applyView(); if (ui.data) render(ui.data); });
+
   // ------------------------------------------------------------ loop
   async function tick() {
     let data;
@@ -88,6 +180,7 @@
     renderStorage(d, host);
     renderFlow(host);
     renderEvents(d.events || []);
+    renderReadiness(d);
     ui.data = d;
     if (tip.key) showTip(tip.key);
   }
@@ -101,7 +194,7 @@
       return `<div class="host ${h.hostname === ui.selected ? "sel" : ""}" data-host="${esc(h.hostname)}">
         <span class="hdot ${h.health}"></span>
         <div class="name">${esc(h.hostname)}</div>
-        <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>
+        <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${readinessBadge(h)}
         <div class="row"><span>MPIO</span><b>${m.exp ? `${m.up}/${m.exp}` : "—"}</b></div>
         <div class="row"><span>Replication</span><b>${esc(h.replication?.state?.toLowerCase().replace(/_/g, " ") || "none")} · ${fmtLag(h.replication?.lagSeconds)}</b></div>
         <div class="row"><span>Volumes</span><b>${h.volumes.length}${drills ? ` · ${drills} drill` : ""}</b></div>
@@ -570,6 +663,7 @@
     tour.addEventListener("change", () => Demo.tour(tour.checked));
     Demo.onChange((id) => { sel.value = id; });
   }
+  applyView();
   tick();
   setInterval(tick, isDemo ? DEMO_MS : LIVE_MS);
 })();
