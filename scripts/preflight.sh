@@ -111,4 +111,4 @@ facts="$(jq -cn --arg dt "$DEPLOY" --argjson ssm "$SSM_ONLINE" --argjson mpio "$
     consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs, iscsi_sessions: $sess,
     drs_agent_state: (if $drs == "" then null else $drs end)}')"
 
-PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight <<<"$facts"
+PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight ${PREFLIGHT_JSON_OUT:+--json-out "$PREFLIGHT_JSON_OUT"} <<<"$facts"
