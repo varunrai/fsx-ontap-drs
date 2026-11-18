@@ -165,15 +165,68 @@ def _automations(cli, cfg, now):
                      e["AutomationExecutionId"])["AutomationExecution"] for e in execs[:10]]
 
 
-def fetch_raw(cli, cfg, now=None):
-    """Runs every read in parallel; a failing source becomes an entry in raw['errors']."""
+class ReadinessFetcher:
+    """Per-source-server launch settings for the readiness checks, cached separately from the page's short TTL.
+
+    `get(ids)` returns {"bySource": {sid: {"launchConfig", "launchActions", "launchTemplate"}}, "errors": [...]}.
+    The whole result is reused for `ttl` seconds unless the set of source server ids changes. A failing read
+    leaves only that value None and adds "readiness <sid> <op>: <message>" to errors.
+    """
+
+    def __init__(self, cli, ttl=300, clock=time.time):
+        self._cli, self._ttl, self._clock = cli, ttl, clock
+        self._lock = threading.Lock()
+        self._key, self._value, self._at = None, None, 0.0
+
+    def get(self, source_server_ids):
+        key = tuple(sorted({i for i in source_server_ids if i}))
+        with self._lock:
+            if self._value is None or key != self._key or self._clock() - self._at > self._ttl:
+                self._value, self._key, self._at = self._fetch(key), key, self._clock()
+            return self._value
+
+    def _fetch(self, ids):
+        errors = []
+
+        def read(sid, service, op, *args):
+            try:
+                return self._cli.call(service, op, *args)
+            except Exception as e:  # noqa: BLE001 - one unreadable setting must not blank the page
+                errors.append(f"readiness {sid} {op}: {e}")
+                return None
+
+        def one(sid):
+            lc = read(sid, "drs", "get-launch-configuration", "--source-server-id", sid)
+            actions = read(sid, "drs", "list-launch-actions", "--resource-id", sid)
+            tpl = None
+            if lc and lc.get("ec2LaunchTemplateID"):
+                res = read(sid, "ec2", "describe-launch-template-versions", "--launch-template-id",
+                           lc["ec2LaunchTemplateID"], "--versions", "$Default")
+                tpl = ((res or {}).get("LaunchTemplateVersions") or [{}])[0].get("LaunchTemplateData") if res else None
+            return sid, {"launchConfig": lc, "launchActions": (actions or {}).get("items") if actions else None,
+                         "launchTemplate": tpl}
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            by_source = dict(pool.map(one, ids))
+        return {"bySource": by_source, "errors": errors}
+
+
+def fetch_raw(cli, cfg, now=None, readiness=None):
+    """Runs every read in parallel; a failing source becomes an entry in raw['errors'].
+
+    `readiness` is a ReadinessFetcher shared across refreshes (its own longer cache); without one the launch
+    settings are read on every call.
+    """
     now = now or dt.datetime.now(dt.timezone.utc)
-    since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+    # 31 days of DRS jobs: the readiness "last drill" check looks back 30 days; the events feed keeps 24 h.
+    since = (now - dt.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
     tasks = {
         "hostParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                        f"{cfg['paramPrefix']}/host", "--recursive")["Parameters"],
         "diskReports": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                         f"{cfg['paramPrefix']}/disks", "--recursive")["Parameters"],
+        "onboardingParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
+                                             f"{cfg['paramPrefix']}/onboarding", "--recursive")["Parameters"],
         "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
         "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
         "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
@@ -219,6 +272,13 @@ def fetch_raw(cli, cfg, now=None):
             except Exception as e:  # noqa: BLE001
                 raw[key] = None
                 errors.append(f"{key}: {e}")
+    sids = [s.get("sourceServerID") for s in raw.get("sourceServers") or []]
+    try:
+        raw["readiness"] = (readiness or ReadinessFetcher(cli, ttl=0)).get(sids)
+        errors.extend(raw["readiness"].get("errors") or [])
+    except Exception as e:  # noqa: BLE001
+        raw["readiness"] = {"bySource": {}, "errors": []}
+        errors.append(f"readiness: {e}")
     raw["errors"] = errors
     return raw
 

@@ -382,5 +382,81 @@ class FetchRawTest(unittest.TestCase):
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 
 
+class RecordingCli:
+    """Answers every read; one source server; records calls. `fail` = set of (service, op) that raise."""
+
+    def __init__(self, fail=()):
+        self.calls, self.fail = [], set(fail)
+
+    def call(self, service, op, *args):
+        self.calls.append((service, op, args))
+        if (service, op) in self.fail:
+            raise RuntimeError(f"{op} AccessDenied")
+        if (service, op) == ("drs", "describe-source-servers"):
+            return {"items": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb"}]}
+        if (service, op) == ("drs", "get-launch-configuration"):
+            return {"postLaunchEnabled": True, "ec2LaunchTemplateID": "lt-0123456789abcdef0"}
+        if (service, op) == ("drs", "list-launch-actions"):
+            return {"items": [{"name": "FSxN attach LUNs"}]}
+        if (service, op) == ("ec2", "describe-launch-template-versions"):
+            return {"LaunchTemplateVersions": [{"LaunchTemplateData": {"MetadataOptions": {"HttpTokens": "required"}}}]}
+        return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
+                "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
+
+    def ontap_get(self, requests):
+        return [{"records": []} for _ in requests]
+
+
+class ReadinessFetchTest(unittest.TestCase):
+    def test_fetch_raw_reads_onboarding_and_readiness(self):
+        cli = RecordingCli()
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        ops = [(s, o) for s, o, _ in cli.calls]
+        self.assertIn(("ssm", "get-parameters-by-path"), ops)
+        self.assertTrue(any(a[:2] == ("--path", "/drs-fsxn/onboarding") for s, o, a in cli.calls))
+        jobs = next(a for s, o, a in cli.calls if o == "describe-jobs")
+        self.assertEqual(json.loads(jobs[1])["fromDate"], "2024-12-10T12:00:00Z")  # 31 days before NOW
+        self.assertIn(("drs", "get-launch-configuration", ("--source-server-id", "s-0bbbbbbbbbbbbbbbb")), cli.calls)
+        self.assertIn(("drs", "list-launch-actions", ("--resource-id", "s-0bbbbbbbbbbbbbbbb")), cli.calls)
+        self.assertIn(("ec2", "describe-launch-template-versions",
+                       ("--launch-template-id", "lt-0123456789abcdef0", "--versions", "$Default")), cli.calls)
+        got = raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]
+        self.assertTrue(got["launchConfig"]["postLaunchEnabled"])
+        self.assertEqual(got["launchActions"], [{"name": "FSxN attach LUNs"}])
+        self.assertEqual(got["launchTemplate"], {"MetadataOptions": {"HttpTokens": "required"}})
+        self.assertEqual(raw["errors"], [])
+
+    def test_readiness_fetcher_caches(self):
+        cli, now = RecordingCli(), [1000.0]
+        f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
+        f.get(["s-1"])
+        f.get(["s-1"])
+        self.assertEqual(len(cli.calls), 3)
+        f.get(["s-1", "s-2"])  # changed id set refetches
+        self.assertEqual(len(cli.calls), 9)
+        now[0] += 301
+        f.get(["s-1", "s-2"])
+        self.assertEqual(len(cli.calls), 15)
+
+    def test_readiness_read_error_is_partial(self):
+        cli = RecordingCli(fail={("ec2", "describe-launch-template-versions")})
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        got = raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]
+        self.assertIsNone(got["launchTemplate"])
+        self.assertIsNotNone(got["launchConfig"])
+        self.assertIsNotNone(got["launchActions"])
+        self.assertEqual(len(raw["errors"]), 1)
+        self.assertIn("readiness s-0bbbbbbbbbbbbbbbb describe-launch-template-versions", raw["errors"][0])
+
+    def test_injected_fetcher_is_used(self):
+        class Stub:
+            def get(self, ids):
+                self.ids = ids
+                return {"bySource": {}, "errors": ["readiness x: boom"]}
+        stub = Stub()
+        raw = collector.fetch_raw(RecordingCli(), CFG, NOW, readiness=stub)
+        self.assertEqual(stub.ids, ["s-0bbbbbbbbbbbbbbbb"])
+        self.assertIn("readiness x: boom", raw["errors"])
+
 if __name__ == "__main__":
     unittest.main()
