@@ -445,6 +445,21 @@ class ReadinessStatusTest(unittest.TestCase):
                          "pending")
         self.assertEqual(hosts["APP01"]["readiness"]["state"], "ready")
 
+    def test_syncing_host_has_no_readiness_alerts(self):
+        """#104: an initial sync is expected work: state syncing, progress in the check, no readiness alert."""
+        raw = base_raw()
+        raw["jobs"] = []
+        raw["sourceServers"][0]["dataReplicationInfo"] = {
+            "dataReplicationState": "CREATING_SNAPSHOT", "lagDuration": None,
+            "replicatedDisks": [{"deviceName": "d0", "totalStorageBytes": 100, "replicatedStorageBytes": 100, "backloggedStorageBytes": 48}]}
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "syncing")
+        rep = next(c for c in host["readiness"]["checks"] if c["id"] == "replication")
+        self.assertEqual((rep["status"], rep["progress"]["pct"]), ("running", 52))
+        self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
+        self.assertEqual(st["readiness"]["counts"], {"syncing": 1})
+
     def test_events_stay_24h(self):
         raw = base_raw()
         old = dict(raw["jobs"][0], jobID="drsjob-0dddddddddddddddd", creationDateTime="2025-01-07T12:00:00Z")

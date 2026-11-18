@@ -326,8 +326,13 @@ window.Demo = (() => {
         if (step === 1) over.preflight = { status: "running", text: "onboard.sh step 1/4 in progress" };
         order.forEach(([cid, at]) => { if (at > step) over[cid] = pend; else if (at === step) over[cid] = { status: "running", text: `onboard.sh step ${step}/4 in progress` }; });
       } else {
-        over.replication = sync < 100 ? { status: "warn", text: `initial sync, ${sync}%` } : { status: "pass", text: "continuous" };
-        over.lastDrill = { status: "warn", text: "no drill in the DRS job history", fix: `DRS_FSXN_HOST=SQL02 DRS_FSXN_SRC=${sqlSrc} scripts/drs-test.sh drill` };
+        const syncing = sync < 100;
+        const eta = Math.max(1, Math.round((100 - sync) / 2.5));
+        over.replication = syncing
+          ? { status: "running", text: `transferring data, ${sync}%, about ${eta} min left`, progress: { pct: sync, etaMinutes: eta, phase: "transferring data" } }
+          : { status: "pass", text: "continuous" };
+        over.lastDrill = syncing ? { status: "pending", text: "waiting for replication to finish" }
+          : { status: "warn", text: "no drill in the DRS job history", fix: `DRS_FSXN_HOST=SQL02 DRS_FSXN_SRC=${sqlSrc} scripts/drs-test.sh drill` };
       }
       const names = ["preflight", "agent", "record", "launch"];
       const progress = step
@@ -336,7 +341,7 @@ window.Demo = (() => {
       const sqlRep = step && step < 3 ? null : { sourceServerId: sid, state: sync < 100 ? "INITIAL_SYNC" : "CONTINUOUS", lagSeconds: null,
         lastSnapshot: null, direction: "failover", stagingAz: AZ[1], replicatingInstanceId: sqlSrc };
       const sqlInst = inst({ instanceId: sqlSrc, name: "SQL02", ips: ["10.20.1.24"], iqn: IQN("sql02"), production: true, paths: paths(fsxn, true) });
-      hosts.SQL02 = [sqlRep ? "protected" : "unprotected", [sqlInst], sqlRep, readiness(step ? "onboarding" : "warn", over, progress)];
+      hosts.SQL02 = [sqlRep ? "protected" : "unprotected", [sqlInst], sqlRep, readiness(step ? "onboarding" : sync < 100 ? "syncing" : "warn", over, progress)];
       events.push({ time: iso(t + 5), level: "info", text: "onboard.sh started for SQL02 (progress record /drs-fsxn/onboarding/SQL02)" });
       if (!step) events.push({ time: iso(t - STEP_AT[4]), level: "info", text: "onboard.sh finished for SQL02; initial DRS sync running" });
       events.push({ time: iso(3600), level: "warn", text: "readiness: FILE01 launch template uses a non-isolated security group" });

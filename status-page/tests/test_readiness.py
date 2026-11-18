@@ -96,8 +96,64 @@ class ReadinessTest(unittest.TestCase):
         inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": "INITIAL_SYNC", "replicatedDisks": [
             {"deviceName": "d0", "totalStorageBytes": 100, "replicatedStorageBytes": 40}]})
         c = check(run(inp), "replication")
-        self.assertEqual(c["status"], "warn")
+        self.assertEqual(c["status"], "running")  # syncing is expected, not a warning (#104)
         self.assertIn("40%", c["text"])
+        self.assertEqual(c["progress"]["pct"], 40)
+        inp["sourceServer"]["dataReplicationInfo"]["dataReplicationState"] = "PAUSED"
+        self.assertEqual(check(run(inp), "replication")["status"], "warn")
+
+    @staticmethod
+    def sync_inputs(state="CREATING_SNAPSHOT", **disk):
+        inp = ready_inputs()
+        d = {"deviceName": "d0", "totalStorageBytes": 37580963840, "replicatedStorageBytes": 37580963840,
+             "backloggedStorageBytes": 17939038208}
+        d.update(disk)
+        inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": state, "replicatedDisks": [d]})
+        return inp
+
+    def test_progress_uses_the_backlog(self):
+        """#104: DRS reports replicated == total while a backlog is still waiting (real values from the lab)."""
+        c = check(run(self.sync_inputs()), "replication")
+        self.assertEqual(c["status"], "running")
+        self.assertEqual(c["progress"]["pct"], 52)  # (total - backlog) / total, not 100 %
+        self.assertIn("52%", c["text"])
+        self.assertIn("creating snapshot", c["text"])
+        self.assertEqual(c["progress"]["phase"], "creating snapshot")
+        done = check(run(self.sync_inputs(backloggedStorageBytes=0)), "replication")
+        self.assertEqual(done["progress"]["pct"], 100)
+
+    def test_progress_eta(self):
+        inp = self.sync_inputs()
+        inp["sourceServer"]["dataReplicationInfo"]["etaDateTime"] = (NOW + dt.timedelta(minutes=22, seconds=20)).isoformat()
+        c = check(run(inp), "replication")
+        self.assertIn("about 22 min left", c["text"])
+        self.assertEqual(c["progress"]["etaMinutes"], 22)
+        inp["sourceServer"]["dataReplicationInfo"]["etaDateTime"] = (NOW - dt.timedelta(minutes=5)).isoformat()
+        self.assertNotIn("left", check(run(inp), "replication")["text"])  # a past ETA is not shown
+
+    def test_initiating_phase_comes_from_the_steps(self):
+        inp = ready_inputs()
+        inp["sourceServer"]["dataReplicationInfo"] = {"dataReplicationState": "INITIATING", "dataReplicationInitiation": {"steps": [
+            {"name": "CREATE_SECURITY_GROUP", "status": "SUCCEEDED"}, {"name": "LAUNCH_REPLICATION_SERVER", "status": "IN_PROGRESS"},
+            {"name": "BOOT_REPLICATION_SERVER", "status": "NOT_STARTED"}]}}
+        c = check(run(inp), "replication")
+        self.assertEqual(c["status"], "running")
+        self.assertEqual(c["progress"]["phase"], "launching replication server")
+        self.assertIsNone(c["progress"]["pct"])
+        self.assertIn("launching replication server", c["text"])
+
+    def test_syncing_host_state_and_no_false_alarms(self):
+        res = run(self.sync_inputs("INITIAL_SYNC", replicatedStorageBytes=18000000000, backloggedStorageBytes=0))
+        self.assertEqual(res["state"], "syncing")
+        self.assertEqual(check(res, "replication")["progress"]["pct"], 47)
+        inp = self.sync_inputs("INITIAL_SYNC", replicatedStorageBytes=18000000000, backloggedStorageBytes=0)
+        inp["drillJobs"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "syncing")
+        self.assertEqual(check(res, "lastDrill")["status"], "pending")  # nothing to drill until replication is continuous
+        self.assertEqual(check(run(self.sync_inputs()), "lastDrill")["status"], "pass")  # an existing drill still counts
+        inp["sourceServer"]["dataReplicationInfo"]["dataReplicationState"] = "STALLED"
+        self.assertEqual(run(inp)["state"], "drift")  # a stalled sync is still a problem
 
     def test_tag_missing_crit(self):
         inp = ready_inputs()

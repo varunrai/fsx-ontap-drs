@@ -23,6 +23,14 @@ _NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch"
 ACTION_NAME = "FSxN attach LUNs"
 TAG_KEY = "drs-fsxn:host"
 LAG_WARN_SECONDS = 300
+# DRS replication states that are expected work after onboarding or a rescan: shown as in progress, not a warning.
+SYNC_PHASE = {"INITIAL_SYNC": "transferring data", "BACKLOG": "transferring the backlog",
+              "CREATING_SNAPSHOT": "creating snapshot", "RESCAN": "rescanning", "INITIATING": "starting replication"}
+INITIATION_STEP = {"CREATE_SECURITY_GROUP": "creating the security group", "LAUNCH_REPLICATION_SERVER": "launching replication server",
+                   "BOOT_REPLICATION_SERVER": "booting replication server", "AUTHENTICATE_WITH_SERVICE": "authenticating with DRS",
+                   "DOWNLOAD_REPLICATION_SOFTWARE": "downloading replication software", "CREATE_STAGING_DISKS": "creating staging disks",
+                   "ATTACH_STAGING_DISKS": "attaching staging disks", "PAIR_REPLICATION_SERVER_WITH_AGENT": "pairing with the agent",
+                   "CONNECT_AGENT_TO_REPLICATION_SERVER": "connecting the agent", "START_DATA_TRANSFER": "starting data transfer"}
 
 _DUR = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
 
@@ -59,8 +67,11 @@ def _age(seconds):
         if seconds >= 3600 else f"{int(seconds // 60)} min"
 
 
-def _c(cid, status, text="", fix=""):
-    return {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
+def _c(cid, status, text="", fix="", progress=None):
+    c = {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
+    if progress is not None:
+        c["progress"] = progress  # {"pct": int|None, "etaMinutes": int|None, "phase": str}
+    return c
 
 
 # ------------------------------------------------------------------ individual checks
@@ -101,7 +112,26 @@ def _agent(ss, fix):
     return _c("agent", "pass", f"source server {ss.get('sourceServerID')}, boot disk only")
 
 
-def _replication(ss):
+def _sync_progress(dri):
+    """Percent done, or None. DRS can report replicatedStorageBytes == totalStorageBytes while a backlog is still
+    waiting (#104), so never show more than either measure: min(replicated, total - backlog) / total."""
+    disks = dri.get("replicatedDisks") or []
+    total = sum(d.get("totalStorageBytes") or 0 for d in disks)
+    if not total:
+        return None
+    done = sum(min(d.get("replicatedStorageBytes") or 0, (d.get("totalStorageBytes") or 0) - (d.get("backloggedStorageBytes") or 0))
+               for d in disks)
+    return max(0, min(100, int(done * 100 / total)))
+
+
+def _initiation_phase(dri):
+    steps = (dri.get("dataReplicationInitiation") or {}).get("steps") or []
+    cur = next((x for x in steps if x.get("status") == "IN_PROGRESS"), None) or \
+        next((x for x in steps if x.get("status") not in ("SUCCEEDED", "SKIPPED")), None)
+    return INITIATION_STEP.get((cur or {}).get("name"), SYNC_PHASE["INITIATING"])
+
+
+def _replication(ss, now):
     if not ss:
         return _c("replication", "crit", "not replicating (no source server)")
     dri = ss.get("dataReplicationInfo") or {}
@@ -113,11 +143,14 @@ def _replication(ss):
         if lag is not None and lag > LAG_WARN_SECONDS:
             return _c("replication", "warn", f"continuous, lag {int(lag)} s")
         return _c("replication", "pass", "continuous")
-    disks = dri.get("replicatedDisks") or []
-    total = sum(d.get("totalStorageBytes") or 0 for d in disks)
-    done = sum(d.get("replicatedStorageBytes") or 0 for d in disks)
-    pct = f", {int(done * 100 / total)}%" if total else ""
-    return _c("replication", "warn", f"{state.lower().replace('_', ' ')}{pct}")
+    if state in SYNC_PHASE:
+        phase = _initiation_phase(dri) if state == "INITIATING" else SYNC_PHASE[state]
+        pct = _sync_progress(dri)
+        eta = _time(dri.get("etaDateTime"))
+        minutes = int((eta - now).total_seconds() // 60) if eta and eta > now else None
+        text = phase + (f", {pct}%" if pct is not None else "") + (f", about {minutes} min left" if minutes is not None else "")
+        return _c("replication", "running", text, progress={"pct": pct, "etaMinutes": minutes, "phase": phase})
+    return _c("replication", "warn", state.lower().replace("_", " "))
 
 
 def _tag(host, inst, fix):
@@ -207,12 +240,14 @@ def _job_ok(job, sid):
     return srv.get("launchStatus") == "LAUNCHED" and all(r.get("status") == "SUCCEEDED" for r in runs)
 
 
-def _last_drill(jobs, ss, cfg, now, fix):
+def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     sid = (ss or {}).get("sourceServerID")
     drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and j.get("status") == "COMPLETED"
               and _time(j.get("creationDateTime"))
               and any(s.get("sourceServerID") == sid for s in j.get("participatingServers") or [])]
     if not sid or not drills:
+        if syncing:  # nothing can be drilled before replication is continuous
+            return _c("lastDrill", "pending", "waiting for replication to finish")
         return _c("lastDrill", "warn", "no drill in the DRS job history", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
@@ -247,13 +282,14 @@ def evaluate(inp, cfg, now):
     builders = {
         "preflight": lambda: _preflight(prog),
         "agent": lambda: _agent(ss, fix),
-        "replication": lambda: _replication(ss),
+        "replication": lambda: _replication(ss, now),
         "tag": lambda: _tag(host, inst, fix),
         "record": lambda: _record(rec, ss, inst, failed_over, fix),
         "launchTemplate": lambda: _launch_template(inp.get("launchTemplate"), ss, inst, cfg, fix),
         "launchConfig": lambda: _launch_config(inp.get("launchConfig"), fix),
         "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
-        "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix),
+        "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix, syncing=any(
+            c["id"] == "replication" and c["status"] == "running" for c in checks)),
     }
     # A running record (live or stale) means later steps have not run: pending, not failures.
     running = bool(prog and prog.get("status") == "running")
@@ -288,6 +324,8 @@ def evaluate(inp, cfg, now):
         state = "warn"
     elif "crit" in statuses:
         state = "drift"
+    elif "running" in statuses:  # replication still initial-syncing or catching up: expected, not a warning
+        state = "syncing"
     elif statuses & {"warn", "unknown"}:
         state = "warn"
     else:

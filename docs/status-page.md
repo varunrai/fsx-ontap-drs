@@ -42,7 +42,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 |---|---|---|---|
 | Preflight | the last `onboard.sh` preflight passed | it passed with warnings | it failed |
 | DRS agent | exactly one replicated disk (the boot disk) | no replicated disk reported yet | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
-| Replication | `CONTINUOUS` | initial sync (with %), rescan, lag over 300 s | `STALLED` or `DISCONNECTED` |
+| Replication | `CONTINUOUS` | lag over 300 s, or a paused or unknown state | `STALLED` or `DISCONNECTED` |
 | Fencing tag | `drs-fsxn:host` on the production instance matches the host | | missing or different: a recovery cannot stop the old source as a fence |
 | Host record | exists and names the right instance | | missing or naming another instance |
 | Launch template | default version has only the isolated SG, the DR subnet, the recovery profile and IMDSv2 | | anything else: a drill could boot with network access |
@@ -50,6 +50,12 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 | Post-launch action | `FSxN attach LUNs` is active, not optional and runs the `PostLaunchTrigger` document | | missing, inactive, optional or another document: the LUNs never attach and the [L-17](validation/evidence.md#l-17) guard never runs |
 | Last drill | the newest drill succeeded within 30 days | older, or no drill yet | the newest drill failed |
 
+- **Syncing is progress, not a warning.** While DRS is starting replication, transferring data, working through the
+  backlog, creating a snapshot or rescanning, the Replication check is `running` (pulsing cyan) with the phase, the
+  percentage and the DRS estimate ("transferring data, 52%, about 22 min left"), and the host shows `syncing 52%`
+  instead of `warn`. The percentage is `min(replicated, total - backlog) / total`: DRS can report all bytes
+  replicated while a backlog is still waiting. "Last drill" is `pending` until replication is continuous. A stalled
+  or disconnected sync is still `crit`.
 - A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data
   banner.
 - During onboarding, checks for steps that have not run yet are `pending`, not failures.
