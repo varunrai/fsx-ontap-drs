@@ -67,12 +67,9 @@ variable "fsxn_storage_gb" {
 }
 
 variable "lab_volumes" {
-  description = "FSxN volumes for the source server LUNs. Two volumes exercise the consistency-group path (G-09)."
+  description = "FSxN volumes (name -> MB) for the source servers' LUNs. null (default): <host>_data (100 GiB) and <host>_log (50 GiB) for every lab source; two volumes per host exercise the consistency-group path (G-09)."
   type        = map(number)
-  default = {
-    app01_data = 102400
-    app01_log  = 51200
-  }
+  default     = null
 }
 
 variable "source_hostname" {
@@ -83,6 +80,17 @@ variable "source_hostname" {
   validation {
     condition     = can(regex("^[A-Za-z][A-Za-z0-9-]{1,14}$", var.source_hostname))
     error_message = "source_hostname must be a valid NetBIOS name (max 15 chars)."
+  }
+}
+
+variable "additional_source_hostnames" {
+  description = "More lab source servers next to source_hostname, e.g. [\"APP02\"]. Each gets its own Windows instance, volumes, LUNs, igroup and consistency group. lab-up.sh prepares them all and onboards only source_hostname unless --onboard-all."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for h in var.additional_source_hostnames : can(regex("^[A-Za-z][A-Za-z0-9-]{1,14}$", h))]) && length(distinct([for h in concat([var.source_hostname], var.additional_source_hostnames) : upper(h)])) == length(var.additional_source_hostnames) + 1
+    error_message = "additional_source_hostnames must be distinct valid NetBIOS names (max 15 chars), different from source_hostname."
   }
 }
 

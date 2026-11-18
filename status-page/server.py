@@ -97,17 +97,24 @@ def make_handler(cache):
             if cache is None:
                 return self._json(404, {"error": "demo mode: no live API"})
             try:
-                return self._json(200, cache.get())
-            except Exception as e:  # noqa: BLE001
-                return self._json(500, {"error": str(e)})
+                code, body = 200, cache.get()
+            except Exception as e:  # noqa: BLE001 - a collection failure is a 500, never a write error
+                code, body = 500, {"error": str(e)}
+            return self._json(code, body)
 
         def _json(self, code, body):
             data = json.dumps(body).encode()
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # The browser dropped the request (reload, navigation, an overlapping poll) while a slow collection
+                # ran (#103). Nothing to send it; one line instead of a traceback, and no second write.
+                self.close_connection = True
+                sys.stderr.write("%s - /api/status: client went away before the response\n" % self.log_date_time_string())
 
     return Handler
 

@@ -1,8 +1,20 @@
+locals {
+  # every lab source: upper-case hostname -> hostname as given. The primary (source_hostname) is onboarded by lab-up.sh.
+  sources        = { for h in concat([var.source_hostname], var.additional_source_hostnames) : upper(h) => h }
+  primary_source = upper(var.source_hostname)
+  # ONTAP names allow letters, digits and underscores: <host>_data / <host>_log per source unless lab_volumes is set
+  lab_volumes = var.lab_volumes != null ? var.lab_volumes : merge([for h in keys(local.sources) : {
+    "${replace(lower(h), "-", "_")}_data" = 102400
+    "${replace(lower(h), "-", "_")}_log"  = 51200
+  }]...)
+}
+
 data "aws_ssm_parameter" "windows_2022" {
   name = "/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base"
 }
 
 resource "aws_instance" "source" {
+  for_each               = local.sources
   ami                    = data.aws_ssm_parameter.windows_2022.value
   instance_type          = var.source_instance_type
   subnet_id              = aws_subnet.private[0].id
@@ -22,14 +34,14 @@ resource "aws_instance" "source" {
   # Fixed hostname => predictable initial IQN (iqn.1991-05.com.microsoft:<hostname lowercase>).
   user_data = <<-EOT
     <powershell>
-    if ($env:COMPUTERNAME -ne '${var.source_hostname}') { Rename-Computer -NewName '${var.source_hostname}' -Force -Restart }
+    if ($env:COMPUTERNAME -ne '${each.value}') { Rename-Computer -NewName '${each.value}' -Force -Restart }
     </powershell>
     <persist>false</persist>
   EOT
 
   tags = {
-    Name              = "${var.name_prefix}-${lower(var.source_hostname)}-source"
-    "drs-fsxn:host"   = upper(var.source_hostname)
+    Name              = "${var.name_prefix}-${lower(each.key)}-source"
+    "drs-fsxn:host"   = each.key
     "drs-fsxn:source" = "true"
   }
 

@@ -5,6 +5,10 @@ set -euo pipefail
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) \
   || { echo "ERROR: bash >= 4.4 is required (this is ${BASH_VERSION}); on macOS install a newer bash, for example with Homebrew" >&2; exit 1; }
 
+# AWS CLI v2 pages long output (less) when attached to a terminal, which would leave a script waiting for a
+# keypress (#102: onboard.sh stopped at the DRS agent step). Never page; overrides cli_pager in the CLI config.
+export AWS_PAGER=""
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
 

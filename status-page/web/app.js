@@ -141,7 +141,15 @@
   window.addEventListener("hashchange", () => { applyView(); if (ui.data) render(ui.data); });
 
   // ------------------------------------------------------------ loop
+  // One poll at a time: a cold live collection can take longer than the poll interval (#103).
+  let inFlight = false;
   async function tick() {
+    if (inFlight) return;
+    inFlight = true;
+    try { await poll(); } finally { inFlight = false; }
+  }
+
+  async function poll() {
     let data;
     if (isDemo) {
       data = Demo.status();
@@ -208,6 +216,7 @@
       const p = new URLSearchParams(location.search);
       p.set("host", ui.selected);
       history.replaceState(null, "", `?${p}`);
+      if (ui.data) render(ui.data);  // show the selection now, even while a slow poll is in flight
       tick();
     }));
   }

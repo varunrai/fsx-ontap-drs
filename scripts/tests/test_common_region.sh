@@ -23,4 +23,9 @@ check "namespaced overrides honoured" "tfregion|ov-fn|/ov" TF_DIR="$T/tf" DRS_FS
 check "AWS_REGION fallback without terraform" "fallback||" TF_DIR="$T/none" AWS_REGION=fallback
 check "AWS_DEFAULT_REGION fallback" "dflt||" TF_DIR="$T/none" AWS_DEFAULT_REGION=dflt
 check "nothing set is empty, no crash" "||" TF_DIR="$T/none"
+# AWS CLI v2 pages long output into less when attached to a terminal; a script would wait for a keypress (#102).
+# common.sh must export an empty AWS_PAGER so every aws call it makes (and child scripts) never pages.
+got="$(env AWS_PAGER=less TF_DIR="$T/none" PATH="$T/bin:$PATH" bash -c ". '$ROOT/scripts/common.sh'; env" 2>&1 | grep -c '^AWS_PAGER=$')"
+[[ "$got" == 1 ]] && echo "PASS common.sh exports an empty AWS_PAGER (no pager even if the operator set one)" \
+  || { echo "FAIL AWS_PAGER not exported empty"; fail=1; }
 exit $fail
