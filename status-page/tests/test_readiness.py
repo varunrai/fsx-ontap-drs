@@ -32,6 +32,15 @@ def drill_job(days_ago, ok=True, sid=SID):
                                       "launchActionsStatus": {"runs": [{"status": "SUCCEEDED" if ok else "FAILED"}]}}]}
 
 
+def running_drill(minutes_ago, launch="PENDING", runs=None, sid=SID):
+    """A DRS drill job that has not completed yet (what DRS returns while it converts, boots and runs actions)."""
+    srv = {"sourceServerID": sid, "launchStatus": launch}
+    if runs is not None:
+        srv["launchActionsStatus"] = {"runs": [{"status": r} for r in runs]}
+    return {"jobID": "drsjob-0eeeeeeeeeeeeeeee", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "STARTED",
+            "creationDateTime": iso(dt.timedelta(minutes=minutes_ago)), "participatingServers": [srv]}
+
+
 def progress(status="done", step=4, updated=dt.timedelta(minutes=1), pf="pass"):
     return {"v": 1, "host": "APP01", "instanceId": SRC, "status": status, "step": step,
             "stepName": ["preflight", "agent", "record", "launch"][step - 1],
@@ -96,8 +105,64 @@ class ReadinessTest(unittest.TestCase):
         inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": "INITIAL_SYNC", "replicatedDisks": [
             {"deviceName": "d0", "totalStorageBytes": 100, "replicatedStorageBytes": 40}]})
         c = check(run(inp), "replication")
-        self.assertEqual(c["status"], "warn")
+        self.assertEqual(c["status"], "running")  # syncing is expected, not a warning (#104)
         self.assertIn("40%", c["text"])
+        self.assertEqual(c["progress"]["pct"], 40)
+        inp["sourceServer"]["dataReplicationInfo"]["dataReplicationState"] = "PAUSED"
+        self.assertEqual(check(run(inp), "replication")["status"], "warn")
+
+    @staticmethod
+    def sync_inputs(state="CREATING_SNAPSHOT", **disk):
+        inp = ready_inputs()
+        d = {"deviceName": "d0", "totalStorageBytes": 37580963840, "replicatedStorageBytes": 37580963840,
+             "backloggedStorageBytes": 17939038208}
+        d.update(disk)
+        inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": state, "replicatedDisks": [d]})
+        return inp
+
+    def test_progress_uses_the_backlog(self):
+        """#104: DRS reports replicated == total while a backlog is still waiting (real values from the lab)."""
+        c = check(run(self.sync_inputs()), "replication")
+        self.assertEqual(c["status"], "running")
+        self.assertEqual(c["progress"]["pct"], 52)  # (total - backlog) / total, not 100 %
+        self.assertIn("52%", c["text"])
+        self.assertIn("creating snapshot", c["text"])
+        self.assertEqual(c["progress"]["phase"], "creating snapshot")
+        done = check(run(self.sync_inputs(backloggedStorageBytes=0)), "replication")
+        self.assertEqual(done["progress"]["pct"], 100)
+
+    def test_progress_eta(self):
+        inp = self.sync_inputs()
+        inp["sourceServer"]["dataReplicationInfo"]["etaDateTime"] = (NOW + dt.timedelta(minutes=22, seconds=20)).isoformat()
+        c = check(run(inp), "replication")
+        self.assertIn("about 22 min left", c["text"])
+        self.assertEqual(c["progress"]["etaMinutes"], 22)
+        inp["sourceServer"]["dataReplicationInfo"]["etaDateTime"] = (NOW - dt.timedelta(minutes=5)).isoformat()
+        self.assertNotIn("left", check(run(inp), "replication")["text"])  # a past ETA is not shown
+
+    def test_initiating_phase_comes_from_the_steps(self):
+        inp = ready_inputs()
+        inp["sourceServer"]["dataReplicationInfo"] = {"dataReplicationState": "INITIATING", "dataReplicationInitiation": {"steps": [
+            {"name": "CREATE_SECURITY_GROUP", "status": "SUCCEEDED"}, {"name": "LAUNCH_REPLICATION_SERVER", "status": "IN_PROGRESS"},
+            {"name": "BOOT_REPLICATION_SERVER", "status": "NOT_STARTED"}]}}
+        c = check(run(inp), "replication")
+        self.assertEqual(c["status"], "running")
+        self.assertEqual(c["progress"]["phase"], "launching replication server")
+        self.assertIsNone(c["progress"]["pct"])
+        self.assertIn("launching replication server", c["text"])
+
+    def test_syncing_host_state_and_no_false_alarms(self):
+        res = run(self.sync_inputs("INITIAL_SYNC", replicatedStorageBytes=18000000000, backloggedStorageBytes=0))
+        self.assertEqual(res["state"], "syncing")
+        self.assertEqual(check(res, "replication")["progress"]["pct"], 47)
+        inp = self.sync_inputs("INITIAL_SYNC", replicatedStorageBytes=18000000000, backloggedStorageBytes=0)
+        inp["drillJobs"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "syncing")
+        self.assertEqual(check(res, "lastDrill")["status"], "pending")  # nothing to drill until replication is continuous
+        self.assertEqual(check(run(self.sync_inputs()), "lastDrill")["status"], "pass")  # an existing drill still counts
+        inp["sourceServer"]["dataReplicationInfo"]["dataReplicationState"] = "STALLED"
+        self.assertEqual(run(inp)["state"], "drift")  # a stalled sync is still a problem
 
     def test_tag_missing_crit(self):
         inp = ready_inputs()
@@ -147,12 +212,103 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(check(run(inp), "postLaunch")["status"], "crit", mut)
 
     def test_last_drill(self):
-        for jobs, want in (([drill_job(3)], "pass"), ([drill_job(31)], "warn"), ([], "warn"),
+        for jobs, want in (([drill_job(3)], "pass"), ([drill_job(31)], "warn"), ([], "untested"),
                            ([drill_job(10), drill_job(2, ok=False)], "crit"),
-                           ([drill_job(2, sid="s-0ffffffffffffffff")], "warn")):
+                           ([drill_job(2, sid="s-0ffffffffffffffff")], "untested")):
             inp = ready_inputs()
             inp["drillJobs"] = jobs
             self.assertEqual(check(run(inp), "lastDrill")["status"], want, jobs)
+
+    def test_drill_in_progress_is_running_with_phase_and_elapsed(self):
+        """A drill that has started but not finished: not 'not drilled', not the old result."""
+        cases = (("PENDING", None, "converting"), ("IN_PROGRESS", None, "launching"),
+                 ("LAUNCHED", ["IN_PROGRESS"], "post-launch"))
+        for launch, runs, word in cases:
+            inp = ready_inputs()
+            inp["drillJobs"] = [drill_job(3), running_drill(15, launch, runs)]  # an older success must not hide it
+            res = run(inp)
+            c = check(res, "lastDrill")
+            self.assertEqual(c["status"], "running", launch)
+            self.assertIn(word, c["text"])
+            self.assertIn("15 min elapsed", c["text"])
+            self.assertEqual(c["progress"]["elapsedMinutes"], 15)
+            self.assertEqual(c["progress"]["etaMinutes"], 13)  # a typical drill takes about 28 min
+            self.assertEqual(res["state"], "drilling")
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(40)]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "running")
+        self.assertNotIn("left", c["text"])  # slower than usual: no countdown
+
+    def test_drill_running_for_a_never_drilled_host_is_not_untested(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "running")
+
+    def test_other_servers_and_stale_drill_jobs_are_ignored(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5, sid="s-0ffffffffffffffff")]
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "untested")
+        inp["drillJobs"] = [running_drill(60 * 7)]  # stuck for 7 hours: not an active drill
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "untested")
+
+    def test_syncing_outranks_drilling_and_a_crit_outranks_both(self):
+        inp = self.sync_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        self.assertEqual(run(inp)["state"], "syncing")
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        inp["launchTemplate"]["MetadataOptions"] = {"HttpTokens": "optional"}
+        self.assertEqual(run(inp)["state"], "drift")
+
+    def test_never_drilled_is_untested_not_a_warning(self):
+        """A host that has never been drilled is unproven, not wrong: its own state, with the command to start."""
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        res = run(inp)
+        c = check(res, "lastDrill")
+        self.assertEqual(c["status"], "untested")
+        self.assertIn("not drilled yet", c["text"])
+        self.assertIn("scripts/drs-test.sh drill", c["fix"])
+        self.assertEqual(res["state"], "untested")  # everything else is correct
+        self.assertNotIn("warn", {x["status"] for x in res["checks"]})
+
+    def test_expected_preflight_agent_warning_does_not_hold_the_host_in_warn(self):
+        """Preflight runs before onboarding installs the DRS agent, so a fresh onboarding always records
+        'drs_agent WARN'; the live DRS agent check covers it. Other warnings are still real."""
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        inp["progress"]["preflight"] = {"at": iso(dt.timedelta(minutes=29)), "result": "warn",
+                                        "checks": [["fsx_multi_az", "PASS", "MULTI_AZ_1"], ["drs_agent", "WARN", "not installed yet"]]}
+        res = run(inp)
+        self.assertEqual(check(res, "preflight")["status"], "pass")
+        self.assertEqual(res["state"], "untested")
+        inp["progress"]["preflight"]["checks"].append(["iscsi_sessions", "WARN", "1 session to LIF 2"])
+        res = run(inp)
+        self.assertEqual(check(res, "preflight")["status"], "warn")
+        self.assertIn("iscsi_sessions", check(res, "preflight")["text"])
+        self.assertNotIn("drs_agent", check(res, "preflight")["text"])
+        self.assertEqual(res["state"], "warn")
+        inp["progress"]["preflight"]["checks"] = [["drs_agent", "FAIL", "replication stalled"]]
+        inp["progress"]["preflight"]["result"] = "fail"
+        self.assertEqual(check(run(inp), "preflight")["status"], "crit")  # a failure is never ignored
+
+    def test_overdue_drill_is_a_warning(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [drill_job(40)]
+        res = run(inp)
+        c = check(res, "lastDrill")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("overdue", c["text"])
+        self.assertEqual(res["state"], "warn")
+
+    def test_a_warning_outranks_untested(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        inp["sourceServer"]["dataReplicationInfo"]["lagDuration"] = "PT301S"
+        self.assertEqual(run(inp)["state"], "warn")
+        inp["launchTemplate"]["MetadataOptions"] = {"HttpTokens": "optional"}
+        self.assertEqual(run(inp)["state"], "drift")
 
     def test_onboarding_pending(self):
         inp = ready_inputs()

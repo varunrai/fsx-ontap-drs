@@ -42,14 +42,32 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 |---|---|---|---|
 | Preflight | the last `onboard.sh` preflight passed | it passed with warnings | it failed |
 | DRS agent | exactly one replicated disk (the boot disk) | no replicated disk reported yet | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
-| Replication | `CONTINUOUS` | initial sync (with %), rescan, lag over 300 s | `STALLED` or `DISCONNECTED` |
+| Replication | `CONTINUOUS` | lag over 300 s, or a paused or unknown state | `STALLED` or `DISCONNECTED` |
 | Fencing tag | `drs-fsxn:host` on the production instance matches the host | | missing or different: a recovery cannot stop the old source as a fence |
 | Host record | exists and names the right instance | | missing or naming another instance |
 | Launch template | default version has only the isolated SG, the DR subnet, the recovery profile and IMDSv2 | | anything else: a drill could boot with network access |
 | Launch configuration | post-launch actions on, started, no private-IP copy | IP copy, not started, or right-sizing not `NONE` | post-launch actions off |
 | Post-launch action | `FSxN attach LUNs` is active, not optional and runs the `PostLaunchTrigger` document | | missing, inactive, optional or another document: the LUNs never attach and the [L-17](validation/evidence.md#l-17) guard never runs |
-| Last drill | the newest drill succeeded within 30 days | older, or no drill yet | the newest drill failed |
+| Last drill | the newest drill succeeded within 30 days | drill overdue (older than the limit) | the newest drill failed |
 
+- **A running drill shows as in progress.** From the moment `drs-test.sh drill` starts the DRS job, the "Last drill"
+  check is `running` with the phase (DRS converting the disk, launching the instance, running the post-launch
+  action), the minutes elapsed and, for the first 28 minutes, what is typically left; the host shows `drilling`. On
+  the DR status tab the host header shows "drill job running" until the drill instance appears (the first ~15 minutes
+  are DRS converting the disk, with no instance to draw yet). A job that stays `started` for more than 6 hours is not
+  treated as active.
+- **Never drilled is `untested`, not a warning.** A host whose configuration is all correct but that has never been
+  drilled has not proven it can recover, but nothing is wrong either. The "Last drill" check shows `untested`
+  (violet, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays
+  healthy on the DR status tab. It turns `ready` after the first successful drill. A drill that is merely old is a
+  warning ("drill overdue"). DRS job history is read for the drill limit plus a day, so a drill older than that
+  cannot be told apart from none and also shows as `untested`.
+- **Syncing is progress, not a warning.** While DRS is starting replication, transferring data, working through the
+  backlog, creating a snapshot or rescanning, the Replication check is `running` (pulsing cyan) with the phase, the
+  percentage and the DRS estimate ("transferring data, 52%, about 22 min left"), and the host shows `syncing 52%`
+  instead of `warn`. The percentage is `min(replicated, total - backlog) / total`: DRS can report all bytes
+  replicated while a backlog is still waiting. "Last drill" is `pending` until replication is continuous. A stalled
+  or disconnected sync is still `crit`.
 - A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data
   banner.
 - During onboarding, checks for steps that have not run yet are `pending`, not failures.

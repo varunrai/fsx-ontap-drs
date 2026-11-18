@@ -20,9 +20,20 @@ _STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
          "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5}
 # while failed over, these describe the old direction and are expected to differ
 _NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+# A lab drill takes about 28 minutes: DRS conversion ~15, boot ~5, trigger and reboot ~5, attach ~2.5 (L-29).
+DRILL_TYPICAL_MINUTES = 28
+DRILL_STALE_HOURS = 6  # a drill job still "started" after this long is not treated as active
 ACTION_NAME = "FSxN attach LUNs"
 TAG_KEY = "drs-fsxn:host"
 LAG_WARN_SECONDS = 300
+# DRS replication states that are expected work after onboarding or a rescan: shown as in progress, not a warning.
+SYNC_PHASE = {"INITIAL_SYNC": "transferring data", "BACKLOG": "transferring the backlog",
+              "CREATING_SNAPSHOT": "creating snapshot", "RESCAN": "rescanning", "INITIATING": "starting replication"}
+INITIATION_STEP = {"CREATE_SECURITY_GROUP": "creating the security group", "LAUNCH_REPLICATION_SERVER": "launching replication server",
+                   "BOOT_REPLICATION_SERVER": "booting replication server", "AUTHENTICATE_WITH_SERVICE": "authenticating with DRS",
+                   "DOWNLOAD_REPLICATION_SOFTWARE": "downloading replication software", "CREATE_STAGING_DISKS": "creating staging disks",
+                   "ATTACH_STAGING_DISKS": "attaching staging disks", "PAIR_REPLICATION_SERVER_WITH_AGENT": "pairing with the agent",
+                   "CONNECT_AGENT_TO_REPLICATION_SERVER": "connecting the agent", "START_DATA_TRANSFER": "starting data transfer"}
 
 _DUR = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
 
@@ -59,11 +70,19 @@ def _age(seconds):
         if seconds >= 3600 else f"{int(seconds // 60)} min"
 
 
-def _c(cid, status, text="", fix=""):
-    return {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
+def _c(cid, status, text="", fix="", progress=None):
+    c = {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
+    if progress is not None:
+        c["progress"] = progress  # {"pct": int|None, "etaMinutes": int|None, "phase": str}
+    return c
 
 
 # ------------------------------------------------------------------ individual checks
+# Preflight runs before onboarding installs the DRS agent, so a fresh onboarding always records "drs_agent WARN".
+# The live DRS agent check covers it; ignoring it keeps a correctly onboarded host from sitting in warn forever.
+_EXPECTED_PREFLIGHT_WARN = {"drs_agent"}
+
+
 def _preflight(prog):
     if prog is None:
         return _c("preflight", "pending", "no progress record (onboarded before progress records or without onboard.sh)")
@@ -71,9 +90,14 @@ def _preflight(prog):
     if pf is None:
         return _c("preflight", "pending", "no preflight result recorded")
     checks = pf.get("checks") if isinstance(pf.get("checks"), list) else []
-    flagged = [c[0] for c in checks if isinstance(c, list) and len(c) > 1 and c[1] in ("WARN", "FAIL")]
-    note = f": {', '.join(map(str, flagged))}" if flagged else ""
+    rows = [c for c in checks if isinstance(c, list) and len(c) > 1]
+    fails = [str(c[0]) for c in rows if c[1] == "FAIL"]
+    warns = [str(c[0]) for c in rows if c[1] == "WARN" and c[0] not in _EXPECTED_PREFLIGHT_WARN]
     result = pf.get("result")
+    if result == "warn" and rows and not warns and not fails:  # only the expected pre-install agent warning
+        result = "pass"
+    flagged = fails + warns
+    note = f": {', '.join(flagged)}" if flagged else ""
     if result == "pass":
         return _c("preflight", "pass", f"all checks passed (at {pf.get('at')})")
     if result == "warn":
@@ -101,7 +125,26 @@ def _agent(ss, fix):
     return _c("agent", "pass", f"source server {ss.get('sourceServerID')}, boot disk only")
 
 
-def _replication(ss):
+def _sync_progress(dri):
+    """Percent done, or None. DRS can report replicatedStorageBytes == totalStorageBytes while a backlog is still
+    waiting (#104), so never show more than either measure: min(replicated, total - backlog) / total."""
+    disks = dri.get("replicatedDisks") or []
+    total = sum(d.get("totalStorageBytes") or 0 for d in disks)
+    if not total:
+        return None
+    done = sum(min(d.get("replicatedStorageBytes") or 0, (d.get("totalStorageBytes") or 0) - (d.get("backloggedStorageBytes") or 0))
+               for d in disks)
+    return max(0, min(100, int(done * 100 / total)))
+
+
+def _initiation_phase(dri):
+    steps = (dri.get("dataReplicationInitiation") or {}).get("steps") or []
+    cur = next((x for x in steps if x.get("status") == "IN_PROGRESS"), None) or \
+        next((x for x in steps if x.get("status") not in ("SUCCEEDED", "SKIPPED")), None)
+    return INITIATION_STEP.get((cur or {}).get("name"), SYNC_PHASE["INITIATING"])
+
+
+def _replication(ss, now):
     if not ss:
         return _c("replication", "crit", "not replicating (no source server)")
     dri = ss.get("dataReplicationInfo") or {}
@@ -113,11 +156,14 @@ def _replication(ss):
         if lag is not None and lag > LAG_WARN_SECONDS:
             return _c("replication", "warn", f"continuous, lag {int(lag)} s")
         return _c("replication", "pass", "continuous")
-    disks = dri.get("replicatedDisks") or []
-    total = sum(d.get("totalStorageBytes") or 0 for d in disks)
-    done = sum(d.get("replicatedStorageBytes") or 0 for d in disks)
-    pct = f", {int(done * 100 / total)}%" if total else ""
-    return _c("replication", "warn", f"{state.lower().replace('_', ' ')}{pct}")
+    if state in SYNC_PHASE:
+        phase = _initiation_phase(dri) if state == "INITIATING" else SYNC_PHASE[state]
+        pct = _sync_progress(dri)
+        eta = _time(dri.get("etaDateTime"))
+        minutes = int((eta - now).total_seconds() // 60) if eta and eta > now else None
+        text = phase + (f", {pct}%" if pct is not None else "") + (f", about {minutes} min left" if minutes is not None else "")
+        return _c("replication", "running", text, progress={"pct": pct, "etaMinutes": minutes, "phase": phase})
+    return _c("replication", "warn", state.lower().replace("_", " "))
 
 
 def _tag(host, inst, fix):
@@ -201,25 +247,70 @@ def _post_launch(actions, cfg, fix):
     return _c("postLaunch", "pass", f"runs {doc}")
 
 
+def active_drill(jobs, sid, now):
+    """The DRS drill job for this source server that has started but not finished, as
+    {jobId, status, launchStatus, phase, startedAt, elapsedMinutes}, or None."""
+    best = None
+    for j in jobs or []:
+        if j.get("initiatedBy") != "START_DRILL" or j.get("status") not in ("STARTED", "PENDING"):
+            continue
+        srv = next((x for x in j.get("participatingServers") or [] if x.get("sourceServerID") == sid), None)
+        started = _time(j.get("creationDateTime"))
+        if srv is None or started is None or not sid:
+            continue
+        elapsed = (now - started).total_seconds()
+        if elapsed < 0 or elapsed > DRILL_STALE_HOURS * 3600:
+            continue
+        launch = srv.get("launchStatus")
+        runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
+        if launch == "PENDING":
+            phase = "DRS is converting the replicated disk"
+        elif launch == "IN_PROGRESS":
+            phase = "launching the drill instance"
+        elif launch == "LAUNCHED":
+            phase = ("running the post-launch action (attaching the LUNs)" if any(r.get("status") != "SUCCEEDED" for r in runs)
+                     else "finishing the drill")
+        else:
+            phase = "starting the drill"
+        cur = {"jobId": j.get("jobID"), "status": j.get("status"), "launchStatus": launch, "phase": phase,
+               "startedAt": j.get("creationDateTime"), "elapsedMinutes": int(elapsed // 60)}
+        if best is None or elapsed < best["elapsedMinutes"] * 60:
+            best = cur
+    return best
+
+
 def _job_ok(job, sid):
     srv = next((s for s in job.get("participatingServers") or [] if s.get("sourceServerID") == sid), {})
     runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
     return srv.get("launchStatus") == "LAUNCHED" and all(r.get("status") == "SUCCEEDED" for r in runs)
 
 
-def _last_drill(jobs, ss, cfg, now, fix):
+def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     sid = (ss or {}).get("sourceServerID")
+    live = active_drill(jobs, sid, now)
+    if live:  # a drill that has started but not finished: not "not drilled", and not the previous result
+        eta = DRILL_TYPICAL_MINUTES - live["elapsedMinutes"]
+        eta = eta if eta > 0 else None
+        text = f"drill in progress: {live['phase']}, {live['elapsedMinutes']} min elapsed" + (
+            f", about {eta} min left (usually about {DRILL_TYPICAL_MINUTES} min in all)" if eta else "")
+        return _c("lastDrill", "running", text, progress={"pct": None, "etaMinutes": eta, "phase": live["phase"],
+                                                          "elapsedMinutes": live["elapsedMinutes"]})
     drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and j.get("status") == "COMPLETED"
               and _time(j.get("creationDateTime"))
               and any(s.get("sourceServerID") == sid for s in j.get("participatingServers") or [])]
     if not sid or not drills:
-        return _c("lastDrill", "warn", "no drill in the DRS job history", fix["drill"])
+        if syncing:  # nothing can be drilled before replication is continuous
+            return _c("lastDrill", "pending", "waiting for replication to finish")
+        # Never drilled is unproven, not wrong: its own status, no alert. (A drill older than the DRS job window
+        # cannot be told apart from none, so it is also shown here.)
+        return _c("lastDrill", "untested", "not drilled yet: start the first drill once replication is continuous "
+                                           "(no drill in the DRS job history)", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
     if not _job_ok(last, sid):
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed", fix["drill"])
     if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
-        return _c("lastDrill", "warn", f"last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
+        return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
                   fix["drill"])
     return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
 
@@ -247,13 +338,14 @@ def evaluate(inp, cfg, now):
     builders = {
         "preflight": lambda: _preflight(prog),
         "agent": lambda: _agent(ss, fix),
-        "replication": lambda: _replication(ss),
+        "replication": lambda: _replication(ss, now),
         "tag": lambda: _tag(host, inst, fix),
         "record": lambda: _record(rec, ss, inst, failed_over, fix),
         "launchTemplate": lambda: _launch_template(inp.get("launchTemplate"), ss, inst, cfg, fix),
         "launchConfig": lambda: _launch_config(inp.get("launchConfig"), fix),
         "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
-        "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix),
+        "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix, syncing=any(
+            c["id"] == "replication" and c["status"] == "running" for c in checks)),
     }
     # A running record (live or stale) means later steps have not run: pending, not failures.
     running = bool(prog and prog.get("status") == "running")
@@ -288,8 +380,14 @@ def evaluate(inp, cfg, now):
         state = "warn"
     elif "crit" in statuses:
         state = "drift"
+    elif any(c["id"] == "replication" and c["status"] == "running" for c in checks):
+        state = "syncing"  # replication still initial-syncing or catching up: expected, not a warning
+    elif "running" in statuses:  # a drill that has started but not finished
+        state = "drilling"
     elif statuses & {"warn", "unknown"}:
         state = "warn"
+    elif "untested" in statuses:  # everything is configured correctly, but no drill has proven it yet
+        state = "untested"
     else:
         state = "ready"
 

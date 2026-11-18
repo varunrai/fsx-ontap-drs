@@ -49,11 +49,11 @@
   };
 
   // ------------------------------------------------------------ readiness (Onboarding & readiness tab)
-  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", failed: "failed", "failed-over": "failed over" };
-  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, warn: 3, ready: 4, "failed-over": 5 };
-  const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", na: "–" };
+  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", syncing: "syncing", drilling: "drilling", untested: "not drilled", failed: "failed", "failed-over": "failed over" };
+  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, syncing: 3, drilling: 3, warn: 4, untested: 5, ready: 6, "failed-over": 7 };
+  const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", untested: "○", na: "–" };
   const GLYPH_CLS = { unknown: "warn" };
-  const WORST = ["crit", "warn", "unknown", "running", "pending", "pass", "na"];
+  const WORST = ["crit", "warn", "unknown", "running", "pending", "untested", "pass", "na"];
   // stepper stages -> the checks each one summarises
   const STAGES = [["Preflight", ["preflight"]], ["DRS agent", ["agent"]], ["Replication", ["replication"]],
     ["Tag + record", ["tag", "record"]], ["Launch settings", ["launchTemplate", "launchConfig"]],
@@ -65,8 +65,18 @@
   function readinessBadge(h) {
     const r = h.readiness;
     if (!r) return "";
-    const txt = r.state === "onboarding" ? `onboarding ${r.progress?.step ?? "?"}/4` : RD_LABEL[r.state] || r.state;
+    const sync = r.checks.find((c) => c.id === "replication" && c.status === "running")?.progress;
+    const drillMin = r.checks.find((c) => c.id === "lastDrill" && c.status === "running")?.progress?.elapsedMinutes;
+    const txt = r.state === "onboarding" ? `onboarding ${r.progress?.step ?? "?"}/4`
+      : r.state === "syncing" ? `syncing${sync?.pct != null ? ` ${sync.pct}%` : ""}`
+      : r.state === "drilling" ? `drilling${drillMin != null ? ` ${drillMin} min` : ""}` : RD_LABEL[r.state] || r.state;
     return ` <span class="chip rd rd-${esc(r.state)}" title="readiness">${esc(txt)}</span>`;
+  }
+
+  function progressBar(p) {
+    if (!p) return "";
+    const pct = p.pct == null ? null : Math.max(0, Math.min(100, Number(p.pct) || 0));
+    return `<div class="rd-bar${pct == null ? " indet" : ""}" role="progressbar" aria-label="${esc(p.phase || "progress")}"${pct != null ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="width:${pct == null ? 40 : pct}%"></i></div>`;
   }
 
   function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
@@ -93,7 +103,8 @@
     $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
       hosts.map((h) => `<tr class="${h.hostname === ui.rdSelected ? "sel" : ""}" data-rd-host="${esc(h.hostname)}" tabindex="0">
         <td><b>${esc(h.hostname)}</b></td>
-        ${h.readiness.checks.map((c) => `<td title="${esc(`${c.label}: ${c.text}`)}">${glyph(c.status)}</td>`).join("")}
+        ${h.readiness.checks.map((c) => `<td title="${esc(`${c.label}: ${c.text}`)}">${glyph(c.status)}${
+          c.progress?.pct != null ? `<div class="rd-pct">${esc(c.progress.pct)}%</div>` : ""}</td>`).join("")}
         <td>${readinessBadge(h)}</td></tr>`).join("")}</tbody></table>`;
     document.querySelectorAll("[data-rd-host]").forEach((el) => {
       const pick = () => { ui.rdSelected = el.dataset.rdHost; renderReadiness(ui.data || d); };
@@ -118,15 +129,17 @@
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     const stages = STAGES.map(([name, ids], i) => {
       const st = worst(ids.map((id) => byId[id]?.status || "pending"));
-      return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : i + 1}</div>
-        <div class="t">${esc(name)}</div><div class="m">${esc(st === "na" ? "n/a" : st)}</div></div>`;
+      const pr = ids.map((id) => byId[id]?.progress).find(Boolean);
+      const sub = st === "na" ? "n/a" : st === "untested" ? "not drilled" : st === "running" && pr ? (pr.pct != null ? `${pr.pct}%` : pr.phase) : st;
+      return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : st === "untested" ? "○" : i + 1}</div>
+        <div class="t">${esc(name)}</div><div class="m">${esc(sub)}</div></div>`;
     }).join("");
     el.innerHTML = `<div class="rd-head"><span class="title">${esc(h.hostname)}</span>${readinessBadge(h)}
         <span class="meta">${esc(h.productionInstanceId || "")}</span></div>
       <div class="rd-progress">${progressLine(r.progress)}</div>
       <div class="rd-stepper">${stages}</div>
       <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check">${glyph(c.status)}
-          <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}</span>
+          <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}${progressBar(c.progress)}</span>
           ${c.fix && !["pass", "na", "pending", "running"].includes(c.status) ? `<div class="fix"><code>${esc(c.fix)}</code>
             <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`;
   }
@@ -232,7 +245,8 @@
       <span class="chip st-${host.state}">${STATE_LABEL[host.state] || host.state}</span>
       <span class="meta">IQN ${esc(host.iqn)}</span>
       <span class="meta">prod ${esc(prod?.instanceId || "—")}</span>
-      ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}`;
+      ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}
+      ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`;
 
     const vols = hostVolumes(d, host);
     const sig = JSON.stringify([host.hostname, host.state, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,

@@ -49,7 +49,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ② Drill | APP01 drill launched live: isolated SG → FlexClones appear from the CG snapshot → SG opens → paths come up → clone LUNs attached. SQL01 shows a drill that has been running for 20 h, with its clone TTL |
 | ③ Recovery | Source fenced (stopping → stopped), IQN rotated, recovery instance in AZ-B on the production LUNs |
 | ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
-| ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync), FILE01 has drifted (launch template with a non-isolated SG, last drill 41 days ago) with the fix commands, APP01 and SQL01 are ready |
+| ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)
@@ -119,7 +119,7 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
   volumes[{ name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
-  readiness{ counts{ ready|warn|drift|onboarding|failed|failed-over: n } },
+  readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },
   hosts[{ hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
@@ -129,9 +129,11 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
                       luns[{lun, volume, kind, igroup, serial, sizeGiB, usedGiB,
                             letter, label, diskNumber, fsSizeGiB, fsUsedGiB}],
                       workflow{executionId, status, started, steps[{name, status}]} }],
-          readiness{ state: ready|warn|drift|onboarding|failed|failed-over,
+          drillJob{ jobId, status, launchStatus, phase, startedAt, elapsedMinutes } | null,
+          readiness{ state: ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over,
                      checks[{ id: preflight|agent|replication|tag|record|launchTemplate|launchConfig|postLaunch|lastDrill,
-                              label, status: pass|warn|crit|running|pending|na|unknown, text, fix }],
+                              label, status: pass|warn|crit|running|pending|untested|na|unknown, text, fix,
+                              progress{ pct|null, etaMinutes|null, phase, elapsedMinutes? } (replication while syncing, last drill while a drill runs) }],
                      progress{ status: running|done|failed, step, stepName, startedAt, updatedAt, error, stale } } }],
   events[{ time, level: info|warn|error, text }] }
 ```

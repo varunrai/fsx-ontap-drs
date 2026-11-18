@@ -413,11 +413,21 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertEqual(host["health"], "crit")
         self.assertTrue(any(a["level"] == "crit" and a["text"].startswith("readiness:") for a in host["alerts"]))
 
-    def test_last_drill_warn_is_a_warn_alert(self):
+    def test_overdue_drill_is_a_warn_alert(self):
+        raw = base_raw()
+        raw["jobs"] = [dict(raw["jobs"][0], creationDateTime="2024-12-05T12:00:00Z")]  # 36 days before NOW
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertTrue(any(a["level"] == "warn" and "readiness: Last drill" in a["text"] and "overdue" in a["text"]
+                            for a in host["alerts"]), host["alerts"])
+
+    def test_never_drilled_is_untested_without_an_alert(self):
         raw = base_raw()
         raw["jobs"] = []
-        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
-        self.assertTrue(any(a["level"] == "warn" and "readiness: Last drill" in a["text"] for a in host["alerts"]))
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "untested")
+        self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
+        self.assertEqual(st["readiness"]["counts"], {"untested": 1})
 
     def test_read_error_marks_check_unknown(self):
         raw = base_raw()
@@ -444,6 +454,40 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertEqual(next(c for c in hosts["BAD01"]["readiness"]["checks"] if c["id"] == "preflight")["status"],
                          "pending")
         self.assertEqual(hosts["APP01"]["readiness"]["state"], "ready")
+
+    def test_syncing_host_has_no_readiness_alerts(self):
+        """#104: an initial sync is expected work: state syncing, progress in the check, no readiness alert."""
+        raw = base_raw()
+        raw["jobs"] = []
+        raw["sourceServers"][0]["dataReplicationInfo"] = {
+            "dataReplicationState": "CREATING_SNAPSHOT", "lagDuration": None,
+            "replicatedDisks": [{"deviceName": "d0", "totalStorageBytes": 100, "replicatedStorageBytes": 100, "backloggedStorageBytes": 48}]}
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "syncing")
+        rep = next(c for c in host["readiness"]["checks"] if c["id"] == "replication")
+        self.assertEqual((rep["status"], rep["progress"]["pct"]), ("running", 52))
+        self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
+        self.assertEqual(st["readiness"]["counts"], {"syncing": 1})
+
+    def test_drill_job_in_progress_before_the_instance_exists(self):
+        """The first ~15 min of a drill are DRS converting the disk: no drill instance yet, but the job is running."""
+        raw = base_raw()
+        raw["recoveryInstances"] = []
+        raw["instances"] = [i for i in raw["instances"] if i["InstanceId"] != DRILL]
+        raw["jobs"] = [{"jobID": "drsjob-0eeeeeeeeeeeeeeee", "type": "LAUNCH", "initiatedBy": "START_DRILL",
+                        "status": "STARTED", "creationDateTime": "2025-01-10T11:45:00Z",
+                        "participatingServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "launchStatus": "PENDING"}]}]
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["state"], "drill")
+        self.assertEqual(host["drillJob"]["phase"], "DRS is converting the replicated disk")
+        self.assertEqual(host["drillJob"]["elapsedMinutes"], 15)
+        self.assertEqual(host["readiness"]["state"], "drilling")
+        self.assertEqual(st["readiness"]["counts"], {"drilling": 1})
+        self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
+        done = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]
+        self.assertIsNone(done["drillJob"])
 
     def test_events_stay_24h(self):
         raw = base_raw()
