@@ -7,7 +7,30 @@
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
   const LIVE_MS = 10000, DEMO_MS = 1000;
-  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null };
+  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsFilter: params.get("fs") || "all", fsOpen: {}, fsCollapsed: new Set() };
+  // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
+  const hk = (h) => h.key || h.hostname;
+  const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
+  const fileSystemsOf = (d) => (d.fileSystems && d.fileSystems.length ? d.fileSystems : d.fsxn ? [d.fsxn] : []);
+  const fsIdsOf = (h, d) => (h.fsIds && h.fsIds.length ? h.fsIds : [fileSystemsOf(d)[0]?.id]);
+  const volFs = (v, d) => v.fsId || fileSystemsOf(d)[0]?.id;
+  const fsPct = (f) => { const c = f.capacity || {}; return c.totalGiB ? Math.min(100, (c.usedGiB / c.totalGiB) * 100) : 0; };
+  const fsName = (f) => f.name || f.backend || f.id || "file system";
+  // groups for the host list: shared file systems (2+ hosts) first, then dedicated ones, each in payload order.
+  // A host spanning several file systems is a normal row under its first and a ghost row under the others.
+  function hostsByFs(d) {
+    const groups = fileSystemsOf(d).map((fs, i) => ({ fs, i, rows: [] }));
+    const byId = Object.fromEntries(groups.map((g) => [g.fs.id, g]));
+    (d.hosts || []).forEach((h) => fsIdsOf(h, d).forEach((id, n) => (byId[id] || groups[0])?.rows.push({ h, ghost: n > 0 })));
+    const shared = (g) => (g.rows.filter((r) => !r.ghost).length > 1 ? 0 : 1);
+    return groups.sort((a, b) => shared(a) - shared(b) || a.i - b.i);
+  }
+  function setFsFilter(id) {
+    ui.fsFilter = id;
+    const p = new URLSearchParams(location.search);
+    if (id === "all") p.delete("fs"); else p.set("fs", id);
+    history.replaceState(null, "", p.toString() ? `?${p}` : location.pathname);
+  }
 
   const STATE_LABEL = { protected: "protected", drill: "drill active", recovered: "failed over", failback: "failback", unprotected: "unprotected" };
   const STEP_LABEL = {
@@ -89,8 +112,12 @@
   }
 
   function renderReadiness(d) {
+    const order = Object.fromEntries(hostsByFs(d).map((g, n) => [g.fs.id, n]));
+    const multi = fileSystemsOf(d).length > 1;
+    const fsOf = (h) => fsIdsOf(h, d)[0];
     const hosts = (d.hosts || []).filter((h) => h.readiness)
-      .sort((a, b) => (RD_ORDER[a.readiness.state] ?? 9) - (RD_ORDER[b.readiness.state] ?? 9) || a.hostname.localeCompare(b.hostname));
+      .sort((a, b) => (multi ? (order[fsOf(a)] ?? 9) - (order[fsOf(b)] ?? 9) : 0)
+        || (RD_ORDER[a.readiness.state] ?? 9) - (RD_ORDER[b.readiness.state] ?? 9) || a.hostname.localeCompare(b.hostname));
     const bad = hosts.filter((h) => ["drift", "failed"].includes(h.readiness.state)).length;
     $("#rd-count").innerHTML = bad ? `<b class="crit">${bad}</b>` : "";
     if (!hosts.length) {
@@ -98,10 +125,10 @@
       $("#rd-detail").innerHTML = "";
       return;
     }
-    if (!hosts.find((h) => h.hostname === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => h.hostname === ui.selected) ? ui.selected : hosts[0].hostname;
+    if (!hosts.find((h) => hk(h) === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => hk(h) === ui.selected) ? ui.selected : hk(hosts[0]);
     const labels = hosts[0].readiness.checks.map((c) => c.label);
     $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
-      hosts.map((h) => `<tr class="${h.hostname === ui.rdSelected ? "sel" : ""}" data-rd-host="${esc(h.hostname)}" tabindex="0">
+      hosts.map((h, n) => `${multi && (n === 0 || fsOf(h) !== fsOf(hosts[n - 1])) ? fsGroupRow(d, fsOf(h), labels.length + 2) : ""}<tr class="${hk(h) === ui.rdSelected ? "sel" : ""}" data-rd-host="${esc(hk(h))}" tabindex="0">
         <td><b>${esc(h.hostname)}</b></td>
         ${h.readiness.checks.map((c) => `<td title="${esc(`${c.label}: ${c.text}`)}">${glyph(c.status)}${
           c.progress?.pct != null ? `<div class="rd-pct">${esc(c.progress.pct)}%</div>` : ""}</td>`).join("")}
@@ -111,7 +138,12 @@
       el.addEventListener("click", pick);
       el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
     });
-    renderReadinessDetail(hosts.find((h) => h.hostname === ui.rdSelected));
+    renderReadinessDetail(hosts.find((h) => hk(h) === ui.rdSelected));
+  }
+
+  function fsGroupRow(d, id, span) {
+    const f = fileSystemsOf(d).find((x) => x.id === id) || {};
+    return `<tr class="rd-fsrow"><td colspan="${span}"><i class="fsdot ${esc(f.health || "unknown")}"></i>${esc(fsName(f))} <span class="dim">${esc(f.id || "")}</span></td></tr>`;
   }
 
   function progressLine(p) {
@@ -190,13 +222,15 @@
   function render(d) {
     $("#mode").className = `pill ${d.source === "demo" ? "demo" : "live"}`;
     $("#mode").textContent = d.source === "demo" ? "DEMO" : "LIVE";
-    $("#region").textContent = `${d.region || ""} · ${d.fsxn?.id || ""}`;
+    const fss = fileSystemsOf(d);
+    $("#region").textContent = `${d.region || ""} · ${fss.length > 1 ? `${fss.length} file systems` : d.fsxn?.id || ""}`;
+    renderFsChips(d);
     $("#updated").textContent = `updated ${new Date(d.generatedAt).toLocaleTimeString()}`;
     banner((d.errors || []).length ? `Partial data: ${d.errors.map(esc).join(" · ")}` : "");
     const hosts = d.hosts || [];
-    if (!hosts.find((h) => h.hostname === ui.selected)) ui.selected = hosts[0]?.hostname;
-    const host = hosts.find((h) => h.hostname === ui.selected);
-    renderHosts(hosts);
+    const host = findHost(hosts, ui.selected) || hosts[0];
+    ui.selected = host ? hk(host) : undefined;
+    renderHosts(d, hosts);
     renderStage(d, host);
     renderStorage(d, host);
     renderFlow(host);
@@ -207,14 +241,28 @@
   }
 
   // ------------------------------------------------------------ hosts
-  function renderHosts(hosts) {
-    $("#host-list").innerHTML = hosts.map((h) => {
-      const prod = h.instances.find((i) => i.production) || {};
-      const m = mpio(prod);
-      const drills = h.instances.filter((i) => i.role === "drill" && live(i)).length;
-      return `<div class="host ${h.hostname === ui.selected ? "sel" : ""}" data-host="${esc(h.hostname)}">
+  function renderFsChips(d) {
+    const fss = fileSystemsOf(d), el = $("#fs-chips");
+    el.hidden = fss.length < 2;
+    if (el.hidden) { el.innerHTML = ""; return; }
+    if (ui.fsFilter !== "all" && !fss.find((f) => f.id === ui.fsFilter)) ui.fsFilter = "all";
+    const chip = (id, label, extra, h) => `<button type="button" class="fsc ${ui.fsFilter === id ? "on" : ""}" data-fs="${esc(id)}" aria-pressed="${ui.fsFilter === id}">${h ? `<i class="fsdot ${esc(h)}"></i>` : ""}${esc(label)}${extra ? ` <b>${extra}</b>` : ""}</button>`;
+    el.innerHTML = chip("all", "All", "", "") + fss.map((f) => chip(f.id, fsName(f), `${Math.round(fsPct(f))}%`, f.health || "unknown")).join("");
+    el.querySelectorAll("[data-fs]").forEach((b) => b.addEventListener("click", () => { setFsFilter(b.dataset.fs); if (ui.data) render(ui.data); }));
+  }
+
+  function hostCard(d, h, ghost) {
+    const prod = h.instances.find((i) => i.production) || {};
+    const m = mpio(prod);
+    const drills = h.instances.filter((i) => i.role === "drill" && live(i)).length;
+    const spans = fsIdsOf(h, d).length;
+    if (ghost) {
+      return `<div class="host ghost ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}"><div class="name">${esc(h.hostname)}</div>
+        <span class="dim">also uses this file system · spans ${spans} FS</span></div>`;
+    }
+    return `<div class="host ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}">
         <span class="hdot ${h.health}"></span>
-        <div class="name">${esc(h.hostname)}</div>
+        <div class="name">${esc(h.hostname)}${spans > 1 ? ` <span class="spans">spans ${spans} FS</span>` : ""}</div>
         <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${readinessBadge(h)}
         <div class="row"><span>MPIO</span><b>${m.exp ? `${m.up}/${m.exp}` : "—"}</b></div>
         <div class="row"><span>Replication</span><b>${esc(h.replication?.state?.toLowerCase().replace(/_/g, " ") || "none")} · ${fmtLag(h.replication?.lagSeconds)}</b></div>
@@ -222,10 +270,37 @@
         <div class="row"><span>Data disks</span><b>${(prod.luns || []).length ? `${prod.luns.length} · ${esc(letterRuns(prod.luns.map((l) => l.letter))) || "letters ?"}` : "—"}</b></div>
         ${h.alerts.length ? `<div class="alerts">${h.alerts.map((a) => `<div class="${a.level}">▲ ${esc(a.text)}</div>`).join("")}</div>` : ""}
       </div>`;
-    }).join("") || `<div class="dim">No host records under the parameter prefix.</div>`;
+  }
+
+  function renderHosts(d, hosts) {
+    const fss = fileSystemsOf(d);
+    let html;
+    if (fss.length < 2) {
+      html = hosts.map((h) => hostCard(d, h, false)).join("");  // one file system: the flat list, as always
+    } else {
+      const selFs = new Set(ui.selected ? fsIdsOf(findHost(hosts, ui.selected) || { fsIds: [] }, d) : []);
+      html = hostsByFs(d).filter((g) => ui.fsFilter === "all" || g.fs.id === ui.fsFilter || selFs.has(g.fs.id)).map((g) => {
+        const own = g.rows.filter((r) => !r.ghost).map((r) => r.h);
+        const ready = own.filter((h) => h.readiness?.state === "ready").length;
+        const drift = own.filter((h) => ["drift", "failed"].includes(h.readiness?.state)).length;
+        const collapsed = ui.fsCollapsed.has(g.fs.id) && !selFs.has(g.fs.id);
+        return `<div class="fsgroup ${collapsed ? "collapsed" : ""}"><button type="button" class="fshead" data-fs-toggle="${esc(g.fs.id)}" aria-expanded="${!collapsed}">
+          <i class="fsdot ${esc(g.fs.health || "unknown")}"></i><span class="fsn">${esc(fsName(g.fs))}</span>
+          <span class="dim">${own.length} host${own.length === 1 ? "" : "s"}${ready ? ` · ${ready} ready` : ""}${drift ? ` · <b class="crit">${drift} drift</b>` : ""} · ${Math.round(fsPct(g.fs))}%</span></button>
+          ${collapsed ? "" : g.rows.map((r) => hostCard(d, r.h, r.ghost)).join("") || `<div class="dim">No hosts on this file system.</div>`}</div>`;
+      }).join("");
+    }
+    $("#host-list").innerHTML = html || `<div class="dim">No host records under the parameter prefix.</div>`;
+    document.querySelectorAll("[data-fs-toggle]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.fsToggle;
+      ui.fsCollapsed.has(id) ? ui.fsCollapsed.delete(id) : ui.fsCollapsed.add(id);
+      if (ui.data) render(ui.data);
+    }));
     document.querySelectorAll(".host").forEach((el) => el.addEventListener("click", () => {
       ui.selected = el.dataset.host;
       ui.sig = "";
+      const picked = findHost(ui.data?.hosts || hosts, ui.selected);
+      if (picked) fsIdsOf(picked, d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
       const p = new URLSearchParams(location.search);
       p.set("host", ui.selected);
       history.replaceState(null, "", `?${p}`);
@@ -235,7 +310,13 @@
   }
 
   // ------------------------------------------------------------ diagram
-  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 };
+  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, FS_GAP = 298;
+  // the file systems a host uses, in payload order (one box each in the diagram)
+  const boxesOf = (d, host) => {
+    const ids = fsIdsOf(host, d), all = fileSystemsOf(d);
+    const mine = all.filter((f) => ids.includes(f.id));
+    return mine.length ? mine : all.slice(0, 1);
+  };
   const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
 
   function renderStage(d, host) {
@@ -249,10 +330,12 @@
       ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`;
 
     const vols = hostVolumes(d, host);
-    const sig = JSON.stringify([host.hostname, host.state, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
+    const boxes = boxesOf(d, host);
+    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + (boxes.length - 1) * FS_GAP}`);
+    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
       i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
       vols.map((v) => [v.name, v.kind, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
-      d.fsxn.lifs, d.fsxn.nodes, host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
+      host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
     if (sig !== ui.sig) {
       ui.sig = sig;
       $("#arch").innerHTML = diagram(d, host, vols);
@@ -270,15 +353,18 @@
   function hostVolumes(d, host) {
     const names = new Set(host.volumes);
     host.instances.forEach((i) => (i.luns || []).forEach((l) => l.volume && names.add(l.volume)));
-    return (d.volumes || []).filter((v) => names.has(v.name) || (v.kind === "clone" && v.host === host.hostname));
+    const ids = fsIdsOf(host, d);  // same volume name on another file system is another volume
+    return (d.volumes || []).filter((v) => ids.includes(volFs(v, d)) && (names.has(v.name) || (v.kind === "clone" && v.host === host.hostname)));
   }
 
   function diagram(d, host, vols) {
-    const fsxn = d.fsxn, azs = fsxn.azs || [];
+    const boxes = boxesOf(d, host), azs = boxes[0]?.azs || [];
+    const extra = (boxes.length - 1) * FS_GAP, multiFs = fileSystemsOf(d).length > 1;
+    const lifsAll = boxes.flatMap((f) => f.lifs || []);
     const out = [];
-    out.push(`<rect class="region" x="8" y="8" width="984" height="624" rx="16"/>
+    out.push(`<rect class="region" x="8" y="8" width="984" height="${624 + extra}" rx="16"/>
       <text x="22" y="28" class="t-dim" font-size="11">AWS · ${esc(d.region || "")} · VPC</text>
-      <line class="divider" x1="500" y1="36" x2="500" y2="630"/>`);
+      <line class="divider" x1="500" y1="36" x2="500" y2="${630 + extra}"/>`);
     PANELS.forEach((p, k) => out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
       <text class="az-label" x="${p.x + 14}" y="${AZY + 22}">${k ? "AZ-B · DR" : "AZ-A · PRODUCTION"}</text>
       <text class="t-dim" font-size="10.5" x="${p.x + 14}" y="${AZY + 38}">${esc(azs[k] || "")}</text>`));
@@ -296,60 +382,67 @@
       pos[inst.instanceId] = { cx: p.x + p.w / 2 + (n - (list.length - 1) / 2) * 228, y: 100, k };
     }));
 
-    // FSxN + nodes + LIF ports
-    const lifPos = {};
-    out.push(`<g data-k="fsx"><rect class="fsx" x="${FSX.x}" y="${FSX.y}" width="${FSX.w}" height="${FSX.h}" rx="14"/>
-      <text x="${FSX.x + 16}" y="${FSX.y - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc(fsxn.svm || "")}</text></g>`);
-    const nodes = fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }];
-    nodes.slice(0, 2).forEach((n, k) => {
-      const nx = k ? 520 : 80, nw = 400, ny = FSX.y + 22;
-      const nodeLifs = fsxn.lifs.filter((l) => l.node === n.name || (!l.node && l.homeNode === n.name));
-      const takeover = n.takeover === "in_takeover" || fsxn.lifs.some((l) => l.homeNode === n.name && !l.home);
-      out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
-        <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
-        <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · partner took over" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
-      nodeLifs.forEach((l, j) => {
-        const px = nx + nw - 70 - j * 110, py = ny;
-        lifPos[l.ip] = { x: px, y: py, state: l.state };
-        out.push(`<g data-k="lif-${esc(l.ip)}"><circle class="lif ${l.state === "up" ? "up" : "down"}" cx="${px}" cy="${py}" r="7"/>
-          <text x="${px}" y="${py + 22}" font-size="10" text-anchor="middle">iSCSI ${esc(l.ip)}</text></g>`);
-      });
-    });
-    out.push(`<path class="hasync" d="M480 ${FSX.y + 54} L520 ${FSX.y + 54}"/>
-      <text x="500" y="${FSX.y + 72}" font-size="9" text-anchor="middle" class="t-dim">HA sync</text>`);
-
-    // volumes: prod row, clones row linked to parent through a snapshot glyph
-    const prodVols = vols.filter((v) => v.kind !== "clone"), clones = vols.filter((v) => v.kind === "clone");
-    const mappedBy = {};
+    // one FSxN box per file system the host uses: nodes, LIF ports, the host's volumes
+    const lifPos = {}, volPos = {}, mappedBy = {};
     shown.filter(live).forEach((i) => (i.luns || []).forEach((l) => { mappedBy[l.volume] = i.role; }));
-    const volPos = {};
-    const rowX = (list, n) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(list.length, 1);
-    prodVols.forEach((v, n) => { volPos[v.name] = { x: rowX(prodVols, n) - (clones.length ? 40 : 0), y: FSX.y + 126 }; });
-    clones.forEach((v, n) => {
-      const parent = volPos[v.parent];
-      // clones sit diagonally below-right of their parent so labels never overlap
-      volPos[v.name] = parent ? { x: parent.x + 95, y: FSX.y + 196 } : { x: rowX(clones, n), y: FSX.y + 196 };
-    });
-    clones.forEach((v) => {
-      const a = volPos[v.parent], b = volPos[v.name];
-      if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
-        <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#a78bfa">◷<title>FlexClone from CG snapshot</title></text></g>`);
-    });
     let volIdx = 0;
-    vols.forEach((v) => {
-      const { x, y } = volPos[v.name];
-      const label = v.kind === "clone" ? `clone ${v.name.split("_").slice(2).join("_") || v.name}` : v.name;
-      const qos = v.kind === "clone" && v.qos ? ` · QoS ${v.qos}` : "";
-      const luns = v.luns || [];
-      const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
-      out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="vol|${esc(v.name)}">${tank(x, y, 30, 34, pct, v.kind,
-        `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`)}
-        ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
-        <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
-        <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
-        <text x="${x}" y="${y + 46}" font-size="9" text-anchor="middle" class="t-dim">${Math.round(pct * 100)}% · ${v.usedGiB}/${v.sizeGiB} GiB${esc(qos)}</text></g>`);
+    boxes.forEach((fsxn, bk) => {
+      const FY = FSX.y + bk * FS_GAP;
+      const boxVols = vols.filter((v) => volFs(v, d) === fsxn.id);
+      const otherVols = (d.volumes || []).filter((v) => volFs(v, d) === fsxn.id && !boxVols.includes(v)).length;
+      out.push(`<g data-k="${bk ? `fsx-${bk}` : "fsx"}"><rect class="fsx" x="${FSX.x}" y="${FY}" width="${FSX.w}" height="${FSX.h}" rx="14"/>
+        <text x="${FSX.x + 16}" y="${FY - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc(fsxn.svm || "")}</text></g>`);
+      const nodes = fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }];
+      const lifs = fsxn.lifs || [];
+      nodes.slice(0, 2).forEach((n, k) => {
+        const nx = k ? 520 : 80, nw = 400, ny = FY + 22;
+        const nodeLifs = lifs.filter((l) => l.node === n.name || (!l.node && l.homeNode === n.name));
+        const takeover = n.takeover === "in_takeover" || lifs.some((l) => l.homeNode === n.name && !l.home);
+        out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
+          <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
+          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · partner took over" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
+        nodeLifs.forEach((l, j) => {
+          const px = nx + nw - 70 - j * 110, py = ny;
+          lifPos[l.ip] = { x: px, y: py, state: l.state };
+          out.push(`<g data-k="lif-${esc(l.ip)}"><circle class="lif ${l.state === "up" ? "up" : "down"}" cx="${px}" cy="${py}" r="7"/>
+            <text x="${px}" y="${py + 22}" font-size="10" text-anchor="middle">iSCSI ${esc(l.ip)}</text></g>`);
+        });
+      });
+      out.push(`<path class="hasync" d="M480 ${FY + 54} L520 ${FY + 54}"/>
+        <text x="500" y="${FY + 72}" font-size="9" text-anchor="middle" class="t-dim">HA sync</text>`);
+
+      // volumes: prod row, clones row linked to parent through a snapshot glyph
+      const prodVols = boxVols.filter((v) => v.kind !== "clone"), clones = boxVols.filter((v) => v.kind === "clone");
+      const rowX = (list, n) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(list.length, 1);
+      const vp = {};
+      prodVols.forEach((v, n) => { vp[v.name] = { x: rowX(prodVols, n) - (clones.length ? 40 : 0), y: FY + 126 }; });
+      clones.forEach((v, n) => {
+        const parent = vp[v.parent];
+        // clones sit diagonally below-right of their parent so labels never overlap
+        vp[v.name] = parent ? { x: parent.x + 95, y: FY + 196 } : { x: rowX(clones, n), y: FY + 196 };
+      });
+      clones.forEach((v) => {
+        const a = vp[v.parent], b = vp[v.name];
+        if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
+          <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#a78bfa">◷<title>FlexClone from CG snapshot</title></text></g>`);
+      });
+      boxVols.forEach((v) => {
+        const { x, y } = vp[v.name];
+        const label = v.kind === "clone" ? `clone ${v.name.split("_").slice(2).join("_") || v.name}` : v.name;
+        const qos = v.kind === "clone" && v.qos ? ` · QoS ${v.qos}` : "";
+        const luns = v.luns || [];
+        const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
+        out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
+          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`)}
+          ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
+          <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
+          <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
+          <text x="${x}" y="${y + 46}" font-size="9" text-anchor="middle" class="t-dim">${Math.round(pct * 100)}% · ${v.usedGiB}/${v.sizeGiB} GiB${esc(qos)}</text></g>`);
+      });
+      Object.assign(volPos, vp);
+      if (!boxVols.length) out.push(`<text x="500" y="${FY + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
+      if (multiFs && otherVols) out.push(`<text class="other-vols t-dim" x="${FSX.x + FSX.w - 16}" y="${FY + FSX.h - 10}" font-size="10" text-anchor="end">+ ${otherVols} other host${otherVols === 1 ? "" : "s"}' volumes on this file system</text>`);
     });
-    if (!vols.length) out.push(`<text x="500" y="${FSX.y + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
 
     // DRS replication: replicating instance -> staging area in the other AZ
     const rep = host.replication;
@@ -385,7 +478,7 @@
       plan.forEach(({ pt, active, missing, a, n }) => {
         const lp = lifPos[pt.lif];
         if (!lp || !n) return;
-        const node = (fsxn.lifs.find((l) => l.ip === pt.lif) || {}).node || "";
+        const node = (lifsAll.find((l) => l.ip === pt.lif) || {}).node || "";
         let mid = null;
         for (let s = 0; s < n; s++, lane++) {
           const sx = p.cx - 60 + (120 * (lane + 0.5)) / Math.max(total, 1), sy = p.y + cardH(inst);
@@ -419,6 +512,9 @@
     shown.forEach((inst) => out.push(card(inst, pos[inst.instanceId], host)));
     return out.join("");
   }
+
+  // tooltip key of a volume: the same name can exist on two file systems
+  const volTipKey = (v) => esc(v.fsId ? `vol|${v.name}|${v.fsId}` : `vol|${v.name}`);
 
   // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
   function tank(x, y, rx, h, pct, kind, cls, id) {
@@ -509,13 +605,36 @@
   const last = (a) => (a && a.length ? a[a.length - 1] : null);
 
   function renderStorage(d, host) {
-    const f = d.fsxn || {}, cap = f.capacity || {}, m = f.metrics || {};
+    const fss = fileSystemsOf(d), multi = fss.length > 1;
+    if (!multi) {  // one file system: the panel as it always was
+      $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP</h3>${fsPanelBody(d, host, d.fsxn || {}, d.volumes || [])}`;
+      return;
+    }
+    const mine = new Set(host ? fsIdsOf(host, d) : []);
+    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>` + fss.map((f) => {
+      const vols = (d.volumes || []).filter((v) => volFs(v, d) === f.id);
+      const open = ui.fsOpen[f.id] ?? (ui.fsFilter === f.id || mine.has(f.id));
+      const m = f.metrics || {}, pct = fsPct(f);
+      return `<div class="fspanel ${open ? "open" : ""}"><button type="button" class="fshead" data-fs-open="${esc(f.id)}" aria-expanded="${open}">
+        <i class="fsdot ${esc(f.health || "unknown")}"></i><span class="fsn">${esc(fsName(f))}</span>
+        <span class="dim mono fssum">${pct.toFixed(0)}% · ${last(m.iops) != null ? Math.round(last(m.iops)) : "—"} iops · ${last(m.latency)?.toFixed?.(2) ?? "—"} ms · ${vols.length} vol${f.health === "warn" || f.health === "crit" ? ` · <b class="${f.health}">${f.health}</b>` : ""}${f.health === "unknown" ? " · <b class=\"warn\">unknown</b>" : ""}</span></button>
+        ${open ? fsPanelBody(d, host, f, vols) : ""}</div>`;
+    }).join("");
+    document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
+      ui.fsOpen[id] = !cur;
+      renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
+    }));
+  }
+
+  function fsPanelBody(d, host, f, volumes) {
+    const cap = f.capacity || {}, m = f.metrics || {};
     const pct = cap.totalGiB ? Math.min(100, (cap.usedGiB / cap.totalGiB) * 100) : 0;
     const C = 2 * Math.PI * 26;
-    const vols = [...(d.volumes || [])].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
+    const vols = [...volumes].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
     const now = Date.now();
-    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP</h3>
-      <div class="tiles">
+    const hostFs = host ? fsIdsOf(host, d) : [];
+    return `<div class="tiles">
         <div class="tile wide">
           <svg viewBox="0 0 64 64" style="width:64px;height:64px"><circle class="donut-bg" cx="32" cy="32" r="26"/>
             <circle class="donut" cx="32" cy="32" r="26" stroke-dasharray="${(C * pct) / 100} ${C}" transform="rotate(-90 32 32)" style="stroke:${pct > 85 ? "var(--red)" : pct > 70 ? "var(--amber)" : "var(--cyan)"}"/>
@@ -532,7 +651,7 @@
         const ttl = v.kind === "clone" && v.expiresAt && v.createdAt
           ? Math.min(100, ((now - Date.parse(v.createdAt)) / (Date.parse(v.expiresAt) - Date.parse(v.createdAt))) * 100) : null;
         const expired = v.expiresAt && Date.parse(v.expiresAt) < now;
-        const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname);
+        const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname) && (!v.fsId || hostFs.includes(v.fsId));
         const many = (v.luns || []).length > 6;
         const chips = (v.luns || []).map((l) => {
           const f = { pct: ontapPct(l) };  // storage panel = ONTAP layer, same as the volume tank
@@ -540,7 +659,7 @@
             : `${esc(l.name)}${l.letter ? ` · <b>${esc(l.letter)}:</b>` : ""} · ${gib(l.sizeGiB)}`;
           return `<span class="lchip ${level(f.pct)} ${many ? "mini" : ""}" style="--p:${(f.pct * 100).toFixed(0)}%" title="${esc(l.name)} · ${gib(l.sizeGiB)} · ONTAP ${(f.pct * 100).toFixed(0)}% written${l.fsSizeGiB ? ` · NTFS ${Math.round(fullness(l).pct * 100)}% allocated` : ""}">${text}</span>`;
         }).join("");
-        return `<div class="r" data-tip="vol|${esc(v.name)}" style="${mine ? "" : "opacity:.55"}">
+        return `<div class="r" data-tip="${volTipKey(v)}" style="${mine ? "" : "opacity:.55"}">
           <span class="mono nm" title="${esc(v.name)}">${v.kind === "clone" ? `↳ clone of ${esc(v.parent)}` : esc(v.name)}<span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></span>
           <span class="mono dim">${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms</span>
           <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>
@@ -605,7 +724,7 @@
 
   function volTip(d, v) {
     const owners = {};
-    (d.hosts || []).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
+    (d.hosts || []).filter((h) => !v.fsId || fsIdsOf(h, d).includes(v.fsId)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
     const rows = (v.luns || []).map((l) => {
       const f = fullness(l);
       const o = { pct: ontapPct(l), src: "ontap-solid" };
@@ -623,13 +742,13 @@
 
   function showTip(key) {
     const d = ui.data;
-    const [kind, id] = key.split("|");
+    const [kind, id, fsId] = key.split("|");
     let html = "";
     if (d && kind === "inst") {
       const inst = (d.hosts || []).flatMap((h) => h.instances).find((i) => i.instanceId === id);
       if (inst) html = instTip(d, inst);
     } else if (d && kind === "vol") {
-      const v = (d.volumes || []).find((x) => x.name === id);
+      const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
       if (v) html = volTip(d, v);
     }
     if (!html) return hideTip();

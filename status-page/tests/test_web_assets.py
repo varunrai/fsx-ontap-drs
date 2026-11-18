@@ -1,7 +1,10 @@
 """Static checks on the web assets (stdlib unittest; no browser)."""
 
 import os
+import json
 import re
+import shutil
+import subprocess
 import unittest
 
 WEB = os.path.join(os.path.dirname(__file__), "..", "web")
@@ -25,6 +28,65 @@ class HiddenViewsTest(unittest.TestCase):
             if sets_display:
                 self.assertRegex(css, r"#%s\[hidden\]\s*\{[^}]*display\s*:\s*none" % re.escape(hid),
                                  f"#{hid} sets display but has no #{hid}[hidden] override")
+
+
+class SeveralFileSystemsTest(unittest.TestCase):
+    def test_assets_versioned_together(self):
+        html = read("index.html")
+        for name in ("style.css", "demo.js", "app.js"):
+            self.assertIn(f"{name}?v=17", html)
+        self.assertNotIn("?v=16", html)
+
+    def test_chip_container_starts_hidden_and_stays_hidden(self):
+        html, css = read("index.html"), read("style.css")
+        self.assertRegex(html, r'id="fs-chips"[^>]*\bhidden\b')
+        self.assertRegex(css, r"\.fs-chips\[hidden\]\s*\{[^}]*display\s*:\s*none")
+
+    def test_app_uses_the_multi_file_system_payload(self):
+        js = read("app.js")
+        for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsChips", 'p.set("fs"', 'params.get("fs")',
+                       "hk(h)", "volFs("):
+            self.assertIn(needle, js)
+
+    def test_group_chip_and_panel_styles_exist(self):
+        css = read("style.css")
+        for cls in (".fsc", ".fsgroup", ".fshead", ".fspanel", ".host.ghost", ".fsdot"):
+            self.assertIn(cls, css)
+
+    def test_reduced_motion_covers_the_diagram(self):
+        css = read("style.css")
+        self.assertRegex(css, r"prefers-reduced-motion:\s*reduce\)\s*\{[^}]*svg \*")
+
+    def test_faded_volume_rule_is_kept_per_panel(self):
+        self.assertIn("opacity:.55", read("app.js"))
+
+
+class FleetDemoTest(unittest.TestCase):
+    def test_scenario_is_listed_and_default_unchanged(self):
+        js = read("demo.js")
+        self.assertIn("⑦ Several file systems", js)
+        self.assertIn('let cur = "steady"', js)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_fleet_payload(self):
+        script = (
+            "const vm=require('vm'),fs=require('fs');const w={};"
+            "vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{window:w,Date,Math,console});"
+            "w.Demo.set('fleet');const d=w.Demo.status();"
+            "console.log(JSON.stringify({n:d.fileSystems.length,health:d.fileSystems.map(f=>f.health),"
+            "keys:d.hosts.map(h=>h.key),fsIds:d.hosts.map(h=>h.fsIds.length),"
+            "vols:d.volumes.every(v=>v.fsId),states:d.hosts.map(h=>h.readiness.state),"
+            "default:w.Demo.scenarios[0].id}))")
+        out = subprocess.run(["node", "-e", script, os.path.join(WEB, "demo.js")], capture_output=True, text=True, check=True)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["n"], 3)
+        self.assertIn("warn", got["health"])
+        self.assertEqual(len(set(got["keys"])), 4)
+        self.assertIn(2, got["fsIds"])  # a host that spans two file systems
+        self.assertTrue(got["vols"])
+        self.assertIn("drift", got["states"])
+        self.assertIn("syncing", got["states"])
+        self.assertEqual(got["default"], "steady")
 
 
 if __name__ == "__main__":

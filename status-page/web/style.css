@@ -342,3 +342,30 @@ button.copy { background: var(--panel2); color: var(--text); border: 1px solid v
   font: 11px var(--mono); padding: 4px 10px; cursor: pointer; }
 button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outline: none; }
 @media (max-width: 700px) { .rd-check { grid-template-columns: 28px minmax(0, 1fr); } .rd-check .txt, .rd-check .fix { grid-column: 2; } }
+
+/* ------------------------------------------------ several file systems */
+.fs-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.fs-chips[hidden] { display: none; }
+.fsc { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px;
+  font: 600 11px var(--mono); cursor: pointer; }
+.fsc.on { border-color: var(--cyan); box-shadow: 0 0 0 1px #22d3ee44; }
+.fsc b { color: var(--dim); font-weight: 600; }
+.fsdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--dim); vertical-align: middle; }
+.fsdot.ok { background: var(--green); } .fsdot.warn { background: var(--amber); } .fsdot.crit { background: var(--red); }
+.fsdot.unknown { background: transparent; border: 1px solid var(--dim); }
+.fsgroup { margin-bottom: 10px; }
+.fshead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; text-align: left; background: transparent; color: var(--text);
+  border: 0; border-bottom: 1px solid var(--line); padding: 4px 2px 6px; margin-bottom: 8px; cursor: pointer; font: 12px var(--mono); }
+.fshead .fsn { font-weight: 700; }
+.fshead .fssum b.warn { color: var(--amber); } .fshead .fssum b.crit { color: var(--red); }
+.fspanel { margin-bottom: 8px; }
+.fspanel.open > .fshead { border-bottom-color: var(--cyan); }
+.host.ghost { opacity: .6; border-style: dashed; padding: 6px 10px; }
+.host.ghost .name { font-size: 13px; }
+.spans { font: 600 9px var(--mono); color: var(--violet); border: 1px solid #a78bfa66; border-radius: 99px; padding: 0 6px; letter-spacing: .5px; }
+.rd-matrix .rd-fsrow td { text-align: left; background: #0b1426; font: 600 11px var(--mono); color: var(--dim); cursor: default; }
+svg .other-vols { font-style: italic; }
+@media (prefers-reduced-motion: reduce) {
+  svg *, .hdot, .pill.live::before { animation: none !important; }
+}
+#region { white-space: nowrap; }
