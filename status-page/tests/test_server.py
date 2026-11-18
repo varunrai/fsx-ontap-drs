@@ -47,5 +47,43 @@ class ReadinessConfigTest(unittest.TestCase):
         self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]), ("subnet-x", "p", "d"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"], cfg["readinessTtl"]), (14, 1, 60))
 
+class ClientGoneTest(unittest.TestCase):
+    """#103: a browser that drops a slow /api/status request must not produce tracebacks or a second write."""
+
+    def test_dropped_connection_is_one_quiet_line(self):
+        import contextlib
+        import io
+        import socket
+        import struct
+        import threading
+        import time
+        from http.server import ThreadingHTTPServer
+
+        class SlowCache:
+            def get(self):
+                time.sleep(0.4)
+                return {"blob": "x" * 4_000_000}  # large enough that writing to a closed socket fails
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(SlowCache()))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                c = socket.create_connection(srv.server_address)
+                c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # RST on close
+                c.close()
+                time.sleep(1.5)
+                ok = __import__("urllib.request").request.urlopen(
+                    f"http://127.0.0.1:{srv.server_address[1]}/api/status", timeout=10)
+                self.assertEqual(ok.status, 200)  # the server keeps serving
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        out = err.getvalue()
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("BrokenPipeError", out)
+        self.assertIn("client went away", out)
+
 if __name__ == "__main__":
     unittest.main()
