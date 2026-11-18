@@ -1,0 +1,295 @@
+"""Readiness checks for the status page's Onboarding & readiness view (stdlib only, no I/O).
+
+`evaluate()` turns what the collector read for one host (host record, DRS source server, production EC2
+instance, DRS launch configuration and launch actions, the EC2 launch template's default version, recent drill
+jobs and the onboard.sh progress record) into nine checks and an overall readiness state. Severities follow the
+design: anything that would make a drill or recovery unsafe or unable to attach the LUNs is `crit`.
+"""
+
+import datetime as dt
+import json
+import re
+
+CHECK_IDS = ("preflight", "agent", "replication", "tag", "record",
+             "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+LABELS = {"preflight": "Preflight", "agent": "DRS agent", "replication": "Replication", "tag": "Fencing tag",
+          "record": "Host record", "launchTemplate": "Launch template", "launchConfig": "Launch configuration",
+          "postLaunch": "Post-launch action", "lastDrill": "Last drill"}
+# onboard.sh step that establishes each check (5 = only after onboarding finished)
+_STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
+         "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5}
+# while failed over, these describe the old direction and are expected to differ
+_NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+ACTION_NAME = "FSxN attach LUNs"
+TAG_KEY = "drs-fsxn:host"
+LAG_WARN_SECONDS = 300
+
+_DUR = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
+
+
+def parse_progress(text):
+    """onboard.sh progress record JSON -> dict, or None when missing, invalid or not version 1."""
+    try:
+        doc = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
+
+
+def _time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def _seconds(duration):
+    m = _DUR.match(duration or "")
+    if not m or not any(m.groups()):
+        return None
+    d, h, mi, s = m.groups()
+    return int(d or 0) * 86400 + int(h or 0) * 3600 + int(mi or 0) * 60 + float(s or 0)
+
+
+def _age(seconds):
+    return f"{int(seconds // 86400)} d" if seconds >= 86400 else f"{int(seconds // 3600)} h" \
+        if seconds >= 3600 else f"{int(seconds // 60)} min"
+
+
+def _c(cid, status, text="", fix=""):
+    return {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
+
+
+# ------------------------------------------------------------------ individual checks
+def _preflight(prog, stale, now):
+    if prog is None:
+        return _c("preflight", "pending", "no progress record (onboarded before progress records or without onboard.sh)")
+    if stale:
+        upd = _time(prog.get("updatedAt"))
+        ago = _age((now - upd).total_seconds()) if upd else "?"
+        return _c("preflight", "warn", f"onboard.sh stopped reporting at step {prog.get('step')} "
+                                       f"({prog.get('stepName')}), last update {ago} ago")
+    pf = prog.get("preflight") if isinstance(prog.get("preflight"), dict) else None
+    if pf is None:
+        return _c("preflight", "pending", "no preflight result recorded")
+    checks = pf.get("checks") if isinstance(pf.get("checks"), list) else []
+    flagged = [c[0] for c in checks if isinstance(c, list) and len(c) > 1 and c[1] in ("WARN", "FAIL")]
+    note = f": {', '.join(map(str, flagged))}" if flagged else ""
+    result = pf.get("result")
+    if result == "pass":
+        return _c("preflight", "pass", f"all checks passed (at {pf.get('at')})")
+    if result == "warn":
+        return _c("preflight", "warn", f"passed with warnings{note}")
+    if result == "fail":
+        return _c("preflight", "crit", f"failed{note}")
+    return _c("preflight", "unknown", "preflight result unreadable")
+
+
+def _disks(ss):
+    dri = ss.get("dataReplicationInfo") or {}
+    rep = dri.get("replicatedDisks") or []
+    return len(rep) if rep else len((ss.get("sourceProperties") or {}).get("disks") or [])
+
+
+def _agent(ss, fix):
+    if not ss:
+        return _c("agent", "crit", "no DRS source server for this host", fix["onboard"])
+    n = _disks(ss)
+    if n > 1:
+        return _c("agent", "crit", f"{n} disks replicate; only the boot disk may (iSCSI LUNs would be copied, G-04)",
+                  fix["install"])
+    if n == 0:
+        return _c("agent", "warn", "source server reports no replicated disk yet")
+    return _c("agent", "pass", f"source server {ss.get('sourceServerID')}, boot disk only")
+
+
+def _replication(ss):
+    if not ss:
+        return _c("replication", "crit", "not replicating (no source server)")
+    dri = ss.get("dataReplicationInfo") or {}
+    state = dri.get("dataReplicationState") or "UNKNOWN"
+    if state in ("STALLED", "DISCONNECTED"):
+        return _c("replication", "crit", f"replication {state.lower()}")
+    if state == "CONTINUOUS":
+        lag = _seconds(dri.get("lagDuration"))
+        if lag is not None and lag > LAG_WARN_SECONDS:
+            return _c("replication", "warn", f"continuous, lag {int(lag)} s")
+        return _c("replication", "pass", "continuous")
+    disks = dri.get("replicatedDisks") or []
+    total = sum(d.get("totalStorageBytes") or 0 for d in disks)
+    done = sum(d.get("replicatedStorageBytes") or 0 for d in disks)
+    pct = f", {int(done * 100 / total)}%" if total else ""
+    return _c("replication", "warn", f"{state.lower().replace('_', ' ')}{pct}")
+
+
+def _tag(host, inst, fix):
+    if not inst:
+        return _c("tag", "crit", "production instance not found", fix["onboard"])
+    value = next((t.get("Value") for t in inst.get("Tags") or [] if t.get("Key") == TAG_KEY), None)
+    if value is None:
+        return _c("tag", "crit", f"{TAG_KEY} tag missing: a recovery cannot stop this instance as a fence", fix["tag"])
+    if value.upper() != host:
+        return _c("tag", "crit", f"{TAG_KEY}={value}, expected {host}", fix["tag"])
+    return _c("tag", "pass", f"{TAG_KEY}={value}")
+
+
+def _record(rec, ss, inst, failed_over, fix):
+    if not rec:
+        return _c("record", "crit", "no host record", fix["onboard"])
+    hint = ((ss or {}).get("sourceProperties") or {}).get("identificationHints", {}).get("awsInstanceID")
+    expected = (inst or {}).get("InstanceId") if failed_over or not hint else hint
+    if expected and rec.get("instanceId") != expected:
+        return _c("record", "crit", f"host record names {rec.get('instanceId')}, expected {expected}", fix["onboard"])
+    return _c("record", "pass", f"IQN {rec.get('iqn')}")
+
+
+def _launch_template(tpl, ss, inst, cfg, fix):
+    iso = sorted((cfg.get("securityGroups") or {}).get("isolated") or [])
+    subnet, profile = cfg.get("drSubnetId"), cfg.get("recoveryProfile")
+    if not (iso and subnet and profile):
+        return _c("launchTemplate", "unknown", "expected isolated SG, DR subnet or recovery profile not configured")
+    if not tpl:
+        return _c("launchTemplate", "crit", "no launch template default version", fix["configure"])
+    ni = next((n for n in tpl.get("NetworkInterfaces") or [] if n.get("DeviceIndex", 0) == 0), {})
+    allowed = {subnet}
+    if ((ss or {}).get("replicationDirection") or "").upper() == "FAILBACK" and (inst or {}).get("SubnetId"):
+        allowed.add(inst["SubnetId"])
+    problems = []
+    if sorted(ni.get("Groups") or []) != iso:
+        problems.append(f"security groups {','.join(ni.get('Groups') or []) or 'none'}, expected only the isolated SG "
+                        "(a drill could boot with network access)")
+    if ni.get("SubnetId") not in allowed:
+        problems.append(f"subnet {ni.get('SubnetId')}, expected the DR subnet")
+    prof = tpl.get("IamInstanceProfile") or {}
+    if prof.get("Name") != profile and not str(prof.get("Arn") or "").endswith("/" + profile):
+        problems.append(f"instance profile {prof.get('Name') or prof.get('Arn') or 'none'}, expected {profile}")
+    if (tpl.get("MetadataOptions") or {}).get("HttpTokens") != "required":
+        problems.append("IMDSv2 not required")
+    if problems:
+        return _c("launchTemplate", "crit", "; ".join(problems), fix["configure"])
+    return _c("launchTemplate", "pass", "isolated SG, DR subnet, recovery profile, IMDSv2")
+
+
+def _launch_config(lc, fix):
+    if not lc:
+        return _c("launchConfig", "crit", "no DRS launch configuration", fix["configure"])
+    if not lc.get("postLaunchEnabled"):
+        return _c("launchConfig", "crit", "post-launch actions are disabled: the LUNs would never attach",
+                  fix["configure"])
+    warns = []
+    if lc.get("copyPrivateIp"):
+        warns.append("copies the private IP")
+    if lc.get("launchDisposition") != "STARTED":
+        warns.append(f"launch disposition {lc.get('launchDisposition')}")
+    if lc.get("targetInstanceTypeRightSizingMethod") not in (None, "NONE"):
+        warns.append(f"right-sizing {lc.get('targetInstanceTypeRightSizingMethod')}")
+    if warns:
+        return _c("launchConfig", "warn", "; ".join(warns), fix["configure"])
+    return _c("launchConfig", "pass", "post-launch enabled, started, no IP copy")
+
+
+def _post_launch(actions, cfg, fix):
+    doc = cfg.get("postLaunchDoc")
+    if not doc:
+        return _c("postLaunch", "unknown", "expected post-launch document not configured")
+    act = next((a for a in actions or [] if a.get("name") == ACTION_NAME), None)
+    if act is None:
+        return _c("postLaunch", "crit", f"action '{ACTION_NAME}' missing: the LUNs never attach and the "
+                                        "reboot-while-isolated guard (L-17) never runs", fix["configure"])
+    problems = [p for p, bad in (("inactive", not act.get("active")), ("optional", act.get("optional")),
+                                 (f"runs {act.get('actionCode')}, expected {doc}", act.get("actionCode") != doc)) if bad]
+    if problems:
+        return _c("postLaunch", "crit", "action " + ", ".join(problems), fix["configure"])
+    return _c("postLaunch", "pass", f"runs {doc}")
+
+
+def _job_ok(job, sid):
+    srv = next((s for s in job.get("participatingServers") or [] if s.get("sourceServerID") == sid), {})
+    runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
+    return srv.get("launchStatus") == "LAUNCHED" and all(r.get("status") == "SUCCEEDED" for r in runs)
+
+
+def _last_drill(jobs, ss, cfg, now, fix):
+    sid = (ss or {}).get("sourceServerID")
+    drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and j.get("status") == "COMPLETED"
+              and _time(j.get("creationDateTime"))
+              and any(s.get("sourceServerID") == sid for s in j.get("participatingServers") or [])]
+    if not sid or not drills:
+        return _c("lastDrill", "warn", "no drill in the DRS job history", fix["drill"])
+    last = max(drills, key=lambda j: _time(j["creationDateTime"]))
+    age = (now - _time(last["creationDateTime"])).total_seconds()
+    if not _job_ok(last, sid):
+        return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed", fix["drill"])
+    if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
+        return _c("lastDrill", "warn", f"last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
+                  fix["drill"])
+    return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
+
+
+# ------------------------------------------------------------------ evaluate
+def evaluate(inp, cfg, now):
+    host = str(inp.get("host") or "?").upper()
+    prog, ss, inst, rec = inp.get("progress"), inp.get("sourceServer"), inp.get("productionInstance"), inp.get("record")
+    unknown = set(inp.get("unknown") or ())
+    failed_over = inp.get("drState") in ("recovered", "failback")
+
+    stale = False
+    if prog and prog.get("status") == "running":
+        upd = _time(prog.get("updatedAt"))
+        stale = upd is None or (now - upd).total_seconds() > float(cfg.get("progressStaleHours", 2)) * 3600
+    onboarding = bool(prog and prog.get("status") == "running" and not stale)
+
+    iid = (inst or {}).get("InstanceId") or (rec or {}).get("instanceId") or (prog or {}).get("instanceId") or "<instance-id>"
+    env = f"DRS_FSXN_HOST={host} DRS_FSXN_SRC={iid}"
+    fix = {"configure": f"{env} scripts/configure-drs.sh", "install": f"{env} scripts/install-drs-agent.sh {iid} {host}",
+           "drill": f"{env} scripts/drs-test.sh drill",
+           "onboard": f"scripts/onboard.sh --instance-id {iid} --hostname {host} --iqn {(rec or {}).get('iqn') or '<iqn>'}",
+           "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}"}
+
+    builders = {
+        "preflight": lambda: _preflight(prog, stale, now),
+        "agent": lambda: _agent(ss, fix),
+        "replication": lambda: _replication(ss),
+        "tag": lambda: _tag(host, inst, fix),
+        "record": lambda: _record(rec, ss, inst, failed_over, fix),
+        "launchTemplate": lambda: _launch_template(inp.get("launchTemplate"), ss, inst, cfg, fix),
+        "launchConfig": lambda: _launch_config(inp.get("launchConfig"), fix),
+        "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
+        "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix),
+    }
+    step = prog.get("step") if onboarding and isinstance(prog.get("step"), int) else None
+    checks = []
+    for cid in CHECK_IDS:
+        if failed_over and cid in _NA_FAILED_OVER:
+            checks.append(_c(cid, "na", "host is failed over"))
+        elif step is not None and _STEP[cid] > step:
+            checks.append(_c(cid, "pending", "waiting for onboarding"))
+        elif step is not None and _STEP[cid] == step:
+            checks.append(_c(cid, "running", f"onboard.sh step {step}/4 in progress"))
+        elif cid in unknown:
+            checks.append(_c(cid, "unknown", f"could not read the {LABELS[cid].lower()}"))
+        else:
+            checks.append(builders[cid]())
+
+    statuses = {c["status"] for c in checks}
+    if failed_over:
+        state = "failed-over"
+    elif prog and prog.get("status") == "failed":
+        state = "failed"
+    elif onboarding:
+        state = "onboarding"
+    elif "crit" in statuses:
+        state = "drift"
+    elif statuses & {"warn", "unknown"}:
+        state = "warn"
+    else:
+        state = "ready"
+
+    progress = None
+    if prog:
+        progress = {k: prog.get(k) for k in ("status", "step", "stepName", "startedAt", "updatedAt", "error")}
+        progress["stale"] = stale
+    return {"state": state, "checks": checks, "progress": progress}
