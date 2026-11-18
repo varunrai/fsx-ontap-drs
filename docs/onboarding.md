@@ -153,6 +153,13 @@ the optional overrides. Each step reads the current state first, so a rerun with
 `--drill` runs a first drill afterwards. Replication needs time to reach `CONTINUOUS` after the agent install
 (about 55 minutes for 35 GiB in the lab); start the first drill only after that.
 
+**Watch it on the status page.** `onboard.sh` writes a progress record to `<prefix>/onboarding/<HOSTNAME>` at each
+step, when it finishes and when it fails (with the step and the error), including a summary of the preflight
+result. The status page's **Onboarding & readiness** tab (`#readiness`) shows it live, then keeps checking the host
+afterwards ([status-page.md](./status-page.md#onboarding-and-readiness)). The write is best effort: without
+`ssm:PutParameter` on `<prefix>/onboarding/*` the script logs one line and carries on. Grant it to the operator to
+get the live view.
+
 **Known limitation:** the DRS source server is matched by EC2 instance id. If another live source server already
 uses the same short hostname under a different instance id, `onboard.sh` stops with an "ambiguous hostname" error
 rather than act on the wrong server. Rename the host or disconnect the other source server first.
@@ -211,5 +218,6 @@ LUNs and volumes are untouched), and drill clones are removed by the orchestrato
 | EC2 launch template version (a new default version) | It stays after the source server is gone; delete it in EC2 if wanted. |
 | Host record `<prefix>/host/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/host/<HOSTNAME>` |
 | Disk reports `<prefix>/disks/<instance-id>` | `aws ssm delete-parameters --names ...` for the names under `<prefix>/disks` |
+| Progress record `<prefix>/onboarding/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/onboarding/<HOSTNAME>` |
 | Orchestrator module | `terraform -chdir=examples/existing destroy`. This also removes the TCP 3260 rules it created. Terminate drills first: destroying the module while a drill instance exists leaves its clones behind. |
 | The `drs-fsxn:host` tag | Remove it from the instance. |

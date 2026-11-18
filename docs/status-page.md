@@ -16,6 +16,49 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   per FSxN volume.
 - **The post-launch pipeline** step by step, an **FSxN panel** (capacity, throughput, IOPS, latency, endpoints,
   clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
+- **Onboarding & readiness** (second tab, `#readiness`): live `onboard.sh` progress and a standing check that every
+  onboarded host is still set up the way onboarding left it ([below](#onboarding-and-readiness)).
+
+## Onboarding and readiness
+
+The **Onboarding & readiness** tab answers two questions: how far along is the onboarding of a server, and is every
+onboarded server still ready for a drill or a recovery. It is read-only like the rest of the page; the fix for
+anything it flags is one of the operator scripts, and the page shows that command.
+
+- **Fleet matrix:** one row per host, one column per check. Hosts that need attention sort first. A host appears as
+  soon as `onboard.sh` starts on it, before it has a host record or a DRS source server.
+- **Host detail** (click a row): a stepper (Preflight, DRS agent, Replication, Tag + record, Launch settings,
+  Post-launch, First drill), the `onboard.sh` progress line, and every check with its reason and, when it is not
+  passing, the command that fixes it (with a Copy button).
+- **On the DR status tab:** each host gets a readiness badge, and every `crit` check (and a last drill older than the
+  limit) becomes a host alert, so drift shows up in the host's health.
+
+**Progress record.** `onboard.sh` writes `<prefix>/onboarding/<HOST>` in SSM at each of its four steps and when it
+finishes or fails, with a summary of the preflight result. Writes are best effort and never change what the script
+does. A record still `running` with no update for 2 hours is shown as stale ("onboard.sh stopped reporting").
+
+| Check | Pass | Warn | Crit |
+|---|---|---|---|
+| Preflight | the last `onboard.sh` preflight passed | it passed with warnings, or the run went stale | it failed |
+| DRS agent | exactly one replicated disk (the boot disk) | no replicated disk reported yet | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
+| Replication | `CONTINUOUS` | initial sync (with %), rescan, lag over 300 s | `STALLED` or `DISCONNECTED` |
+| Fencing tag | `drs-fsxn:host` on the production instance matches the host | | missing or different: a recovery cannot stop the old source as a fence |
+| Host record | exists and names the right instance | | missing or naming another instance |
+| Launch template | default version has only the isolated SG, the DR subnet, the recovery profile and IMDSv2 | | anything else: a drill could boot with network access |
+| Launch configuration | post-launch actions on, started, no private-IP copy | IP copy, not started, or right-sizing not `NONE` | post-launch actions off |
+| Post-launch action | `FSxN attach LUNs` is active, not optional and runs the `PostLaunchTrigger` document | | missing, inactive, optional or another document: the LUNs never attach and the [L-17](validation/evidence.md#l-17) guard never runs |
+| Last drill | the newest drill succeeded within 30 days | older, or no drill yet | the newest drill failed |
+
+- A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data
+  banner.
+- During onboarding, checks for steps that have not run yet are `pending`, not failures.
+- While a host is failed over or failing back, replication, the launch settings and the last drill describe the old
+  direction, so they show `n/a`. During a failback the production subnet is accepted in the launch template.
+- Limits: 30 days for the last drill and 2 hours for a stale run. The launch settings are re-read at most every
+  5 minutes. Locally: `--drill-max-age-days`, `--progress-stale-hours`, `--readiness-ttl`. Hosted: the module
+  variables `status_drill_max_age_days`, `status_progress_stale_hours`, `status_readiness_ttl_seconds`.
+- Drift is visible only while someone has the page open. Alerting when nobody is looking is tracked in
+  [#96](https://github.com/varunrai/fsx-ontap-drs/issues/96).
 
 ## Run it
 
@@ -80,6 +123,9 @@ Module variables (`modules/orchestrator/variables.tf`):
 | `fsxn_file_system_id` | `""` | FSxN file system id (`fs-...`) for metrics and describe calls; required when enabled |
 | `status_cache_seconds` | `30` | Cache lifetime, at least 1 |
 | `status_page_concurrency` | `5` | Reserved concurrent executions, at least 1 |
+| `status_drill_max_age_days` | `30` | Readiness: last drill older than this is a warning |
+| `status_progress_stale_hours` | `2` | Readiness: a running `onboard.sh` record without an update for this long is stale |
+| `status_readiness_ttl_seconds` | `300` | Readiness: how long the per-host launch settings are cached |
 
 `examples/lab` and `examples/existing` expose `enable_status_page`, `status_ontap_secret_arn` and
 `status_ontap_host`. The lab passes its own file system id; `examples/existing` takes `fsx_file_system_id`, which
@@ -139,7 +185,8 @@ Not tested: behaviour during an FSxN failover, timing on large clusters, and oth
 
 The status role is read-only, and `scripts/tests/test_status_page_iam.sh` guards its action list: DRS describe
 calls, `ssm:GetParametersByPath` (under the parameter prefix only), SSM Automation describe and get calls, EC2
-describe calls for instances, volumes and subnets, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and
+describe calls for instances, volumes and subnets, the readiness reads `drs:GetLaunchConfiguration`,
+`drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and
 `secretsmanager:GetSecretValue` on the status secret only. It also carries the AWS-managed
 `AWSLambdaVPCAccessExecutionRole`. It has no `lambda:Invoke*`, so the hosted page cannot run any orchestrator action.
 
@@ -149,7 +196,7 @@ Every string in the status passes through the masking patterns below before it l
 alerts and events. The same input always gets the same mask, so the page still matches ids across fields.
 
 - **Masked:** IP addresses (shown as `10.255.x.x`), iSCSI IQNs, EC2 instance, EBS volume, security group, subnet,
-  FSx file system and DRS source server and job ids, FSx node names and `drl_` clone-name ids, AWS account ids and
+  FSx file system, launch template and DRS source server and job ids, FSx node names and `drl_` clone-name ids, AWS account ids and
   ARNs, and SSM automation execution ids.
 - **Visible:** host names, DR states, health, replication lag, sizes, usage, throughput, IOPS and latency, volume
   names, and the text of alerts and events with the identifiers above masked.
