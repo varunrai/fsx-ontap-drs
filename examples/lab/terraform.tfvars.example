@@ -7,6 +7,9 @@ creator_tag = "your-username"
 # Source sizing (defaults): t3.large, 35 GiB gp3 C: (min 30)
 # source_instance_type  = "t3.large"
 # source_root_volume_gb = 35
+# Several sources, and a second FSx file system for some of them (APP01 and APP02 share the first, APP03 has its own):
+# additional_source_hostnames   = ["APP02", "APP03"]
+# secondary_fs_source_hostnames = ["APP03"]
 # Optional hosted status page (needs a Secrets Manager secret for a READ-ONLY ONTAP user):
 # enable_status_page      = true
 # status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint

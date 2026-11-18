@@ -73,8 +73,8 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
-  echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists)"
-  echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding"
+  echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
+  echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding (every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
   echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
@@ -126,8 +126,21 @@ VPC="$(tf_out_opt vpc_id)"
 LAB_HOST="$(tf_out_opt source_hostname)"
 [[ -n "$LAB_HOST" ]] && CG="cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$LAB_HOST")"
 LAB_SOURCES="$( { [[ -d "$TF_DIR" ]] && tf_out_json sources 2>/dev/null; } || true)"
+# A lab with several file systems has one orchestrator Lambda and SSM prefix per file system (Terraform output
+# host_backends). CG_FN maps each consistency group to the Lambda that owns its file system; PREFIXES lists every
+# prefix to clean. Without that output there is one of each (FN, PREFIX).
+declare -A CG_FN=()
+PREFIXES=("${PREFIX%/}")
+register_host_backend() { # <host> <consistency-group>
+  local hb fn pf; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
+  fn="$(jq -r '.function' <<<"$hb")"; pf="$(jq -r '.param_prefix' <<<"$hb")"; pf="${pf%/}"
+  CG_FN["$2"]="$fn"
+  [[ " ${PREFIXES[*]} " == *" $pf "* ]] || PREFIXES+=("$pf")
+}
+[[ -n "$LAB_HOST" ]] && register_host_backend "$LAB_HOST" "$CG"
 if jq -e 'type == "object"' <<<"$LAB_SOURCES" >/dev/null 2>&1; then
   while IFS=$'\t' read -r xh xi; do
+    register_host_backend "$xh" "cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$xh")"
     [[ "$xi" =~ ^i-[0-9a-f]{8,17}$ && "$xi" != "$SRC" ]] || continue
     [[ " ${EXTRA_INSTS[*]+"${EXTRA_INSTS[*]}"} " == *" $xi "* ]] && continue
     EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$xh")")
@@ -216,40 +229,50 @@ fi
 drs_teardown "$SRC"
 for x in "${EXTRA_INSTS[@]+"${EXTRA_INSTS[@]}"}"; do echo "extra host $x"; drs_teardown "$x"; done
 
-# c) lab_cleanup
+# c) lab_cleanup, on the Lambda of the file system that holds each consistency group
+ALL_CGS=("$CG" "${EXTRA_CGS[@]+"${EXTRA_CGS[@]}"}")
+CLEAN_FNS=("$FN")
+for cgn in "${ALL_CGS[@]}"; do
+  cf="${CG_FN[$cgn]:-$FN}"; [[ " ${CLEAN_FNS[*]} " == *" $cf "* ]] || CLEAN_FNS+=("$cf")
+done
 if [[ -z "$FN" ]] || ! $CAN_AWS; then
   skipped "c) lab_cleanup: no orchestrator function known"
 else
-  aws_try aws lambda get-function --function-name "$FN" --query Configuration.FunctionName --output text
-  if [[ $ARC -ne 0 ]]; then
-    if is_notfound; then skipped "c) lab_cleanup: Lambda $FN does not exist"
-    else failed "c) lambda get-function ($AERR)" c; fi
-  else
-    for cgn in "$CG" "${EXTRA_CGS[@]+"${EXTRA_CGS[@]}"}"; do
-      ARC=0; AERR="$( ( invoke_lambda "$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
+  for cfn in "${CLEAN_FNS[@]}"; do
+    aws_try aws lambda get-function --function-name "$cfn" --query Configuration.FunctionName --output text
+    if [[ $ARC -ne 0 ]]; then
+      if is_notfound; then skipped "c) lab_cleanup: Lambda $cfn does not exist"
+      else failed "c) lambda get-function ($AERR)" c; fi
+      continue
+    fi
+    for cgn in "${ALL_CGS[@]}"; do
+      [[ "${CG_FN[$cgn]:-$FN}" == "$cfn" ]] || continue
+      ARC=0; AERR="$( ( FN="$cfn"; invoke_lambda "$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
       # invoke_lambda dies with ERROR: on failure; success leaves only log noise
       if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
-      step_result "c) lab_cleanup" c "lab_cleanup for $cgn (a remaining consistency group would block terraform destroy)" || true
-    done
-  fi
-fi
-
-# d) SSM parameters, only under the lab's own prefix
-if [[ -z "$PREFIX" || "$PREFIX" == "/" || ! "$PREFIX" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
-  skipped "d) SSM parameters: no usable lab prefix"
-else
-  for sub in host disks onboarding; do
-    aws_try aws ssm get-parameters-by-path --path "$PREFIX/$sub" --recursive --query 'Parameters[].Name' --output text
-    if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $PREFIX/$sub" d "" || true; continue; fi
-    names="${AOUT//None/}"
-    read -r -a NAME_ARR <<<"$names"
-    if [[ ${#NAME_ARR[@]} -eq 0 ]]; then skipped "d) no parameters under $PREFIX/$sub"; continue; fi
-    for ((n = 0; n < ${#NAME_ARR[@]}; n += 10)); do
-      aws_try aws ssm delete-parameters --names "${NAME_ARR[@]:n:10}"
-      step_result "d) delete-parameters under $PREFIX/$sub" d "deleted parameters under $PREFIX/$sub (batch $((n / 10 + 1)))" || true
+      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn (a remaining consistency group would block terraform destroy)" || true
     done
   done
 fi
+
+# d) SSM parameters, only under the lab's own prefixes (one per file system)
+for dpfx in "${PREFIXES[@]}"; do
+if [[ -z "$dpfx" || "$dpfx" == "/" || ! "$dpfx" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
+  skipped "d) SSM parameters: no usable lab prefix"
+else
+  for sub in host disks onboarding; do
+    aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output text
+    if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $dpfx/$sub" d "" || true; continue; fi
+    names="${AOUT//None/}"
+    read -r -a NAME_ARR <<<"$names"
+    if [[ ${#NAME_ARR[@]} -eq 0 ]]; then skipped "d) no parameters under $dpfx/$sub"; continue; fi
+    for ((n = 0; n < ${#NAME_ARR[@]}; n += 10)); do
+      aws_try aws ssm delete-parameters --names "${NAME_ARR[@]:n:10}"
+      step_result "d) delete-parameters under $dpfx/$sub" d "deleted parameters under $dpfx/$sub (batch $((n / 10 + 1)))" || true
+    done
+  done
+fi
+done
 
 # e) DRS default replication/conversion security groups of the lab VPC (also re-run after a failed destroy)
 sg_cleanup() {

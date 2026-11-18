@@ -82,7 +82,7 @@ its parameters read by the page; the page only reads.
 - Cost: N file systems cost N times the per-deployment reads (one CloudWatch call, one ONTAP bundle, one
   launch-settings sweep each), all cached and run in parallel. The DRS reads are shared. If it ever matters,
   the fallback is to poll only the open panels.
-- Not validated live with a second deployment (only unit tests, the demo scenario and a single-file-system run).
+- Validated live with the lab's second file system (`secondary_fs_source_hostnames`, [lab-guide.md](./lab-guide.md)); see the lab guide for the setup.
 
 ## Onboarding and readiness
 

@@ -173,7 +173,7 @@ bash "$SCRIPT_DIR/configure-drs.sh"
 
 # The DiskReport association runs every 30 minutes; run it once now so the disks parameter (drive letters,
 # status page) exists straight away. Best effort: a failure here never fails the onboarding.
-DR_ASSOC="$(aws ssm list-associations --query "Associations[?ends_with(Name, 'DiskReport')].AssociationId | [0]" --output text 2>/dev/null || true)"
+DR_ASSOC="$(aws ssm list-associations --query "Associations[?Name=='${PREFIX#/}-DiskReport'].AssociationId | [0]" --output text 2>/dev/null || true)"
 if [[ -n "$DR_ASSOC" && "$DR_ASSOC" != "None" ]]; then
   aws ssm start-associations-once --association-ids "$DR_ASSOC" >/dev/null 2>&1 \
     && log "disk report association started; the disks parameter appears within a few minutes" \

@@ -1,4 +1,9 @@
+# One FSx for ONTAP file system per entry of local.file_systems (source.tf): "primary" always, "secondary" when
+# secondary_fs_source_hostnames is set. Each has its own SVM, ONTAP admin secret, security group and orchestrator
+# deployment (main.tf), so the status page shows several file systems. They share the VPC, subnets and route tables.
+
 resource "random_password" "fsxadmin" {
+  for_each         = local.file_systems
   length           = 20
   special          = true
   override_special = "#%+=-_"
@@ -8,41 +13,45 @@ resource "random_password" "fsxadmin" {
 }
 
 resource "aws_secretsmanager_secret" "ontap" {
-  name                    = "${var.name_prefix}/ontap/fsxadmin"
+  for_each                = local.file_systems
+  name                    = "${each.value.prefix}/ontap/fsxadmin"
   description             = "ONTAP credentials used only by the orchestrator Lambda (G-13)"
   recovery_window_in_days = 0
 }
 
 resource "aws_secretsmanager_secret_version" "ontap" {
-  secret_id     = aws_secretsmanager_secret.ontap.id
-  secret_string = jsonencode({ username = "fsxadmin", password = random_password.fsxadmin.result })
+  for_each      = local.file_systems
+  secret_id     = aws_secretsmanager_secret.ontap[each.key].id
+  secret_string = jsonencode({ username = "fsxadmin", password = random_password.fsxadmin[each.key].result })
 }
 
 resource "aws_fsx_ontap_file_system" "lab" {
+  for_each            = local.file_systems
   deployment_type     = "MULTI_AZ_1"
   storage_capacity    = var.fsxn_storage_gb
   throughput_capacity = var.fsxn_throughput_mbps
   subnet_ids          = aws_subnet.private[*].id
   preferred_subnet_id = aws_subnet.private[0].id
-  security_group_ids  = [aws_security_group.fsxn.id]
+  security_group_ids  = [aws_security_group.fsxn[each.key].id]
   # Floating management endpoint is only routable via these route tables (G-07).
   route_table_ids    = aws_route_table.private[*].id
-  fsx_admin_password = random_password.fsxadmin.result
-  tags               = { Name = "${var.name_prefix}-fsxn" }
+  fsx_admin_password = random_password.fsxadmin[each.key].result
+  tags               = { Name = "${each.value.prefix}-fsxn" }
 }
 
 resource "aws_fsx_ontap_storage_virtual_machine" "svm" {
-  file_system_id = aws_fsx_ontap_file_system.lab.id
+  for_each       = local.file_systems
+  file_system_id = aws_fsx_ontap_file_system.lab[each.key].id
   name           = "svm_drs"
-  tags           = { Name = "${var.name_prefix}-svm" }
+  tags           = { Name = "${each.value.prefix}-svm" }
 }
 
 resource "aws_fsx_ontap_volume" "lab" {
   for_each                   = local.lab_volumes
-  name                       = each.key
-  junction_path              = "/${each.key}" # required by the FSx API for RW volumes, unused for SAN
-  size_in_megabytes          = each.value
-  storage_virtual_machine_id = aws_fsx_ontap_storage_virtual_machine.svm.id
+  name                       = each.value.name
+  junction_path              = "/${each.value.name}" # required by the FSx API for RW volumes, unused for SAN
+  size_in_megabytes          = each.value.mb
+  storage_virtual_machine_id = aws_fsx_ontap_storage_virtual_machine.svm[each.value.fs].id
   ontap_volume_type          = "RW"
   volume_style               = "FLEXVOL"
   storage_efficiency_enabled = true
@@ -54,6 +63,6 @@ resource "aws_fsx_ontap_volume" "lab" {
 }
 
 locals {
-  ontap_management_ip = tolist(aws_fsx_ontap_file_system.lab.endpoints[0].management[0].ip_addresses)[0]
-  iscsi_ips           = sort(tolist(aws_fsx_ontap_storage_virtual_machine.svm.endpoints[0].iscsi[0].ip_addresses))
+  ontap_management_ip = { for k, fs in aws_fsx_ontap_file_system.lab : k => tolist(fs.endpoints[0].management[0].ip_addresses)[0] }
+  iscsi_ips           = { for k, svm in aws_fsx_ontap_storage_virtual_machine.svm : k => sort(tolist(svm.endpoints[0].iscsi[0].ip_addresses)) }
 }

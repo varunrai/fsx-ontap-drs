@@ -52,6 +52,15 @@ reset "$FULL" down; EXTRA_ENV="$export_env $TWO" run lab-up.sh --yes
 [[ $RC -ne 0 ]] && ! grep -q '^onboard' "$LOG" && ok "one host's bootstrap failure aborts before onboard" || bad "one host bootstrap fail (rc=$RC)"
 printf '#!/usr/bin/env bash\necho "bootstrap $*" >>"$FAKE_AWS_LOG"\n' >"$T/bootstrap.sh"
 
+# three sources on two file systems: APP03 is bootstrapped and onboarded against the second file system's orchestrator
+THREE="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"i-0aaaaaaaaaaaaaaaa\",\"APP03\":\"i-0bbbbbbbbbbbbbbbb\"}"
+HB='{"APP01":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa","iscsi_ips":["10.0.0.1"],"post_launch_document":"drs-fsxn-PostLaunchTrigger","isolated_security_group_id":"sg-0111111111111111","recovery_instance_profile":"drs-fsxn-recovery"},"APP02":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa","iscsi_ips":["10.0.0.1"],"post_launch_document":"drs-fsxn-PostLaunchTrigger","isolated_security_group_id":"sg-0111111111111111","recovery_instance_profile":"drs-fsxn-recovery"},"APP03":{"function":"drs-fsxn2-orchestrator","param_prefix":"/drs-fsxn2","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb","iscsi_ips":["10.0.1.1"],"post_launch_document":"drs-fsxn2-PostLaunchTrigger","isolated_security_group_id":"sg-0222222222222222","recovery_instance_profile":"drs-fsxn2-recovery"}}'
+reset "$FULL" down; EXTRA_ENV="$export_env $THREE FAKE_TF_HOST_BACKENDS=$HB" run lab-up.sh --yes --onboard-all
+if [[ $RC -eq 0 ]] && grep -q '^onboard --instance-id i-0bbbbbbbbbbbbbbbb --hostname APP03 .*--function-name drs-fsxn2-orchestrator --param-prefix /drs-fsxn2 --fsx-id fs-0bbbbbbbbbbbbbbbb --post-launch-doc drs-fsxn2-PostLaunchTrigger --isolated-sg-id sg-0222222222222222 --instance-profile drs-fsxn2-recovery' "$LOG" \
+   && grep -q '^onboard --instance-id i-0aaaaaaaaaaaaaaaa --hostname APP02 .*--function-name drs-fsxn-orchestrator --param-prefix /drs-fsxn --fsx-id fs-0aaaaaaaaaaaaaaaa' "$LOG"
+then ok "second file system: APP03 onboarded against its own orchestrator, APP02 against the first"
+else bad "several file systems (rc=$RC)"; fi
+
 # failing bootstrap stops before onboard
 printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bootstrap.sh"
 reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes
