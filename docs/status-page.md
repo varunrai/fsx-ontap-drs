@@ -56,6 +56,13 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   the DR status tab the host header shows "drill job running" until the drill instance appears (the first ~15 minutes
   are DRS converting the disk, with no instance to draw yet). A job that stays `started` for more than 6 hours is not
   treated as active.
+- **A drill is not over when DRS closes the job.** DRS marks the drill job `COMPLETED` as soon as the instance is
+  launched; the post-launch action (attaching the LUNs) runs afterwards, once DRS has found the SSM agent on the new
+  instance, and its run has no status until then. That wait is shown as in progress ("waiting for DRS to find the SSM
+  agent", "DRS is starting the post-launch action", "running the post-launch action"), never as a failure. A drill is
+  only reported as failed when DRS says so, and the page then shows the reason: the action's `failureReason`, "launch
+  failed", or, when DRS gave none, where to look (the AttachLuns automation execution, the guest log group and the SNS
+  alert). If DRS has not started the action 30 minutes after the launch, the check is `crit` ("drill stalled").
 - **Never drilled is `untested`, not a warning.** A host whose configuration is all correct but that has never been
   drilled has not proven it can recover, but nothing is wrong either. The "Last drill" check shows `untested`
   (violet, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays

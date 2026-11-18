@@ -22,7 +22,8 @@ _STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
 _NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
 # A lab drill takes about 28 minutes: DRS conversion ~15, boot ~5, trigger and reboot ~5, attach ~2.5 (L-29).
 DRILL_TYPICAL_MINUTES = 28
-DRILL_STALE_HOURS = 6  # a drill job still "started" after this long is not treated as active
+DRILL_STALE_HOURS = 6  # a drill still in progress after this long is not treated as active
+POSTLAUNCH_WAIT_MINUTES = 30  # DRS normally starts the post-launch action within ~10 min of the launch
 ACTION_NAME = "FSxN attach LUNs"
 TAG_KEY = "drs-fsxn:host"
 LAG_WARN_SECONDS = 300
@@ -247,42 +248,68 @@ def _post_launch(actions, cfg, fix):
     return _c("postLaunch", "pass", f"runs {doc}")
 
 
+def _server_entry(job, sid):
+    return next((x for x in job.get("participatingServers") or [] if sid and x.get("sourceServerID") == sid), None)
+
+
+def drill_outcome(job, sid, now):
+    """One DRS drill job for this source server -> (kind, detail, phase):
+    kind: running (job open), waiting (job closed at launch, post-launch action not finished), stalled (the action
+    never started), failed (detail = the reason), ok. DRS closes the job (COMPLETED, launch LAUNCHED) when the instance
+    is launched; the post-launch run has no status until DRS starts it, so a missing status is NOT a failure."""
+    srv = _server_entry(job, sid) or {}
+    launch = srv.get("launchStatus")
+    status = srv.get("launchActionsStatus") or {}
+    runs = status.get("runs") or []
+    if launch in ("FAILED", "TERMINATED"):
+        return "failed", f"launch {launch.lower()} (see the DRS job log of {job.get('jobID')})", None
+    bad = next((r for r in runs if r.get("status") == "FAILED"), None)
+    if bad:
+        name = (bad.get("action") or {}).get("name") or ACTION_NAME
+        why = bad.get("failureReason") or ("DRS gave no reason: check the AttachLuns automation execution, the "
+                                           "guest log group and the SNS alert")
+        return "failed", f"post-launch action '{name}' failed: {why}", None
+    if job.get("status") in ("STARTED", "PENDING"):
+        phase = ("DRS is converting the replicated disk" if launch == "PENDING" else
+                 "launching the drill instance" if launch == "IN_PROGRESS" else
+                 "starting the drill")
+        if launch == "LAUNCHED":
+            phase = "running the post-launch action (attaching the LUNs)" if runs else "finishing the drill"
+        return "running", None, phase
+    unfinished = [r for r in runs if r.get("status") not in ("SUCCEEDED", "SKIPPED")]
+    if launch == "LAUNCHED" and unfinished:
+        ended = _time(job.get("endDateTime")) or _time(job.get("creationDateTime"))
+        waited = int((now - ended).total_seconds() // 60) if ended else 0
+        if any(r.get("status") == "IN_PROGRESS" for r in unfinished):
+            return "waiting", None, "running the post-launch action (attaching the LUNs)"
+        if waited > POSTLAUNCH_WAIT_MINUTES:
+            return "stalled", (f"the post-launch action did not start {waited} min after launch"
+                               + ("" if status.get("ssmAgentDiscoveryDatetime") else " (DRS has not found the SSM agent)")), None
+        phase = ("DRS is starting the post-launch action" if status.get("ssmAgentDiscoveryDatetime")
+                 else "waiting for DRS to find the SSM agent, then it runs the post-launch action")
+        return "waiting", None, phase
+    return "ok", None, None
+
+
 def active_drill(jobs, sid, now):
-    """The DRS drill job for this source server that has started but not finished, as
-    {jobId, status, launchStatus, phase, startedAt, elapsedMinutes}, or None."""
+    """The drill for this source server that has started but not finished (job open, or launched and waiting for the
+    post-launch action), as {jobId, status, launchStatus, phase, startedAt, elapsedMinutes}, or None."""
     best = None
     for j in jobs or []:
-        if j.get("initiatedBy") != "START_DRILL" or j.get("status") not in ("STARTED", "PENDING"):
+        if j.get("initiatedBy") != "START_DRILL" or not sid or _server_entry(j, sid) is None:
             continue
-        srv = next((x for x in j.get("participatingServers") or [] if x.get("sourceServerID") == sid), None)
         started = _time(j.get("creationDateTime"))
-        if srv is None or started is None or not sid:
+        if started is None:
             continue
         elapsed = (now - started).total_seconds()
-        if elapsed < 0 or elapsed > DRILL_STALE_HOURS * 3600:
+        kind, _, phase = drill_outcome(j, sid, now)
+        if kind not in ("running", "waiting") or elapsed < 0 or elapsed > DRILL_STALE_HOURS * 3600:
             continue
-        launch = srv.get("launchStatus")
-        runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
-        if launch == "PENDING":
-            phase = "DRS is converting the replicated disk"
-        elif launch == "IN_PROGRESS":
-            phase = "launching the drill instance"
-        elif launch == "LAUNCHED":
-            phase = ("running the post-launch action (attaching the LUNs)" if any(r.get("status") != "SUCCEEDED" for r in runs)
-                     else "finishing the drill")
-        else:
-            phase = "starting the drill"
-        cur = {"jobId": j.get("jobID"), "status": j.get("status"), "launchStatus": launch, "phase": phase,
-               "startedAt": j.get("creationDateTime"), "elapsedMinutes": int(elapsed // 60)}
+        cur = {"jobId": j.get("jobID"), "status": j.get("status"), "launchStatus": _server_entry(j, sid).get("launchStatus"),
+               "phase": phase, "startedAt": j.get("creationDateTime"), "elapsedMinutes": int(elapsed // 60)}
         if best is None or elapsed < best["elapsedMinutes"] * 60:
             best = cur
     return best
-
-
-def _job_ok(job, sid):
-    srv = next((s for s in job.get("participatingServers") or [] if s.get("sourceServerID") == sid), {})
-    runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
-    return srv.get("launchStatus") == "LAUNCHED" and all(r.get("status") == "SUCCEEDED" for r in runs)
 
 
 def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
@@ -295,9 +322,8 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
             f", about {eta} min left (usually about {DRILL_TYPICAL_MINUTES} min in all)" if eta else "")
         return _c("lastDrill", "running", text, progress={"pct": None, "etaMinutes": eta, "phase": live["phase"],
                                                           "elapsedMinutes": live["elapsedMinutes"]})
-    drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and j.get("status") == "COMPLETED"
-              and _time(j.get("creationDateTime"))
-              and any(s.get("sourceServerID") == sid for s in j.get("participatingServers") or [])]
+    drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and _time(j.get("creationDateTime"))
+              and _server_entry(j, sid) is not None and j.get("status") == "COMPLETED"]
     if not sid or not drills:
         if syncing:  # nothing can be drilled before replication is continuous
             return _c("lastDrill", "pending", "waiting for replication to finish")
@@ -307,8 +333,11 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
                                            "(no drill in the DRS job history)", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
-    if not _job_ok(last, sid):
-        return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed", fix["drill"])
+    kind, detail, _ = drill_outcome(last, sid, now)
+    if kind == "failed":
+        return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed: {detail}", fix["drill"])
+    if kind == "stalled":
+        return _c("lastDrill", "crit", f"drill stalled: {detail}", fix["drill"])
     if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
         return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
                   fix["drill"])

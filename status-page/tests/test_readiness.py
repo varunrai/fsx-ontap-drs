@@ -41,6 +41,23 @@ def running_drill(minutes_ago, launch="PENDING", runs=None, sid=SID):
             "creationDateTime": iso(dt.timedelta(minutes=minutes_ago)), "participatingServers": [srv]}
 
 
+def launched_job(minutes_ago, run_status=None, ssm=None, launch="LAUNCHED", reason=None, ended_ago=None, sid=SID):
+    """What DRS returns for a drill after the instance is launched: the job is COMPLETED, but the post-launch run
+    has no status until DRS starts it (found on the live lab)."""
+    run = {"action": {"name": "FSxN attach LUNs"}}
+    if run_status is not None:
+        run["status"] = run_status
+    if reason is not None:
+        run["failureReason"] = reason
+    status = {"runs": [run]}
+    if ssm is not None:
+        status["ssmAgentDiscoveryDatetime"] = ssm
+    end = dt.timedelta(minutes=minutes_ago if ended_ago is None else ended_ago)
+    return {"jobID": "drsjob-0eeeeeeeeeeeeeeee", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
+            "creationDateTime": iso(dt.timedelta(minutes=minutes_ago)), "endDateTime": iso(end),
+            "participatingServers": [{"sourceServerID": sid, "launchStatus": launch, "launchActionsStatus": status}]}
+
+
 def progress(status="done", step=4, updated=dt.timedelta(minutes=1), pf="pass"):
     return {"v": 1, "host": "APP01", "instanceId": SRC, "status": status, "step": step,
             "stepName": ["preflight", "agent", "record", "launch"][step - 1],
@@ -259,6 +276,49 @@ class ReadinessTest(unittest.TestCase):
         inp = ready_inputs()
         inp["drillJobs"] = [running_drill(5)]
         inp["launchTemplate"]["MetadataOptions"] = {"HttpTokens": "optional"}
+        self.assertEqual(run(inp)["state"], "drift")
+
+    def test_launched_drill_waiting_for_the_post_launch_action_is_in_progress_not_failed(self):
+        """The live-lab bug: job COMPLETED + LAUNCHED + run with no status yet was reported as 'last drill failed'."""
+        cases = ((None, None, "SSM agent"), (None, iso(dt.timedelta(minutes=2)), "starting the post-launch action"),
+                 ("IN_PROGRESS", iso(dt.timedelta(minutes=3)), "running the post-launch action"))
+        for run_status, ssm, word in cases:
+            inp = ready_inputs()
+            inp["drillJobs"] = [drill_job(3), launched_job(6, run_status, ssm, ended_ago=5)]
+            res = run(inp)
+            c = check(res, "lastDrill")
+            self.assertEqual(c["status"], "running", (run_status, ssm))
+            self.assertIn(word, c["text"])
+            self.assertEqual(c["progress"]["elapsedMinutes"], 6)
+            self.assertEqual(res["state"], "drilling")
+            self.assertNotIn("failed", c["text"])
+
+    def test_launched_drill_with_a_finished_action_passes(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(20, "SUCCEEDED")]
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "pass")
+
+    def test_failed_drill_shows_the_reason(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(20, "FAILED", reason="Command exited with 1: iSCSI login refused")]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("post-launch action", c["text"])
+        self.assertIn("iSCSI login refused", c["text"])
+        inp["drillJobs"] = [launched_job(20, "FAILED")]  # DRS gave no reason: say where to look
+        self.assertIn("AttachLuns", check(run(inp), "lastDrill")["text"])
+        inp["drillJobs"] = [launched_job(20, None, launch="FAILED")]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("launch failed", c["text"])
+
+    def test_post_launch_action_that_never_starts_is_a_stalled_drill(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(40, None, ended_ago=35)]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("did not start", c["text"])
+        self.assertIn("35 min", c["text"])
         self.assertEqual(run(inp)["state"], "drift")
 
     def test_never_drilled_is_untested_not_a_warning(self):
