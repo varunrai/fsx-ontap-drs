@@ -73,7 +73,7 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists)"
-  echo "d) delete SSM parameters under <prefix>/host and <prefix>/disks"
+  echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
   echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
@@ -225,7 +225,7 @@ fi
 if [[ -z "$PREFIX" || "$PREFIX" == "/" || ! "$PREFIX" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
   skipped "d) SSM parameters: no usable lab prefix"
 else
-  for sub in host disks; do
+  for sub in host disks onboarding; do
     aws_try aws ssm get-parameters-by-path --path "$PREFIX/$sub" --recursive --query 'Parameters[].Name' --output text
     if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $PREFIX/$sub" d "" || true; continue; fi
     names="${AOUT//None/}"

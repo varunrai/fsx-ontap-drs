@@ -32,7 +32,8 @@ grep -q 'lab_cleanup.*cg_app01' "$LOG" && grep -q 'terminate-recovery-instances 
 [[ $(grep -c '^ec2 delete-security-group' "$LOG") -eq 2 ]] && grep -q 'sg-0222222222222222' "$LOG" && grep -q 'sg-0333333333333333' "$LOG" \
   && ! grep -q 'sg-0111111111111111' "$LOG" && ok "only the DRS Replication/Conversion SGs deleted" || bad "SG scoping"
 grep -q 'delete-parameters --names /drs-fsxn/host/APP01' "$LOG" && grep -q 'delete-parameters --names /drs-fsxn/disks/APP01' "$LOG" \
-  && ok "SSM deletes only under <prefix>/host and /disks" || bad "ssm scoping"
+  && grep -q 'delete-parameters --names /drs-fsxn/onboarding/APP01' "$LOG" \
+  && ok "SSM deletes only under <prefix>/host, /disks and /onboarding" || bad "ssm scoping"
 ! grep -qE "$DELETES" "$LOG" && grep -q 'vol-0aaaaaaaaaaaaaaaa' "$T/out" && grep -q 'snap-0aaaaaaaaaaaaaaaa' "$T/out" && grep -q manually "$T/out" \
   && ok "leftover volumes/snapshots listed, never deleted" || bad "leftovers"
 grep -q '^ok: ' "$T/out" && ok "ok: lines present" || bad "ok lines"

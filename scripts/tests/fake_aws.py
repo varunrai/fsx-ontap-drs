@@ -186,6 +186,9 @@ def main(argv):
     elif (svc, op) == ("ssm", "get-parameters-by-path"):
         sub = opt(a, "--path").rsplit("/", 1)[1]
         out(" ".join(st.get("params", {}).get(sub, [])) or "None")
+    elif (svc, op) == ("ssm", "put-parameter"):
+        st.setdefault("puts", []).append({"name": opt(a, "--name"), "value": opt(a, "--value")})
+        out({"Version": len(st["puts"])})
     elif (svc, op) == ("ssm", "delete-parameters"):
         names = a[a.index("--names") + 1:]
         for k in st.get("params", {}):

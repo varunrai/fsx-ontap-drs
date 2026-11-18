@@ -235,6 +235,28 @@ reset "$FRESH"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd"
 # --drill) may make. Anything outside this set (ec2 reboot/terminate, drs terminate/delete, lambda delete, ...)
 # fails the test. ssm send-command is allowed only because the agent installer and preflight's read-only
 # ONTAP queries use it.
+# (p) progress record <prefix>/onboarding/<HOST>: steps in order, done/failed with the step, best effort
+puts() { jq -c '[(.puts // [])[] | {name, v: (.value | fromjson)}]' "$STATE"; }
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+P="$(puts)"
+if [[ $RC -eq 0 ]] && jq -e 'length > 0 and all(.name == "/drs-fsxn/onboarding/APP01")
+    and ([.[].v.step] | . == sort) and ([.[].v.step] | unique) == [1,2,3,4]
+    and (last.v.status == "done") and any(.v.preflight.result != null) and all(.v.v == 1)
+    and (first.v.startedAt as $s | all(.v.startedAt == $s))' <<<"$P" >/dev/null
+then ok "progress: steps 1-4 in order, done, preflight summary, same startedAt"; else bad "progress record on success: $P"; fi
+jq -e '[(.puts // [])[] | .value | utf8bytelength] | all(. < 4096)' "$STATE" >/dev/null && ok "progress: every record < 4096 bytes" || bad "progress size"
+reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"
+jq -e 'last.v.status == "failed" and last.v.step == 1 and (last.v.error | length > 0) and last.v.preflight.result == "fail"' <<<"$(puts)" >/dev/null \
+  && no_mutations && ok "progress: preflight FAIL recorded as failed at step 1" || bad "progress on preflight fail: $(puts)"
+reset "$(jq -c '.errors = {"drs update-launch-configuration": "AccessDenied"}' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && jq -e 'last.v.status == "failed" and last.v.step == 4' <<<"$(puts)" >/dev/null \
+  && ok "progress: failure in step 4 recorded as failed at step 4" || bad "progress on step 4 failure (rc=$RC): $(puts)"
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"; RC_A=$RC
+reset "$(jq -c '.errors = {"ssm put-parameter": "AccessDenied"}' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq $RC_A && $RC -eq 0 ]] && grep -q 'progress record not written' "$T/out" && ok "progress: put failure does not change the result" || bad "put failure (rc=$RC vs $RC_A)"
+reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN" --cg cg_app01
+jq -e 'length > 0 and all(.name == "/drs-fsxn/onboarding/APP01")' <<<"$(puts)" >/dev/null && ok "progress: lower-case hostname uses the upper-case key" || bad "progress key case: $(puts)"
+
 ONBOARD_ALLOWED_OPS='drs describe-job-log-items
 drs describe-jobs
 drs describe-replication-configuration-templates
@@ -259,6 +281,7 @@ ssm describe-instance-information
 ssm get-command-invocation
 ssm get-parameter
 ssm list-associations
+ssm put-parameter
 ssm send-command
 ssm start-associations-once'
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
