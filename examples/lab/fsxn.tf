@@ -1,5 +1,4 @@
-# One FSx for ONTAP file system per entry of local.file_systems (source.tf): "primary" always, "secondary" when
-# secondary_fs_source_hostnames is set. Each has its own SVM, ONTAP admin secret, security group and orchestrator
+# One FSx for ONTAP file system per entry of local.file_systems (source.tf): "primary" always, one more per additional_file_systems entry. Each has its own SVM, ONTAP admin secret, security group and orchestrator
 # deployment (main.tf), so the status page shows several file systems. They share the VPC, subnets and route tables.
 
 resource "random_password" "fsxadmin" {

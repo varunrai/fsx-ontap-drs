@@ -129,6 +129,6 @@ output "host_backends" {
 }
 
 output "fsx_file_system_ids" {
-  description = "Every lab FSxN file system ID, by key (primary, and secondary when secondary_fs_source_hostnames is set)."
+  description = "Every lab FSxN file system ID, by key (primary, then the additional_file_systems names)."
   value       = { for k, fs in aws_fsx_ontap_file_system.lab : k => fs.id }
 }

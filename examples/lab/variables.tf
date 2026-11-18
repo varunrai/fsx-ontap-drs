@@ -94,14 +94,19 @@ variable "additional_source_hostnames" {
   }
 }
 
-variable "secondary_fs_source_hostnames" {
-  description = "Lab sources (a subset of additional_source_hostnames) whose LUNs live on a second FSx for ONTAP file system, e.g. [\"APP03\"]. Empty (default) builds one file system. A non-empty list adds a second file system with its own SVM, ONTAP secret, security group and orchestrator deployment (name_prefix + \"2\"), the setup the status page shows as several file systems."
-  type        = list(string)
-  default     = []
+variable "additional_file_systems" {
+  description = "More FSx for ONTAP file systems, each with its own lab sources: { <name> = [hostnames] }, e.g. { secondary = [\"APP03\"], third = [\"APP04\", \"APP05\"] }. Every hostname becomes a lab source on that file system (do not repeat it in additional_source_hostnames, which stay on the primary file system). Each file system gets its own SVM, ONTAP secret, security group and orchestrator deployment named name_prefix + its position in the sorted names (2, 3, ...), so the status page shows them as several file systems. Empty (default): one file system."
+  type        = map(list(string))
+  default     = {}
 
   validation {
-    condition     = alltrue([for h in var.secondary_fs_source_hostnames : contains([for a in var.additional_source_hostnames : upper(a)], upper(h))]) && length(distinct([for h in var.secondary_fs_source_hostnames : upper(h)])) == length(var.secondary_fs_source_hostnames)
-    error_message = "secondary_fs_source_hostnames must be distinct and each must also be listed in additional_source_hostnames (the primary source stays on the first file system)."
+    condition     = alltrue([for k, v in var.additional_file_systems : can(regex("^[a-z][a-z0-9]{0,9}$", k)) && k != "primary" && length(v) > 0])
+    error_message = "additional_file_systems names must be 1-10 lowercase letters/digits starting with a letter, not \"primary\", and each needs at least one hostname."
+  }
+
+  validation {
+    condition     = alltrue([for h in flatten(values(var.additional_file_systems)) : can(regex("^[A-Za-z][A-Za-z0-9-]{1,14}$", h))]) && length(distinct([for h in concat([var.source_hostname], var.additional_source_hostnames, flatten(values(var.additional_file_systems))) : upper(h)])) == 1 + length(var.additional_source_hostnames) + length(flatten(values(var.additional_file_systems)))
+    error_message = "additional_file_systems hostnames must be valid NetBIOS names (max 15 chars) and distinct from every other lab source."
   }
 }
 
