@@ -45,8 +45,10 @@ prefix, Lambda and SSM document). The page shows all of them at once:
 
 1. **Tag discovery (default hosted, `--discover` locally).** Each orchestrator Lambda carries the tags
    `drs-fsxn:backend` (the `name_prefix`), `drs-fsxn:fsx-id`, `drs-fsxn:svm`, `drs-fsxn:param-prefix`,
-   `drs-fsxn:automation-doc`, `drs-fsxn:ontap-host` and, when `status_ontap_secret_arn` is set,
-   `drs-fsxn:status-secret-arn`. The module adds them, nothing to do. The page lists functions with the
+   `drs-fsxn:automation-doc`, `drs-fsxn:ontap-host`, the launch setup its hosts are checked against (`drs-fsxn:isolated-sg`,
+   `drs-fsxn:recovery-profile`, `drs-fsxn:post-launch-doc`, `drs-fsxn:dr-subnet`) and, when `status_ontap_secret_arn` is set,
+   `drs-fsxn:status-secret-arn`. The readiness checks use each deployment's own launch setup; a deployment without those
+   tags (deployed before they existed) is checked against the page's own config and shows false drift until it is re-applied. The module adds them, nothing to do. The page lists functions with the
    `drs-fsxn:backend` tag whose name starts with `status_discovery_name_prefix` (default `drs-fsxn`) in its own
    account and region, using the Resource Groups Tagging API (`tag:GetResources`, which returns tag metadata only
    and cannot be scoped to a resource). Results are cached for the readiness TTL. A function missing a required
