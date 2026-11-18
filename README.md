@@ -7,7 +7,7 @@ Disaster recovery drills and recovery for Windows EC2 servers whose **C: drive i
 
 > **Do not modify or skip the reboot-while-isolated step of the post-launch trigger.**
 > In the lab, a drill instance that reached the iSCSI network before this reboot **mounted the production
-> LUNs and corrupted NTFS** (findings L-17 and L-18 in [docs/validation/evidence.md](docs/validation/evidence.md#4-lab-findings)).
+> LUNs and corrupted NTFS** (findings [L-17](docs/validation/evidence.md#l-17) and [L-18](docs/validation/evidence.md#l-18) in [docs/validation/evidence.md](docs/validation/evidence.md#4-lab-findings)).
 > The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
 > still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
 

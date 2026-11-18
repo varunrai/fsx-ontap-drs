@@ -10,7 +10,7 @@ not prices, because prices depend on Region, throughput and storage choices and 
 | AWS DRS | Per replicating source server per hour (billing model *not verified in the lab*; check current pricing), plus the staging area: a replication server instance, staging EBS volumes and snapshots in the DR AZ | lab and production |
 | Drill and recovery instances | EC2 and EBS hours while a drill or recovery runs. An unterminated drill keeps billing | lab and production |
 | NAT gateway | Hourly charge plus per-GB processing for DR-AZ egress to AWS APIs | lab (one NAT in the DR AZ); production uses NAT or endpoints |
-| VPC interface endpoints | Hourly charge per endpoint per AZ plus per-GB; an alternative to NAT (#26) | production option |
+| VPC interface endpoints | Hourly charge per endpoint per AZ plus per-GB; an alternative to NAT ([#26](https://github.com/varunrai/fsx-ontap-drs/issues/26)) | production option |
 | Lambda, SSM, EventBridge, SNS, Secrets Manager, CloudWatch Logs | Small usage-based charges | lab and production |
 | The Windows source instance | EC2 and EBS hours | lab only |
 

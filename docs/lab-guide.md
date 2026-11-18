@@ -81,7 +81,7 @@ LUNs never move, so failback is a recovery in the other direction:
 
 1. Reverse the replication: `aws drs reverse-replication --recovery-instance-id <AZ-B instance>`.
 2. **Reinstall the agent on the AZ-B instance with the boot disk only** (`scripts/install-drs-agent.sh <instance>`)
-   and check that exactly one disk replicates. Otherwise the iSCSI LUNs are replicated too (L-23, G-31).
+   and check that exactly one disk replicates. Otherwise the iSCSI LUNs are replicated too ([L-23](validation/evidence.md#l-23), [G-31](validation/evidence.md#g-31)).
 3. Wait for the recovery snapshots (DRS may keep showing `INITIATING`), point the launch settings at the
    production subnet (`LAUNCH_SUBNET_ID=<prod subnet> scripts/configure-drs.sh`) and start a recovery.
 4. The post-launch action fences the AZ-B instance and rotates the IQN again. If that instance still has iSCSI sessions the fence is a stop, so `allowFenceStop` must be true.
@@ -104,7 +104,7 @@ snapshots DRS made for the lab source, and lists leftovers. Every step tolerates
   and exactly those are deleted.
 - DRS-tagged EBS volumes and snapshots that remain are **listed, never deleted**, unless you pass a purge flag.
   The list covers the whole Region, not only the lab. DRS usually removes an unattached volume itself after a
-  delay (F-9).
+  delay ([F-9](validation/evidence.md#f-9)).
 - `--purge-orphan-snapshots` and `--purge-orphan-volumes` also delete such snapshots and unattached (`available`)
   volumes left by earlier runs. Each does so only when the Region has no DRS source servers and no recovery
   instances, and needs a Region (`--region`, `REGION` or `AWS_REGION`).
@@ -121,15 +121,15 @@ snapshots DRS made for the lab source, and lists leftovers. Every step tolerates
 
 Lessons from the validation runs that matter when you run drills or a recovery.
 
-- **One recovery instance per source server** (L-21). Starting a real recovery ends a running drill; its clones
+- **One recovery instance per source server** ([L-21](validation/evidence.md#l-21)). Starting a real recovery ends a running drill; its clones
   are torn down automatically.
 - **Decide `allowFenceStop` before a real recovery.** A partitioned but running source keeps its ONTAP sessions
-  for about 12 minutes (L-34), so until then the recovery fails closed. Afterwards it rotates the IQN without
+  for about 12 minutes ([L-34](validation/evidence.md#l-34)), so until then the recovery fails closed. Afterwards it rotates the IQN without
   stopping the source, so stop the old source yourself (the status page warns).
-- **Source reboots** put DRS replication into a rescan of about 8 minutes for 35 GiB (L-30). Schedule patching
+- **Source reboots** put DRS replication into a rescan of about 8 minutes for 35 GiB ([L-30](validation/evidence.md#l-30)). Schedule patching
   outside drill windows.
-- **If ONTAP was unreachable** because FSxN had not yet failed over (L-33), re-run the post-launch action once it has.
-- **Change FSxN settings through Terraform variables.** A targeted apply can revert a manual change (L-35).
+- **If ONTAP was unreachable** because FSxN had not yet failed over ([L-33](validation/evidence.md#l-33)), re-run the post-launch action once it has.
+- **Change FSxN settings through Terraform variables.** A targeted apply can revert a manual change ([L-35](validation/evidence.md#l-35)).
 
 ### Fault injection that worked
 
