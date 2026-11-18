@@ -124,8 +124,8 @@ window.Demo = (() => {
     }));
   }
 
-  function prodVolumes() {
-    return Object.entries(HOSTS).filter(([, d]) => !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
+  function prodVolumes(withExtra = false) {
+    return Object.entries(HOSTS).filter(([, d]) => withExtra || !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
       name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used,
       iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
       throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
@@ -222,7 +222,7 @@ window.Demo = (() => {
     const C = mkFs("c", "fsx-web", "drs-fsxn-web", ["10.20.1.47", "10.20.2.89"], 220, 1024, "ok");
     const volFsId = { app01_data: A.id, app01_logs: A.id, sql01_data: A.id, sql01_log: A.id, sql01_tempdb: B.id,
       file01_share: B.id, file01_arch: B.id, web01_data: C.id };
-    const volumes = prodVolumes().map((v) => ({ ...v, fsId: volFsId[v.name] }));
+    const volumes = prodVolumes(true).map((v) => ({ ...v, fsId: volFsId[v.name] }));
     const nowIso = new Date().toISOString();
     const spanning = { lifs: [...A.lifs, ...B.lifs] };
     const sqlSrc = sourceInst("SQL01", spanning, { paths: paths(spanning, true, 1) });

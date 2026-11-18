@@ -75,7 +75,7 @@ class FleetDemoTest(unittest.TestCase):
             "w.Demo.set('fleet');const d=w.Demo.status();"
             "console.log(JSON.stringify({n:d.fileSystems.length,health:d.fileSystems.map(f=>f.health),"
             "keys:d.hosts.map(h=>h.key),fsIds:d.hosts.map(h=>h.fsIds.length),"
-            "vols:d.volumes.every(v=>v.fsId),states:d.hosts.map(h=>h.readiness.state),"
+            "vols:d.volumes.every(v=>v.fsId),perFs:d.fileSystems.map(f=>d.volumes.filter(v=>v.fsId===f.id).length),states:d.hosts.map(h=>h.readiness.state),"
             "default:w.Demo.scenarios[0].id}))")
         out = subprocess.run(["node", "-e", script, os.path.join(WEB, "demo.js")], capture_output=True, text=True, check=True)
         got = json.loads(out.stdout)
@@ -84,6 +84,7 @@ class FleetDemoTest(unittest.TestCase):
         self.assertEqual(len(set(got["keys"])), 4)
         self.assertIn(2, got["fsIds"])  # a host that spans two file systems
         self.assertTrue(got["vols"])
+        self.assertTrue(all(n > 0 for n in got["perFs"]))  # every file system has volumes
         self.assertIn("drift", got["states"])
         self.assertIn("syncing", got["states"])
         self.assertEqual(got["default"], "steady")
