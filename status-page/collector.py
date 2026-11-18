@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import readiness as readiness_mod
+from backends import backend_cfg
 
 DRILL_PREFIX = "drl_"
 DRILL_MARKER = "drs-fsxn-drill"
@@ -774,3 +775,83 @@ def build_status(raw, cfg, now=None):
     return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
             "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
             "readiness": {"counts": counts}}
+
+
+# ------------------------------------------------------------------ several file systems
+def fs_health(fsxn, read_failed):
+    """ok / warn / crit / unknown for one file system box (header chips and group dots)."""
+    if read_failed:
+        return "unknown"
+    cap = fsxn.get("capacity") or {}
+    pct = (cap.get("usedGiB") or 0) / cap["totalGiB"] * 100 if cap.get("totalGiB") else 0
+    if pct >= 85:
+        return "crit"
+    latency = (fsxn.get("metrics") or {}).get("latency") or []
+    if (pct >= 70 or (latency and latency[-1] > 5)
+            or any(n.get("takeover") for n in fsxn.get("nodes") or [])
+            or any(l.get("state") != "up" for l in fsxn.get("lifs") or [])):
+        return "warn"
+    return "ok"
+
+
+def _backend_name(backend):
+    return backend.get("name") or backend.get("fsxId") or "backend"
+
+
+def build_fleet(parts, now=None):
+    """Merge per-backend statuses [(backend, status)] into one status with `fileSystems`.
+
+    A status may carry `readFailed` (its file system could not be read): that file system is `unknown`.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    multi = len(parts) > 1
+    file_systems, hosts, volumes, events, errors, counts = [], [], [], [], [], {}
+    for backend, status in parts:
+        name = _backend_name(backend)
+        fsxn = dict(status.get("fsxn") or {})
+        fsxn["backend"] = name
+        fsxn["health"] = fs_health(fsxn, bool(status.get("readFailed")))
+        file_systems.append(fsxn)
+        for v in status.get("volumes") or []:
+            volumes.append({**v, "fsId": fsxn.get("id")})
+        for h in status.get("hosts") or []:
+            hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fsxn.get("id")]})
+        events.extend(status.get("events") or [])
+        errors.extend(f"[{name}] {e}" if multi else e for e in status.get("errors") or [])
+        for k, n in ((status.get("readiness") or {}).get("counts") or {}).items():
+            counts[k] = counts.get(k, 0) + n
+    first = parts[0][1] if parts else {}
+    events.sort(key=lambda e: e["time"], reverse=True)
+    return {"generatedAt": first.get("generatedAt") or now.isoformat(), "source": "live",
+            "region": first.get("region"), "errors": errors, "fsxn": file_systems[0] if file_systems else None,
+            "fileSystems": file_systems, "volumes": volumes, "hosts": hosts, "events": events[:25],
+            "readiness": {"counts": counts}}
+
+
+def collect(cli_factory, cfg, backends, now=None, readiness_for=None):
+    """One status for several backends: one shared DRS read, then each backend read and built in parallel.
+
+    `cli_factory(backend)` returns the cli for a backend; `readiness_for(backend)` its ReadinessFetcher.
+    One backend failing becomes an unknown file system and an error, never a failed page.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    shared = fetch_shared(cli_factory(backends[0]), backend_cfg(cfg, backends[0]), now)
+
+    def one(backend):
+        bcfg = backend_cfg(cfg, backend)
+        try:
+            raw = fetch_raw(cli_factory(backend), bcfg, now, readiness=readiness_for(backend)
+                            if readiness_for else None, shared=shared)
+            status = build_status(raw, bcfg, now)
+            status["readFailed"] = raw.get("fileSystem") is None or raw.get("volumes") is None
+        except Exception as e:  # noqa: BLE001 - one broken file system must not blank the page
+            status = {"generatedAt": now.isoformat(), "region": cfg.get("region"), "errors": [f"read failed: {e}"],
+                      "fsxn": {"id": backend.get("fsxId"), "svm": backend.get("svm")}, "volumes": [], "hosts": [],
+                      "events": [], "readiness": {"counts": {}}, "readFailed": True}
+        return backend, status
+
+    with ThreadPoolExecutor(max_workers=min(len(backends), MAX_WORKERS)) as pool:
+        parts = list(pool.map(one, backends))
+    out = build_fleet(parts, now)
+    out["errors"] = list(shared.get("errors") or []) + out["errors"]
+    return out
