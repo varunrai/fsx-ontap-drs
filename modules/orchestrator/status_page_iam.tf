@@ -41,6 +41,13 @@ data "aws_iam_policy_document" "status" {
     resources = ["*"]
   }
   statement {
+    # Readiness checks: DRS launch settings and the launch template's default version, per source server.
+    sid       = "LaunchSettingsRead"
+    actions   = ["drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions"]
+    resources = ["*"]
+  }
+
+  statement {
     sid       = "FsxRead"
     actions   = ["fsx:DescribeFileSystems"]
     resources = ["*"]
