@@ -16,8 +16,73 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   per FSxN volume.
 - **The post-launch pipeline** step by step, an **FSxN panel** (capacity, throughput, IOPS, latency, endpoints,
   clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
+- **Several file systems:** one orchestrator deployment per file system, shown together and grouped ([below](#several-file-systems)).
 - **Onboarding & readiness** (second tab, `#readiness`): live `onboard.sh` progress and a standing check that every
   onboarded host is still set up the way onboarding left it ([below](#onboarding-and-readiness)).
+
+## Several file systems
+
+One orchestrator deployment (`modules/orchestrator`) manages one FSx for ONTAP file system, so a **backend** is one
+deployment and several file systems are several deployments (each with its own `name_prefix`, so its own parameter
+prefix, Lambda and SSM document). The page shows all of them at once:
+
+- **Header:** `region · N file systems` and a chip per file system (health dot, % full) that filters the host list.
+  With one file system there are no chips and the page looks as it always did.
+- **Host list:** one collapsible group per file system (shared ones with several hosts first, then dedicated ones).
+  A host is listed under the file system whose deployment holds its record. A host whose volumes are on two file
+  systems would show under the second one as a ghost row ("spans 2 FS"); today no deployment produces that (see the
+  limit below), the demo scenario ⑦ shows it.
+- **Diagram:** one FSxN box per file system the selected host uses, with that host's volumes; the other hosts'
+  volumes on the same file system are summarised as a count, not drawn.
+- **Storage panel:** one panel per file system, open for the selected host's file systems and collapsed to a one-line
+  summary (capacity, IOPS, latency, volumes, warning) for the others.
+- **Readiness tab:** the matrix is grouped by file system. Hosts are addressed by `<backend>/<hostname>`, so two
+  deployments that both have an `APP01` do not clash (`?host=` accepts that key or a plain hostname).
+- **A failing file system** (unreachable ONTAP, a failed read) goes `unknown` and its hosts' storage checks go
+  `unknown`; the others render normally and `errors` names the backend.
+
+### How backends are defined
+
+1. **Tag discovery (default hosted, `--discover` locally).** Each orchestrator Lambda carries the tags
+   `drs-fsxn:backend` (the `name_prefix`), `drs-fsxn:fsx-id`, `drs-fsxn:svm`, `drs-fsxn:param-prefix`,
+   `drs-fsxn:automation-doc`, `drs-fsxn:ontap-host` and, when `status_ontap_secret_arn` is set,
+   `drs-fsxn:status-secret-arn`. The module adds them, nothing to do. The page lists functions with the
+   `drs-fsxn:backend` tag whose name starts with `status_discovery_name_prefix` (default `drs-fsxn`) in its own
+   account and region, using the Resource Groups Tagging API (`tag:GetResources`, which returns tag metadata only
+   and cannot be scoped to a resource). Results are cached for the readiness TTL. A function missing a required
+   tag is skipped and reported in `errors`. Deployments whose `name_prefix` does not start with the discovery
+   prefix are not discovered.
+2. **Explicit list.** Local: `--backend name=a,function=F,fsx-id=fs-...,svm=S,prefix=/p,doc=D` (repeat per file
+   system) or `--backends-file backends.json` (a JSON list with `name`, `function`, `fsxId`, `svm`, `paramPrefix`,
+   `automationDoc`). An explicit list wins over discovery. Hosted: the single-backend keys of `STATUS_CONFIG` are
+   the primary backend; `discover: false` turns discovery off.
+
+The existing single-backend flags and config keys keep working and are read as one backend.
+
+### Hosted page: what the other file systems need
+
+The hosted Lambda reads ONTAP itself (it does not invoke an orchestrator), so each discovered backend needs:
+
+- its `drs-fsxn:ontap-host` and `drs-fsxn:status-secret-arn` tags (set `status_ontap_host` and
+  `status_ontap_secret_arn` on that deployment); a backend without them is skipped and listed in `errors`;
+- the ARN of that read-only secret in `status_discovery_secret_arns` on the status page's deployment. A tag value is
+  not trusted to grant secret access, so the operator lists them. The role's `secretsmanager:GetSecretValue` is the
+  own secret plus that list, nothing else;
+- network reach: the other file system's security group must allow 443 from the status Lambda's security group.
+  Not managed by this module.
+
+The status role also gets `tag:GetResources` and `ssm:GetParametersByPath` under `/<status_discovery_name_prefix>*`.
+It still has no `lambda:Invoke*`. Risk accepted: anyone who can create a Lambda named `<prefix>*` with the tags gets
+its parameters read by the page; the page only reads.
+
+### Limits
+
+- A host lives on one file system today (its record, igroup and consistency group belong to one deployment), so the
+  "spans 2 FS" case renders but has no data source until the orchestrator can attach LUNs from two file systems.
+- Cost: N file systems cost N times the per-deployment reads (one CloudWatch call, one ONTAP bundle, one
+  launch-settings sweep each), all cached and run in parallel. The DRS reads are shared. If it ever matters,
+  the fallback is to poll only the open panels.
+- Not validated live with a second deployment (only unit tests, the demo scenario and a single-file-system run).
 
 ## Onboarding and readiness
 
@@ -93,7 +158,7 @@ python3 status-page/server.py --demo     # simulated scenarios, no AWS needed: h
 python3 status-page/server.py            # live, using your AWS credentials
 ```
 
-Demo mode serves simulated scenarios (steady state, drill, recovery, failback, incident). Add `&tour` to the URL to
+Demo mode serves simulated scenarios (steady state, drill, recovery, failback, incident, onboarding, several file systems). Add `&tour` to the URL to
 cycle through them or `&scenario=...` to pick one.
 
 Live mode reads its settings from the Terraform outputs in `--tf-dir` (default `examples/lab`; use
@@ -210,10 +275,11 @@ Not tested: behaviour during an FSxN failover, timing on large clusters, and oth
 ### What the role can do
 
 The status role is read-only, and `scripts/tests/test_status_page_iam.sh` guards its action list: DRS describe
-calls, `ssm:GetParametersByPath` (under the parameter prefix only), SSM Automation describe and get calls, EC2
+calls, `ssm:GetParametersByPath` (under the parameter prefix and `/<status_discovery_name_prefix>*`), SSM Automation describe and get calls, EC2
 describe calls for instances, volumes and subnets, the readiness reads `drs:GetLaunchConfiguration`,
-`drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, and
-`secretsmanager:GetSecretValue` on the status secret only. It also carries the AWS-managed
+`drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`,
+`tag:GetResources` (discovery of other deployments) and `secretsmanager:GetSecretValue` on the status secret plus
+`status_discovery_secret_arns` only. It also carries the AWS-managed
 `AWSLambdaVPCAccessExecutionRole`. It has no `lambda:Invoke*`, so the hosted page cannot run any orchestrator action.
 
 ### What redaction masks

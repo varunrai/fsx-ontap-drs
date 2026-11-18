@@ -71,6 +71,7 @@ resource "aws_lambda_function" "status" {
       STATUS_CONFIG = jsonencode({
         region        = local.region
         fsxId         = var.fsxn_file_system_id
+        backendName   = var.name_prefix
         svm           = var.svm_name
         paramPrefix   = local.param_prefix
         automationDoc = aws_ssm_document.attach_luns.name

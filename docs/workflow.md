@@ -72,7 +72,7 @@ Deployed by both examples.
 | [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
 | [security.tf](../modules/orchestrator/security.tf) | `dr-isolated`, `drill-iscsi` and Lambda security groups, plus ingress rules on your FSxN security group | Isolated: outbound HTTPS only, the launch default. Drill-iscsi: outbound 3260 to FSxN only. On FSxN: 3260 from the drill and recovery groups, 443 from the Lambda. |
 | [iam.tf](../modules/orchestrator/iam.tf) | Roles for the Lambda, the Automation and recovery instances; an operator policy | The Lambda can stop only instances tagged `drs-fsxn:host` and tag only DRS-managed ones. The recovery profile lets an instance start `AttachLuns`. |
-| [status_page.tf](../modules/orchestrator/status_page.tf) | Status Lambda and Function URL (off by default) | Optional hosted read-only status page with redacted data. See [status-page.md](./status-page.md). |
+| [status_page.tf](../modules/orchestrator/status_page.tf) | Status Lambda and Function URL (off by default) | Optional hosted read-only status page with redacted data. Also tags the orchestrator function (`drs-fsxn:*`) so one status page can find and show several file systems. See [status-page.md](./status-page.md). |
 | [outputs.tf](../modules/orchestrator/outputs.tf) | Function name, prefix, document names, security group ids, instance profile, DR subnet | The scripts read these through `terraform output`. |
 
 ### Lab additions: `examples/lab`

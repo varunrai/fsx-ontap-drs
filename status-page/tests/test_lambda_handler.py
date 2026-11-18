@@ -285,6 +285,12 @@ class LambdaEntryTest(unittest.TestCase):
         self.assertEqual(len(status["fileSystems"]), 2)
         self.assertEqual(seen, [("10.0.0.2", "arn:fake-b")])
 
+    def test_primary_backend_is_named_by_the_config(self):
+        cfg = dict(json.loads(self.ENV["STATUS_CONFIG"]), backendName="drs-fsxn-main")
+        status, _ = self._produce(dict(self.ENV, STATUS_CONFIG=json.dumps(cfg)), ([], []))
+        self.assertEqual(status["fileSystems"][0]["backend"], "drs-fsxn-main")
+        self.assertEqual(status["hosts"], [])
+
     def test_discovered_backend_without_host_or_secret_is_an_error_and_skipped(self):
         extra = {"name": "drs-fsxn-b", "function": "drs-fsxn-b", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "s",
                  "paramPrefix": "/b", "automationDoc": "d"}

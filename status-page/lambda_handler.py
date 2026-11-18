@@ -160,6 +160,7 @@ def _build_from_env():
     cfg = {
         "region": raw["region"],
         "fsxId": raw["fsxId"],
+        "backendName": raw.get("backendName"),  # the primary backend's name (the deployment's name_prefix)
         "svm": raw["svm"],
         "paramPrefix": str(raw["paramPrefix"]).rstrip("/"),
         "automationDoc": raw.get("automationDoc") or "",
