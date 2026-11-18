@@ -162,6 +162,10 @@ window.Demo = (() => {
     updatedAt: iso(daysAgo * 86400), error: null, stale: false });
   const fix = (h, script) => `DRS_FSXN_HOST=${h} DRS_FSXN_SRC=${HOSTS[h]?.src || "i-03333333333333333"} scripts/${script}`;
   function readinessFor(h, state) {
+    if (state === "drill") {
+      return readiness("drilling", { lastDrill: { status: "running", text: "drill in progress: running the post-launch action (attaching the LUNs), 6 min elapsed, about 22 min left (usually about 28 min in all)",
+        progress: { pct: null, etaMinutes: 22, phase: "running the post-launch action (attaching the LUNs)", elapsedMinutes: 6 } } }, done(9));
+    }
     if (state === "recovered" || state === "failback") {
       return readiness("failed-over", Object.fromEntries(RD_NA.map((id) => [id, { status: "na", text: "host is failed over" }])), done(9));
     }

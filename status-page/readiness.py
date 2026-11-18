@@ -20,6 +20,9 @@ _STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
          "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5}
 # while failed over, these describe the old direction and are expected to differ
 _NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+# A lab drill takes about 28 minutes: DRS conversion ~15, boot ~5, trigger and reboot ~5, attach ~2.5 (L-29).
+DRILL_TYPICAL_MINUTES = 28
+DRILL_STALE_HOURS = 6  # a drill job still "started" after this long is not treated as active
 ACTION_NAME = "FSxN attach LUNs"
 TAG_KEY = "drs-fsxn:host"
 LAG_WARN_SECONDS = 300
@@ -244,6 +247,38 @@ def _post_launch(actions, cfg, fix):
     return _c("postLaunch", "pass", f"runs {doc}")
 
 
+def active_drill(jobs, sid, now):
+    """The DRS drill job for this source server that has started but not finished, as
+    {jobId, status, launchStatus, phase, startedAt, elapsedMinutes}, or None."""
+    best = None
+    for j in jobs or []:
+        if j.get("initiatedBy") != "START_DRILL" or j.get("status") not in ("STARTED", "PENDING"):
+            continue
+        srv = next((x for x in j.get("participatingServers") or [] if x.get("sourceServerID") == sid), None)
+        started = _time(j.get("creationDateTime"))
+        if srv is None or started is None or not sid:
+            continue
+        elapsed = (now - started).total_seconds()
+        if elapsed < 0 or elapsed > DRILL_STALE_HOURS * 3600:
+            continue
+        launch = srv.get("launchStatus")
+        runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
+        if launch == "PENDING":
+            phase = "DRS is converting the replicated disk"
+        elif launch == "IN_PROGRESS":
+            phase = "launching the drill instance"
+        elif launch == "LAUNCHED":
+            phase = ("running the post-launch action (attaching the LUNs)" if any(r.get("status") != "SUCCEEDED" for r in runs)
+                     else "finishing the drill")
+        else:
+            phase = "starting the drill"
+        cur = {"jobId": j.get("jobID"), "status": j.get("status"), "launchStatus": launch, "phase": phase,
+               "startedAt": j.get("creationDateTime"), "elapsedMinutes": int(elapsed // 60)}
+        if best is None or elapsed < best["elapsedMinutes"] * 60:
+            best = cur
+    return best
+
+
 def _job_ok(job, sid):
     srv = next((s for s in job.get("participatingServers") or [] if s.get("sourceServerID") == sid), {})
     runs = (srv.get("launchActionsStatus") or {}).get("runs") or []
@@ -252,6 +287,14 @@ def _job_ok(job, sid):
 
 def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     sid = (ss or {}).get("sourceServerID")
+    live = active_drill(jobs, sid, now)
+    if live:  # a drill that has started but not finished: not "not drilled", and not the previous result
+        eta = DRILL_TYPICAL_MINUTES - live["elapsedMinutes"]
+        eta = eta if eta > 0 else None
+        text = f"drill in progress: {live['phase']}, {live['elapsedMinutes']} min elapsed" + (
+            f", about {eta} min left (usually about {DRILL_TYPICAL_MINUTES} min in all)" if eta else "")
+        return _c("lastDrill", "running", text, progress={"pct": None, "etaMinutes": eta, "phase": live["phase"],
+                                                          "elapsedMinutes": live["elapsedMinutes"]})
     drills = [j for j in jobs or [] if j.get("initiatedBy") == "START_DRILL" and j.get("status") == "COMPLETED"
               and _time(j.get("creationDateTime"))
               and any(s.get("sourceServerID") == sid for s in j.get("participatingServers") or [])]
@@ -337,8 +380,10 @@ def evaluate(inp, cfg, now):
         state = "warn"
     elif "crit" in statuses:
         state = "drift"
-    elif "running" in statuses:  # replication still initial-syncing or catching up: expected, not a warning
-        state = "syncing"
+    elif any(c["id"] == "replication" and c["status"] == "running" for c in checks):
+        state = "syncing"  # replication still initial-syncing or catching up: expected, not a warning
+    elif "running" in statuses:  # a drill that has started but not finished
+        state = "drilling"
     elif statuses & {"warn", "unknown"}:
         state = "warn"
     elif "untested" in statuses:  # everything is configured correctly, but no drill has proven it yet

@@ -49,8 +49,8 @@
   };
 
   // ------------------------------------------------------------ readiness (Onboarding & readiness tab)
-  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", syncing: "syncing", untested: "not drilled", failed: "failed", "failed-over": "failed over" };
-  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, syncing: 3, warn: 4, untested: 5, ready: 6, "failed-over": 7 };
+  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", syncing: "syncing", drilling: "drilling", untested: "not drilled", failed: "failed", "failed-over": "failed over" };
+  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, syncing: 3, drilling: 3, warn: 4, untested: 5, ready: 6, "failed-over": 7 };
   const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", untested: "○", na: "–" };
   const GLYPH_CLS = { unknown: "warn" };
   const WORST = ["crit", "warn", "unknown", "running", "pending", "untested", "pass", "na"];
@@ -66,8 +66,10 @@
     const r = h.readiness;
     if (!r) return "";
     const sync = r.checks.find((c) => c.id === "replication" && c.status === "running")?.progress;
+    const drillMin = r.checks.find((c) => c.id === "lastDrill" && c.status === "running")?.progress?.elapsedMinutes;
     const txt = r.state === "onboarding" ? `onboarding ${r.progress?.step ?? "?"}/4`
-      : r.state === "syncing" ? `syncing${sync?.pct != null ? ` ${sync.pct}%` : ""}` : RD_LABEL[r.state] || r.state;
+      : r.state === "syncing" ? `syncing${sync?.pct != null ? ` ${sync.pct}%` : ""}`
+      : r.state === "drilling" ? `drilling${drillMin != null ? ` ${drillMin} min` : ""}` : RD_LABEL[r.state] || r.state;
     return ` <span class="chip rd rd-${esc(r.state)}" title="readiness">${esc(txt)}</span>`;
   }
 
@@ -243,7 +245,8 @@
       <span class="chip st-${host.state}">${STATE_LABEL[host.state] || host.state}</span>
       <span class="meta">IQN ${esc(host.iqn)}</span>
       <span class="meta">prod ${esc(prod?.instanceId || "—")}</span>
-      ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}`;
+      ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}
+      ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`;
 
     const vols = hostVolumes(d, host);
     const sig = JSON.stringify([host.hostname, host.state, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,

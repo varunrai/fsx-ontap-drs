@@ -32,6 +32,15 @@ def drill_job(days_ago, ok=True, sid=SID):
                                       "launchActionsStatus": {"runs": [{"status": "SUCCEEDED" if ok else "FAILED"}]}}]}
 
 
+def running_drill(minutes_ago, launch="PENDING", runs=None, sid=SID):
+    """A DRS drill job that has not completed yet (what DRS returns while it converts, boots and runs actions)."""
+    srv = {"sourceServerID": sid, "launchStatus": launch}
+    if runs is not None:
+        srv["launchActionsStatus"] = {"runs": [{"status": r} for r in runs]}
+    return {"jobID": "drsjob-0eeeeeeeeeeeeeeee", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "STARTED",
+            "creationDateTime": iso(dt.timedelta(minutes=minutes_ago)), "participatingServers": [srv]}
+
+
 def progress(status="done", step=4, updated=dt.timedelta(minutes=1), pf="pass"):
     return {"v": 1, "host": "APP01", "instanceId": SRC, "status": status, "step": step,
             "stepName": ["preflight", "agent", "record", "launch"][step - 1],
@@ -209,6 +218,48 @@ class ReadinessTest(unittest.TestCase):
             inp = ready_inputs()
             inp["drillJobs"] = jobs
             self.assertEqual(check(run(inp), "lastDrill")["status"], want, jobs)
+
+    def test_drill_in_progress_is_running_with_phase_and_elapsed(self):
+        """A drill that has started but not finished: not 'not drilled', not the old result."""
+        cases = (("PENDING", None, "converting"), ("IN_PROGRESS", None, "launching"),
+                 ("LAUNCHED", ["IN_PROGRESS"], "post-launch"))
+        for launch, runs, word in cases:
+            inp = ready_inputs()
+            inp["drillJobs"] = [drill_job(3), running_drill(15, launch, runs)]  # an older success must not hide it
+            res = run(inp)
+            c = check(res, "lastDrill")
+            self.assertEqual(c["status"], "running", launch)
+            self.assertIn(word, c["text"])
+            self.assertIn("15 min elapsed", c["text"])
+            self.assertEqual(c["progress"]["elapsedMinutes"], 15)
+            self.assertEqual(c["progress"]["etaMinutes"], 13)  # a typical drill takes about 28 min
+            self.assertEqual(res["state"], "drilling")
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(40)]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "running")
+        self.assertNotIn("left", c["text"])  # slower than usual: no countdown
+
+    def test_drill_running_for_a_never_drilled_host_is_not_untested(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "running")
+
+    def test_other_servers_and_stale_drill_jobs_are_ignored(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5, sid="s-0ffffffffffffffff")]
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "untested")
+        inp["drillJobs"] = [running_drill(60 * 7)]  # stuck for 7 hours: not an active drill
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "untested")
+
+    def test_syncing_outranks_drilling_and_a_crit_outranks_both(self):
+        inp = self.sync_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        self.assertEqual(run(inp)["state"], "syncing")
+        inp = ready_inputs()
+        inp["drillJobs"] = [running_drill(5)]
+        inp["launchTemplate"]["MetadataOptions"] = {"HttpTokens": "optional"}
+        self.assertEqual(run(inp)["state"], "drift")
 
     def test_never_drilled_is_untested_not_a_warning(self):
         """A host that has never been drilled is unproven, not wrong: its own state, with the command to start."""

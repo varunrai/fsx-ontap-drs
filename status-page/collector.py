@@ -612,12 +612,14 @@ def build_status(raw, cfg, now=None):
         } if ss else None
 
         live = [i for i in instances if i["state"] in LIVE_STATES]
+        # a drill is "started" in DRS for ~15 min (disk conversion) before its instance exists
+        drill_job = readiness_mod.active_drill(raw.get("jobs"), (ss or {}).get("sourceServerID"), now)
         prod_role = members.get(prod_id)
         if replication and direction == "failback":
             state = "failback"
         elif prod_role == "recovery":
             state = "recovered"
-        elif any(i["role"] == "drill" for i in live):
+        elif any(i["role"] == "drill" for i in live) or drill_job:
             state = "drill"
         elif not ss:
             state = "unprotected"
@@ -683,7 +685,7 @@ def build_status(raw, cfg, now=None):
             # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
             "volumes": sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]}),
             "driveLetters": rec.get("volumes") or {},
-            "replication": replication, "instances": instances, "readiness": host_readiness,
+            "replication": replication, "instances": instances, "drillJob": drill_job, "readiness": host_readiness,
         })
 
     # ---- events

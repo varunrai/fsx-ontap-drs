@@ -90,6 +90,7 @@ main {
 .stage-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .stage-head .title { font: 700 18px var(--mono); }
 .stage-head .meta { color: var(--dim); font: 11px var(--mono); }
+.stage-head .meta.drilljob { color: var(--violet); border: 1px solid #a78bfa66; border-radius: 99px; padding: 1px 8px; }
 #arch { width: 100%; height: auto; display: block; margin-top: 6px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 11px; margin-top: 4px; }
 .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
@@ -305,7 +306,7 @@ table.rd-matrix { border-collapse: collapse; width: 100%; font-size: 12px; min-w
 .rd-matrix tbody tr:hover, .rd-matrix tbody tr:focus-visible { background: #0f1a2e; outline: none; }
 .rd-matrix tbody tr.sel { background: #22d3ee10; box-shadow: inset 3px 0 0 var(--cyan); }
 .chip.rd { margin-left: 6px; }
-.rd-syncing { color: var(--cyan); } .rd-untested { color: var(--violet); }
+.rd-syncing, .rd-drilling { color: var(--cyan); } .rd-untested { color: var(--violet); }
 .rd-ready { color: var(--green); } .rd-warn { color: var(--amber); } .rd-drift, .rd-failed { color: var(--red); }
 .rd-onboarding { color: var(--cyan); } .rd-failed-over { color: var(--dim); }
 .rd-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
