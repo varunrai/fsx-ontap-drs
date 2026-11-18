@@ -34,8 +34,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=17", html)
-        self.assertNotIn("?v=16", html)
+            self.assertIn(f"{name}?v=18", html)
+        self.assertNotIn("?v=17", html)
 
     def test_chip_container_starts_hidden_and_stays_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -47,6 +47,18 @@ class SeveralFileSystemsTest(unittest.TestCase):
         for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsChips", 'p.set("fs"', 'params.get("fs")',
                        "hk(h)", "volFs("):
             self.assertIn(needle, js)
+
+    def test_header_picker(self):
+        html, css, js = read("index.html"), read("style.css"), read("app.js")
+        self.assertRegex(html, r'id="fs-picker"[^>]*\bhidden\b')
+        self.assertRegex(css, r"\.fs-picker\[hidden\]\s*\{[^}]*display\s*:\s*none")
+        self.assertRegex(html, r'id="fs-q"[^>]*role="combobox"')
+        self.assertIn('role="listbox"', html)
+        for needle in ("needsAttention", "FS_PROBLEM_CHIPS", "openPicker", "closePicker", "ArrowDown", "Escape",
+                       "aria-activedescendant", "el._html === html", "fsFitKey"):
+            self.assertIn(needle, js)
+        for cls in (".fspill", ".fs-more", ".fsopt"):
+            self.assertIn(cls, css)
 
     def test_group_chip_and_panel_styles_exist(self):
         css = read("style.css")
@@ -88,6 +100,21 @@ class FleetDemoTest(unittest.TestCase):
         self.assertIn("drift", got["states"])
         self.assertIn("syncing", got["states"])
         self.assertEqual(got["default"], "steady")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_many_file_systems_payload(self):
+        script = (
+            "const vm=require('vm'),fs=require('fs');const w={};"
+            "vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{window:w,Date,Math,console});"
+            "w.Demo.set('fleetmany');const d=w.Demo.status();"
+            "console.log(JSON.stringify({n:d.fileSystems.length,ids:new Set(d.fileSystems.map(f=>f.id)).size,"
+            "health:d.fileSystems.map(f=>f.health),hosts:d.hosts.length}))")
+        out = subprocess.run(["node", "-e", script, os.path.join(WEB, "demo.js")], capture_output=True, text=True, check=True)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["n"], 8)
+        self.assertEqual(got["ids"], 8)
+        self.assertIn("unknown", got["health"])
+        self.assertEqual(got["hosts"], 4)
 
 
 if __name__ == "__main__":

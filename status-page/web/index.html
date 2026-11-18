@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DRS × FSxN · DR Status</title>
-  <link rel="stylesheet" href="style.css?v=17">
+  <link rel="stylesheet" href="style.css?v=18">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322d3ee'/></svg>">
 </head>
 <body>
@@ -13,6 +13,11 @@
     <span id="mode" class="pill"></span>
     <span id="region" class="dim mono"></span>
     <span id="fs-chips" class="fs-chips" role="group" aria-label="File systems" hidden></span>
+    <div id="fs-picker" class="fs-picker" hidden>
+      <input id="fs-q" type="search" placeholder="filter file systems…" autocomplete="off" spellcheck="false"
+        role="combobox" aria-label="Filter file systems" aria-controls="fs-list" aria-expanded="true" aria-autocomplete="list">
+      <ul id="fs-list" role="listbox" aria-label="File systems"></ul>
+    </div>
     <nav class="tabs" role="tablist" aria-label="Views">
       <a href="#status" id="tab-status" role="tab">DR status</a>
       <a href="#readiness" id="tab-readiness" role="tab">Onboarding &amp; readiness <span id="rd-count"></span></a>
@@ -56,7 +61,7 @@
     <section class="panel rd-panel" id="rd-detail"></section>
   </main>
   <div id="tip" role="tooltip"></div>
-  <script src="demo.js?v=17"></script>
-  <script src="app.js?v=17"></script>
+  <script src="demo.js?v=18"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

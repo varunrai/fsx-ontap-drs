@@ -350,6 +350,28 @@ button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outlin
   font: 600 11px var(--mono); cursor: pointer; }
 .fsc.on { border-color: var(--cyan); box-shadow: 0 0 0 1px #22d3ee44; }
 .fsc b { color: var(--dim); font-weight: 600; }
+.fsc:hover, .fsc:focus-visible { border-color: var(--cyan); outline: none; }
+.fsc .x { color: var(--dim); margin-left: 2px; }
+.fs-chips { flex-wrap: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.fs-chips .fsc { white-space: nowrap; flex: none; }
+.fspill .caret, .fs-more { color: var(--dim); }
+.fs-picker { position: fixed; z-index: 20; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 12px 32px #000a; padding: 8px; }
+.fs-picker[hidden] { display: none; }
+.fs-picker input { width: 100%; background: #050a14; color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 8px; font: 12px var(--mono); }
+.fs-picker input:focus { border-color: var(--cyan); outline: none; }
+.fs-picker ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: min(360px, 60vh); overflow-y: auto; }
+.fsopt { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
+  padding: 6px 8px; border-radius: 6px; cursor: pointer; font: 12px var(--mono); }
+.fsopt .fsdot { margin: 0; }
+.fsopt .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fsopt.on .n { color: var(--cyan); font-weight: 700; }
+.fsopt .s, .fsopt .c { color: var(--dim); white-space: nowrap; }
+.fsopt .s.warn, .fsopt .s.full { color: var(--amber); } .fsopt .s.crit { color: var(--red); }
+.fsopt:hover, .fsopt.act { background: var(--panel2); }
+.fsopt.empty { display: block; color: var(--dim); cursor: default; }
+@media (max-width: 700px) { .fs-chips .fsc:not(.fspill):not(.on) { display: none; } }
 .fsdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--dim); vertical-align: middle; }
 .fsdot.ok { background: var(--green); } .fsdot.warn { background: var(--amber); } .fsdot.crit { background: var(--red); }
 .fsdot.unknown { background: transparent; border: 1px solid var(--dim); }
