@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DRS × FSxN · DR Status</title>
-  <link rel="stylesheet" href="style.css?v=17">
+  <link rel="stylesheet" href="style.css?v=20">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322d3ee'/></svg>">
 </head>
 <body>
@@ -12,7 +12,6 @@
     <div class="brand">◈ DRS <b>×</b> FSxN <small>Disaster Recovery Status</small></div>
     <span id="mode" class="pill"></span>
     <span id="region" class="dim mono"></span>
-    <span id="fs-chips" class="fs-chips" role="group" aria-label="File systems" hidden></span>
     <nav class="tabs" role="tablist" aria-label="Views">
       <a href="#status" id="tab-status" role="tab">DR status</a>
       <a href="#readiness" id="tab-readiness" role="tab">Onboarding &amp; readiness <span id="rd-count"></span></a>
@@ -26,7 +25,7 @@
   </header>
   <div id="banner"></div>
   <main id="view-status">
-    <section id="hosts" class="panel"><h3>Protected hosts</h3><div class="list-wrap" id="host-list"></div></section>
+    <section id="hosts" class="panel"><h3>Protected hosts</h3><div id="fs-filter" class="fsf" hidden></div><div class="list-wrap" id="host-list"></div></section>
     <section id="stage" class="panel">
       <div class="stage-head" id="stage-head"></div>
       <svg id="arch" viewBox="0 0 1000 640" role="img" aria-label="Architecture diagram"></svg>
@@ -56,7 +55,7 @@
     <section class="panel rd-panel" id="rd-detail"></section>
   </main>
   <div id="tip" role="tooltip"></div>
-  <script src="demo.js?v=17"></script>
-  <script src="app.js?v=17"></script>
+  <script src="demo.js?v=20"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>

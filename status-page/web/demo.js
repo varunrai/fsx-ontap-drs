@@ -37,6 +37,7 @@ window.Demo = (() => {
     { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
     { id: "fleet", title: "⑦ Several file systems", dur: 40 },
+    { id: "fleetmany", title: "⑧ Many file systems (header)", dur: 30 },
   ];
   let cur = "steady", t0 = Date.now(), touring = false;
   const listeners = [];
@@ -206,7 +207,7 @@ window.Demo = (() => {
   // ---------------------------------------------------------------- scenarios
   // Scenario 7: three file systems, one deployment each. Shared (APP01, SQL01), dedicated and nearly full (FILE01),
   // dedicated (WEB01, still syncing). SQL01 keeps its tempdb on the second file system: the "spans 2 FS" case.
-  function buildFleet() {
+  function buildFleet(many) {
     const mkFs = (c, name, backend, ips, used, total, health) => {
       const fs = fsxnBase();
       const id = `fs-0${c.repeat(16)}`, node = `FsxId0${c.repeat(12)}`;
@@ -248,14 +249,23 @@ window.Demo = (() => {
       { time: iso(600), level: "info", text: "WEB01: onboard.sh finished, initial DRS sync running" },
       { time: iso(86400 * 0.9), level: "info", text: "DRS drill job drsjob-5c1 (user) completed" },
     ];
-    const out = { generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn: A, fileSystems: [A, B, C],
+    // ⑧: five more file systems without hosts, to show the problems-first header (one unreachable, one nearly full)
+    const extra = many ? [
+      mkFs("d", "fsx-archive", "drs-fsxn-archive", ["10.20.1.48", "10.20.2.90"], 880, 2048, "ok"),
+      mkFs("e", "fsx-logs", "drs-fsxn-logs", ["10.20.1.49", "10.20.2.91"], 940, 1024, "warn"),
+      mkFs("f", "fsx-dr3", "drs-fsxn-dr3", ["10.20.1.50", "10.20.2.92"], 0, 1024, "unknown"),
+      mkFs("1", "fsx-analytics", "drs-fsxn-analytics", ["10.20.1.51", "10.20.2.93"], 300, 4096, "ok"),
+      mkFs("2", "fsx-home", "drs-fsxn-home", ["10.20.1.52", "10.20.2.94"], 410, 2048, "ok"),
+    ] : [];
+    const out = { generatedAt: nowIso, source: "demo", region: "ap-southeast-1",
+      errors: many ? ["drs-fsxn-dr3: ONTAP unreachable (demo)"] : [], fsxn: A, fileSystems: [A, B, C, ...extra],
       volumes, hosts, events };
     out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };
     return out;
   }
 
   function build(id, t) {
-    if (id === "fleet") return buildFleet();
+    if (id === "fleet" || id === "fleetmany") return buildFleet(id === "fleetmany");
     const fsxn = fsxnBase();
     let volumes = prodVolumes();
     const events = [

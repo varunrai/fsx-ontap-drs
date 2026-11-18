@@ -26,8 +26,12 @@ One orchestrator deployment (`modules/orchestrator`) manages one FSx for ONTAP f
 deployment and several file systems are several deployments (each with its own `name_prefix`, so its own parameter
 prefix, Lambda and SSM document). The page shows all of them at once:
 
-- **Header:** `region · N file systems` and a chip per file system (health dot, % full) that filters the host list.
-  With one file system there are no chips and the page looks as it always did.
+- **File-system filter** (top of the Protected hosts panel, DR status tab): a heat strip with one cell per file system
+  (colour = health, fill = capacity used, hatched = no data; hover for name, % and hosts) and a checklist worst first
+  (health, fill bar, host count; scrolls, with a search box from 7 file systems). Select one or several file systems
+  by clicking a cell or a row; **All** and **Clear** show every file system, **Problems** selects the ones that are not
+  `ok` or are at least 85 % full. No selection means all. The selection is kept in `?fs=a,b`. With one file system
+  there is no filter and the page looks as it always did.
 - **Host list:** one collapsible group per file system (shared ones with several hosts first, then dedicated ones).
   A host is listed under the file system whose deployment holds its record. A host whose volumes are on two file
   systems would show under the second one as a ghost row ("spans 2 FS"); today no deployment produces that (see the
