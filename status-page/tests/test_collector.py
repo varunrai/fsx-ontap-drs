@@ -470,6 +470,19 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
         self.assertEqual(st["readiness"]["counts"], {"syncing": 1})
 
+    def test_drill_waiting_for_the_post_launch_action_is_not_a_failure(self):
+        """Live-lab bug: the job is COMPLETED at launch; the page said 'failed' while DRS had not started the action."""
+        raw = base_raw()
+        raw["jobs"] = [{"jobID": "drsjob-0eeeeeeeeeeeeeeee", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
+                        "creationDateTime": "2025-01-10T11:30:00Z", "endDateTime": "2025-01-10T11:50:00Z",
+                        "participatingServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "launchStatus": "LAUNCHED",
+                                                  "launchActionsStatus": {"runs": [{"action": {"name": "FSxN attach LUNs"}}]}}]}]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "drilling")
+        self.assertEqual(host["drillJob"]["launchStatus"], "LAUNCHED")
+        self.assertIn("SSM agent", host["drillJob"]["phase"])
+        self.assertFalse(any("failed" in a["text"] for a in host["alerts"]), host["alerts"])
+
     def test_drill_job_in_progress_before_the_instance_exists(self):
         """The first ~15 min of a drill are DRS converting the disk: no drill instance yet, but the job is running."""
         raw = base_raw()
