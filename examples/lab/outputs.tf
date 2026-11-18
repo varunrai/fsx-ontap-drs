@@ -10,12 +10,17 @@ output "vpc_id" {
 
 output "source_instance_id" {
   description = "Lab source server instance ID."
-  value       = aws_instance.source.id
+  value       = aws_instance.source[local.primary_source].id
 }
 
 output "source_hostname" {
   description = "Lab source server hostname."
   value       = upper(var.source_hostname)
+}
+
+output "sources" {
+  description = "Every lab source server: upper-case hostname -> instance ID (the primary is source_hostname)."
+  value       = { for h, i in aws_instance.source : h => i.id }
 }
 
 output "dr_subnet_id" {
@@ -70,7 +75,7 @@ output "svm_name" {
 
 output "lab_volumes" {
   description = "FSxN volumes created for the lab LUNs."
-  value       = keys(var.lab_volumes)
+  value       = keys(local.lab_volumes)
 }
 
 output "param_prefix" {

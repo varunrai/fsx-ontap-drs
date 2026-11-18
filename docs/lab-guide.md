@@ -34,6 +34,9 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
 - `region`: defaults to `ap-southeast-1`.
 - `extra_tags`: the governance tags your account requires on all resources. Use it where governance stops or
   deletes untagged instances, for example `extra_tags = { "owner-name" = "you" }`.
+- `additional_source_hostnames`: more Windows source servers next to `source_hostname` (default `APP01`), for
+  example `["APP02"]`. Each gets its own instance, volumes `<host>_data` and `<host>_log`, LUNs, igroup `ig_<host>` and
+  consistency group `cg_<host>` (hyphens become underscores in these names).
 - Optional: `alert_email`, `admin_cidr` (RDP; empty disables it and you use SSM Fleet Manager),
   `source_instance_type` (default `t3.large`), `source_root_volume_gb` (default 35),
   `manage_drs_replication_template`.
@@ -46,7 +49,10 @@ scripts/lab-up.sh [--yes] [--region <region>]
 ```
 
 `lab-up.sh` runs `terraform init`, `terraform apply` (asks for confirmation unless `--yes`),
-`scripts/lab-bootstrap.sh` and `scripts/onboard.sh --cg cg_app01`. It is resumable: each stage reads the current
+`scripts/lab-bootstrap.sh --host <HOST>` for every source in parallel, and `scripts/onboard.sh --cg cg_<host>` for the
+primary source. Additional sources are prepared (MPIO, LUNs, iSCSI, lab disks) but not onboarded: `lab-up.sh` prints
+their `onboard.sh` command so you can run it and watch the onboarding on the status page. `--onboard-all` onboards
+every source. It is resumable: each stage reads the current
 state and changes nothing that is already right, so rerun it after any failure.
 
 Times seen in the lab: Multi-AZ FSxN creation about 45 minutes, MPIO setup about 20 minutes, and the initial DRS
@@ -96,7 +102,8 @@ scripts/lab-down.sh --dry-run        # print the plan and resolved names, call n
 scripts/lab-down.sh --yes            # destructive; without --yes it prints the plan and exits 2
 ```
 
-`CONFIRM=yes` works instead of `--yes`. In order, it terminates the DRS recovery instances of the lab source,
+`CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
+terminates the DRS recovery instances of the lab source,
 disconnects and deletes its DRS source server, runs the Lambda `lab_cleanup` (a consistency group would block FSx
 volume deletion), deletes the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`, deletes the DRS default
 replication and conversion security groups in the lab VPC (polling while replication network interfaces drain),

@@ -160,7 +160,9 @@ configuration, post-launch action and last drill ([status-page.md](./status-page
      consistency group `cg_app01`.
    - The `LabSetup` document logs in with two sessions per LIF and formats D: and E:.
    - It calls `register_source` and writes `drs-marker.txt` on D: and E:, which later proves what a drill sees.
-4. `onboard.sh --cg cg_app01`, the same path as section 2.
+4. `onboard.sh --cg cg_app01`, the same path as section 2, for the primary source. With
+   `additional_source_hostnames` the lab builds more sources; `lab-bootstrap.sh --host <HOST>` prepares each in
+   parallel, and `lab-up.sh` prints the `onboard.sh` command for the others (`--onboard-all` onboards them too).
 
 Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB) before the first drill.
 

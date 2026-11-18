@@ -69,6 +69,7 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "orchestrator Lambda:  ${DRS_FSXN_FN:-(terraform output orchestrator_function)}"
   echo "SSM prefix:           ${DRS_FSXN_PREFIX:-(terraform output param_prefix)}"
   echo "consistency group:    $CG"
+  echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
@@ -120,6 +121,18 @@ step_result() {
 
 SRC="$(tf_out_opt source_instance_id)"
 VPC="$(tf_out_opt vpc_id)"
+# Every lab source (Terraform output "sources", hostname -> instance id). The primary keeps the classic steps; the
+# others are torn down exactly like --extra-host <instance-id>:cg_<host>. Consistency groups follow cg_<host>.
+LAB_HOST="$(tf_out_opt source_hostname)"
+[[ -n "$LAB_HOST" ]] && CG="cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$LAB_HOST")"
+LAB_SOURCES="$( { [[ -d "$TF_DIR" ]] && tf_out_json sources 2>/dev/null; } || true)"
+if jq -e 'type == "object"' <<<"$LAB_SOURCES" >/dev/null 2>&1; then
+  while IFS=$'\t' read -r xh xi; do
+    [[ "$xi" =~ ^i-[0-9a-f]{8,17}$ && "$xi" != "$SRC" ]] || continue
+    [[ " ${EXTRA_INSTS[*]+"${EXTRA_INSTS[*]}"} " == *" $xi "* ]] && continue
+    EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$xh")")
+  done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$LAB_SOURCES")
+fi
 CAN_AWS=true
 [[ -n "$REGION" ]] || { CAN_AWS=false; skipped "no region (no Terraform outputs): AWS steps; pass --region <region> (or set AWS_REGION) to run them"; }
 PREFIX="${PREFIX%/}"

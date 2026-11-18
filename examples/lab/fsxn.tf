@@ -38,7 +38,7 @@ resource "aws_fsx_ontap_storage_virtual_machine" "svm" {
 }
 
 resource "aws_fsx_ontap_volume" "lab" {
-  for_each                   = var.lab_volumes
+  for_each                   = local.lab_volumes
   name                       = each.key
   junction_path              = "/${each.key}" # required by the FSx API for RW volumes, unused for SAN
   size_in_megabytes          = each.value

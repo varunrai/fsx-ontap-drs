@@ -224,6 +224,12 @@ reset "$FULL"; run lab-down.sh --yes --extra-host 'not-an-instance'
 [[ $RC -eq 2 && ! -s "$LOG" ]] && ok "invalid --extra-host: rc 2, no calls" || bad "extra invalid (rc=$RC)"
 reset "$FULL"; run lab-down.sh --yes --extra-host "$X:bad;cg"
 [[ $RC -eq 2 && ! -s "$LOG" ]] && ok "invalid consistency group: rc 2" || bad "extra cg invalid (rc=$RC)"
+# lab with two sources (Terraform output "sources"): the second is torn down like an --extra-host, no flag needed
+reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q "delete-source-server --source-server-id $XS" "$LOG" && grep -q 'lab_cleanup.*cg_app02' "$LOG" \
+  && grep -q 'lab_cleanup.*cg_app01' "$LOG" && ok "lab sources output: second source and its consistency group torn down" || bad "lab sources (rc=$RC)"
+reset "$FULL"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --dry-run
+grep -q 'other lab sources: *(terraform output sources)' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run names the lab's other sources without calling terraform" || bad "dry-run lab sources"
 reset "$FULL"; run lab-down.sh --dry-run --extra-host "$X:cg_app02"
 grep -q "extra hosts: *$X" "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists the extra host" || bad "dry-run extra"
 exit $fail

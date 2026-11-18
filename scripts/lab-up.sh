@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Bring the lab up: terraform init + apply -> lab-bootstrap.sh -> onboard.sh for the lab source.
+# Bring the lab up: terraform init + apply -> lab-bootstrap.sh for every lab source (in parallel) -> onboard.sh for
+# the primary source (and the others with --onboard-all; otherwise their onboard command is printed).
 # Resumable: terraform apply converges, lab-bootstrap.sh and onboard.sh read state first and
 # change nothing that is already right, so rerun after any failure.
 set -euo pipefail
 usage() {
   cat <<USAGE
-Usage: $0 [--yes] [--dry-run] [--region <region>]
+Usage: $0 [--yes] [--dry-run] [--onboard-all] [--region <region>]
   --yes        pass -auto-approve to terraform apply (default: terraform asks for confirmation)
   --dry-run    print the planned stages; call no aws/terraform command
+  --onboard-all  onboard every lab source (default: only the primary source; the others are prepared and their
+               onboard command is printed, so the onboarding can be watched live on the status page)
   --region     AWS region for the bootstrap/onboard stages (default: REGION, Terraform output, AWS_REGION)
-Stages: terraform init, terraform apply, lab-bootstrap.sh, onboard.sh --cg cg_app01.
+Stages: terraform init, terraform apply, lab-bootstrap.sh --host <HOST> per source, onboard.sh --cg cg_<host>.
 Terraform dir: TF_DIR (default examples/lab). Stage scripts can be replaced with DRS_FSXN_LAB_BOOTSTRAP / DRS_FSXN_ONBOARD.
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
-YES=false DRY=false
+YES=false DRY=false ONBOARD_ALL=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --yes) YES=true; shift ;;
     --dry-run) DRY=true; shift ;;
+    --onboard-all) ONBOARD_ALL=true; shift ;;
     --region) [[ $# -ge 2 && -n "$2" ]] || bad "--region needs a value"; REGION="$2"; shift 2 ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -28,13 +32,13 @@ done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAB_BOOTSTRAP="${DRS_FSXN_LAB_BOOTSTRAP:-$HERE/lab-bootstrap.sh}"
 ONBOARD="${DRS_FSXN_ONBOARD:-$HERE/onboard.sh}"
-CG=cg_app01
 if $DRY; then
   echo "lab-up plan (Terraform dir: ${TF_DIR:-examples/lab})"
   echo "1) terraform init"
   echo "2) terraform apply$($YES && echo ' -auto-approve' || echo ' (asks for confirmation)')"
-  echo "3) $LAB_BOOTSTRAP"
-  echo "4) $ONBOARD --instance-id <source_instance_id> --hostname <source_hostname> --iqn <iqn.1991-05.com.microsoft:hostname> --cg $CG"
+  echo "3) $LAB_BOOTSTRAP --host <HOST>, for every host in the Terraform output sources, in parallel"
+  echo "4) $ONBOARD --instance-id <instance-id> --hostname <HOST> --iqn <iqn.1991-05.com.microsoft:host> --cg cg_<host>"
+  echo "   for the primary source$($ONBOARD_ALL && echo ' and every other source' || echo '; the other sources are left prepared and their onboard command is printed')"
   echo "dry-run: nothing was called"
   exit 0
 fi
@@ -48,12 +52,40 @@ if $YES; then terraform -chdir="$TF_DIR" apply -auto-approve; else terraform -ch
 
 # Resolve outputs only now: common.sh read them (region) before apply when sourced above.
 REGION="${EXPLICIT_REGION:-$(tf_out region)}"; export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
-SRC="$(tf_out source_instance_id)"
-HOST="$(tf_out source_hostname)"
-IQN="iqn.1991-05.com.microsoft:$(tr '[:upper:]' '[:lower:]' <<<"$HOST")"   # same convention as lab-bootstrap.sh
+PRIMARY="$(tf_out source_hostname)"
+# hostname -> instance id; older lab state without the "sources" output has only the primary source
+SOURCES="$(tf_out_json sources 2>/dev/null || true)"
+jq -e 'type == "object" and length > 0' <<<"$SOURCES" >/dev/null 2>&1 \
+  || SOURCES="$(jq -cn --arg h "$PRIMARY" --arg i "$(tf_out source_instance_id)" '{($h): $i}')"
+mapfile -t HOSTS < <(jq -r 'keys[]' <<<"$SOURCES")
 
-echo "lab-up 3/4: lab-bootstrap"
-"$LAB_BOOTSTRAP"
-echo "lab-up 4/4: onboard $SRC ($HOST)"
-"$ONBOARD" --instance-id "$SRC" --hostname "$HOST" --iqn "$IQN" --cg "$CG" --region "$REGION"
+echo "lab-up 3/4: lab-bootstrap (${HOSTS[*]}, in parallel)"
+PIDS=()
+for h in "${HOSTS[@]}"; do
+  "$LAB_BOOTSTRAP" --host "$h" > >(sed -u "s/^/[$h] /") 2>&1 &
+  PIDS+=("$!")
+done
+bfail=""
+for i in "${!PIDS[@]}"; do wait "${PIDS[$i]}" || bfail+=" ${HOSTS[$i]}"; done
+[[ -z "$bfail" ]] || { echo "lab-up: lab-bootstrap failed for:$bfail (nothing was onboarded; fix and rerun)" >&2; exit 1; }
+
+echo "lab-up 4/4: onboard"
+LATER=()
+for h in "${HOSTS[@]}"; do
+  iid="$(jq -r --arg h "$h" '.[$h]' <<<"$SOURCES")" lc="$(tr '[:upper:]' '[:lower:]' <<<"$h")"
+  nm="$(tr '[:upper:]-' '[:lower:]_' <<<"$h")"   # ONTAP names: hyphens become underscores (lab-bootstrap.sh)
+  # the lab disks are D: (DATA) and E: (LOGS); SERVICES=a,b adds services to restart after the attach
+  settings="$(jq -cn --arg s "${SERVICES:-}" '{volumes: {DATA: "D", LOGS: "E"}} + (if $s == "" then {} else {services: ($s | split(","))} end)')"
+  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --cg "cg_$nm" --region "$REGION" --settings "$settings")
+  if [[ "$h" == "$PRIMARY" ]] || $ONBOARD_ALL; then
+    echo "lab-up: onboard $iid ($h)"
+    "$ONBOARD" "${args[@]}"
+  else
+    LATER+=("TF_DIR=$TF_DIR scripts/onboard.sh $(printf '%q ' "${args[@]}")")
+  fi
+done
+if ((${#LATER[@]})); then
+  echo "lab-up: prepared but not onboarded (watch it live on the status page, tab #readiness):"
+  printf '  %s\n' "${LATER[@]}"
+fi
 echo "lab-up: done"

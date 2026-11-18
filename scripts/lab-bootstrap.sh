@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
-# Lab bootstrap after `terraform apply`:
+# Lab bootstrap of one lab source after `terraform apply` (lab-up.sh runs it once per source, in parallel):
 #   wait for hostname -> MPIO (2 passes) -> LUNs/igroup/CG on FSxN -> iSCSI login -> format lab disks
-#   -> register host record (validated against ONTAP) -> marker data for drill/recovery verification.
+#   -> marker data for drill/recovery verification. The host record is written by onboard.sh.
+# Usage: lab-bootstrap.sh [--host <HOST>]   (default: the primary source, Terraform output source_hostname)
+# Names per host (hyphens become underscores in ONTAP names): volumes <host>_data / <host>_log, igroup ig_<host>,
+# consistency group cg_<host>, IQN iqn.1991-05.com.microsoft:<host>.
+HOST_ARG=""
+case "${1:-}" in
+  --host) [[ -n "${2:-}" ]] || { echo "lab-bootstrap.sh: --host needs a value" >&2; exit 2; }; HOST_ARG="$2" ;;
+  "") ;;
+  *) echo "Usage: $0 [--host <HOST>]" >&2; exit 2 ;;
+esac
 . "$(dirname "$0")/common.sh"
 
-SRC="$(tf_out source_instance_id)"
-HOST="$(tf_out source_hostname)"
-IQN="iqn.1991-05.com.microsoft:$(tr '[:upper:]' '[:lower:]' <<<"$HOST")"
+HOST="$(tr '[:lower:]' '[:upper:]' <<<"${HOST_ARG:-$(tf_out source_hostname)}")"
+SOURCES="$(tf_out_json sources 2>/dev/null || true)"
+SRC="$(jq -r --arg h "$HOST" '.[$h] // empty' <<<"$SOURCES" 2>/dev/null || true)"
+[[ -n "$SRC" ]] || { [[ "$HOST" == "$(tf_out source_hostname)" ]] && SRC="$(tf_out source_instance_id)"; }
+[[ -n "$SRC" ]] || die "host $HOST is not a lab source (Terraform output sources)"
+LC="$(tr '[:upper:]' '[:lower:]' <<<"$HOST")" NM="$(tr '[:upper:]-' '[:lower:]_' <<<"$HOST")"
+IQN="iqn.1991-05.com.microsoft:$LC"
 TARGETS="$(tf_out_json iscsi_ips | jq -r 'join(",")')"
 DOC="$(tf_out lab_setup_document)"
-SERVICES="${SERVICES:-}"   # e.g. SERVICES=MSSQLSERVER,SQLSERVERAGENT
 
 log "waiting for $SRC in SSM and for the rename to $HOST (user data reboots once)"
 for i in $(seq 1 30); do
@@ -37,20 +49,14 @@ actual_iqn="$(run_ps "$SRC" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').
 [[ "$actual_iqn" == "$IQN" ]] || die "source IQN '$actual_iqn' != expected '$IQN'"
 
 log "lab_setup: LUNs, prod igroup, consistency group"
-invoke_lambda "$(jq -cn --arg iqn "$IQN" '{action:"lab_setup",iqn:$iqn,igroup:"ig_app01",consistencyGroup:"cg_app01",
-  luns:[{volume:"app01_data",name:"lun0",sizeGb:50,lunId:0},{volume:"app01_log",name:"lun0",sizeGb:20,lunId:1}]}')" | jq .
+invoke_lambda "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),consistencyGroup:("cg_" + $n),
+  luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},{volume:($n + "_log"),name:"lun0",sizeGb:20,lunId:1}]}')" | jq .
 
 log "iSCSI login + lab disks"
 run_doc "$SRC" "$DOC" "$(jq -cn --arg t "$TARGETS" '{IscsiTargets:[$t],Step:["connect"]}')"
 run_doc "$SRC" "$DOC" '{"Step":["labdisks"]}'
 
-log "register host record (validates the IQN maps production LUNs)"
-SETTINGS="$(jq -cn --arg s "$SERVICES" '{consistencyGroup:"cg_app01", volumes:{DATA:"D",LOGS:"E"},
-  services:($s | split(",") | map(select(length>0))), allowFenceStop:false, snapshotSelection:"latest"}')"
-invoke_lambda "$(jq -cn --arg h "$HOST" --arg i "$SRC" --arg iqn "$IQN" --argjson s "$SETTINGS" \
-  '{action:"register_source",hostname:$h,instanceId:$i,iqn:$iqn,settings:$s}')" | jq .
-
 log "write marker data"
 run_ps "$SRC" "Set-Content D:\\drs-marker.txt ('prod ' + (Get-Date -Format o)); Set-Content E:\\drs-marker.txt ('prod ' + (Get-Date -Format o)); Get-Content D:\\drs-marker.txt"
 
-log "done. Next: scripts/install-drs-agent.sh then scripts/configure-drs.sh"
+log "done: $HOST prepared. Next: scripts/onboard.sh (lab-up.sh runs it for the primary source)"
