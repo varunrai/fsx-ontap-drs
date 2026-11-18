@@ -28,7 +28,9 @@ prefix, Lambda and SSM document). The page shows all of them at once:
 
 - **File-system filter** (top of the Protected hosts panel, DR status tab): a heat strip with one cell per file system
   (colour = health, fill = capacity used, hatched = no data; hover for name, % and hosts) and a checklist worst first
-  (health, fill bar, host count; scrolls, with a search box from 7 file systems). Select one or several file systems
+  (health, fill bar, host count). Up to 4 file systems the list is shown inline; with more it opens from a
+  **Choose** button as a popover over the page (Esc or a click outside closes it), so the panel keeps its height with 10 or
+  15 file systems. The popover scrolls and has a search box from 7 file systems. Select one or several file systems
   by clicking a cell or a row; **All** and **Clear** show every file system, **Problems** selects the ones that are not
   `ok` or are at least 85 % full. No selection means all. The selection is kept in `?fs=a,b`. With one file system
   there is no filter and the page looks as it always did.

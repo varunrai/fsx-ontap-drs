@@ -34,8 +34,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=20", html)
-        self.assertNotIn("?v=19", html)
+            self.assertIn(f"{name}?v=21", html)
+        self.assertNotIn("?v=20", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -50,6 +50,23 @@ class SeveralFileSystemsTest(unittest.TestCase):
         for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsFilter", 'p.set("fs"', 'params.get("fs")',
                        "hk(h)", "volFs("):
             self.assertIn(needle, js)
+
+    def test_tabs_are_a_bar_under_the_header(self):
+        html, css, js = read("index.html"), read("style.css"), read("app.js")
+        self.assertNotIn("tablist", html[html.index("<header>"):html.index("</header>")])
+        self.assertIn('class="viewbar"', html)
+        for needle in ('role="tablist"', 'id="tab-status"', 'id="tab-readiness"', 'aria-controls="view-status"'):
+            self.assertIn(needle, html)
+        self.assertIn(".viewbar", css)
+        self.assertRegex(css, r'\.tabs a\[aria-selected="true"\]')
+        for needle in ("ArrowRight", "tabIndex"):  # roving tabindex + arrow keys
+            self.assertIn(needle, js)
+
+    def test_many_file_systems_use_a_popover_not_a_taller_panel(self):
+        css, js = read("style.css"), read("app.js")
+        for needle in ("FS_INLINE_MAX", "fs-toggle", "fsf-pop", "fsq.open", "if (list) list.scrollTop"):
+            self.assertIn(needle, js)
+        self.assertRegex(css, r"\.fsf-pop\s*\{[^}]*position\s*:\s*absolute")
 
     def test_multi_select_filter(self):
         css, js = read("style.css"), read("app.js")
