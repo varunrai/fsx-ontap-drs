@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import readiness as readiness_mod
+from backends import backend_cfg
 
 DRILL_PREFIX = "drl_"
 DRILL_MARKER = "drs-fsxn-drill"
@@ -89,6 +90,19 @@ class AwsCli:
     def ontap_get(self, requests):
         """GET-only ONTAP reads via the orchestrator Lambda: [{"path", "params"}] -> [{"records": [...]}]."""
         return self.invoke(self.function, {"action": "ontap_get", "requests": requests})
+
+
+class FunctionCli:
+    """A view of one AwsCli (shared credentials) bound to another orchestrator function (one per backend)."""
+
+    def __init__(self, parent, function):
+        self.parent, self.function = parent, function
+
+    def call(self, service, op, *args):
+        return self.parent.call(service, op, *args)
+
+    def ontap_get(self, requests):
+        return self.parent.invoke(self.function, {"action": "ontap_get", "requests": requests})
 
 
 class TtlCache:
@@ -216,16 +230,67 @@ class ReadinessFetcher:
         return {"bySource": by_source, "errors": errors}
 
 
-def fetch_raw(cli, cfg, now=None, readiness=None):
+def _drs_since(cfg, now):
+    # DRS jobs for the readiness "last drill" check (its limit plus a day, at least 31 days); the feed keeps 24 h.
+    days = max(31, math.ceil(float(cfg.get("drillMaxAgeDays") or 30)) + 1)
+    return (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+
+
+def fetch_shared(cli, cfg, now=None):
+    """The DRS reads every backend shares (one account/region): read once, not once per file system."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    since = _drs_since(cfg, now)
+    tasks = {
+        "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
+        "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
+        "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
+    }
+    out, errors = {}, []
+    with ThreadPoolExecutor(max_workers=min(3, MAX_WORKERS)) as pool:
+        futures = {k: pool.submit(fn) for k, fn in tasks.items()}
+        for key, fut in futures.items():
+            try:
+                out[key] = fut.result()
+            except Exception as e:  # noqa: BLE001
+                out[key] = None
+                errors.append(f"{key}: {e}")
+    out["errors"] = errors
+    return out
+
+
+def _host_records(host_params, onboarding_params):
+    """Host records (+ stubs for hosts that only have an onboarding progress record) -> (records, stub names, progress)."""
+    records = [_json(p.get("Value")) for p in host_params or []]
+    progress = {p["Name"].rsplit("/", 1)[-1].upper(): readiness_mod.parse_progress(p.get("Value"))
+                for p in onboarding_params or [] if p.get("Name")}
+    known = {str(r.get("hostname", "")).upper() for r in records}
+    stubs = set()
+    for key, prog in sorted(progress.items()):
+        if key not in known:
+            iid = (prog or {}).get("instanceId")
+            records.append({"hostname": key, "instanceId": iid if isinstance(iid, str) else None})
+            stubs.add(key)
+    return records, stubs, progress
+
+
+def _server_for(rec, servers):
+    """The DRS source server of a host record: by instance id, else by hostname."""
+    prod_id = rec.get("instanceId")
+    host = rec.get("hostname", "?")
+    return next((s for s in servers if _source_instance_id(s) == prod_id), None) or \
+        next((s for s in servers if _hostname(s) == host.upper()), None)
+
+
+def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
     """Runs every read in parallel; a failing source becomes an entry in raw['errors'].
+
+    `shared` (from fetch_shared) supplies the DRS reads, whose errors are reported by the caller, not here.
 
     `readiness` is a ReadinessFetcher shared across refreshes (its own longer cache); without one the launch
     settings are read on every call.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
-    # DRS jobs for the readiness "last drill" check (its limit plus a day, at least 31 days); the feed keeps 24 h.
-    days = max(31, math.ceil(float(cfg.get("drillMaxAgeDays") or 30)) + 1)
-    since = (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+    since = _drs_since(cfg, now)
     tasks = {
         "hostParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                        f"{cfg['paramPrefix']}/host", "--recursive")["Parameters"],
@@ -233,16 +298,22 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
                                         f"{cfg['paramPrefix']}/disks", "--recursive")["Parameters"],
         "onboardingParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                              f"{cfg['paramPrefix']}/onboarding", "--recursive")["Parameters"],
-        "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
-        "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
-        "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
         "fileSystem": lambda: cli.call("fsx", "describe-file-systems", "--file-system-ids",
                                        cfg["fsxId"])["FileSystems"][0],
         "metrics": lambda: _metrics(cli, cfg, now),
         "automations": lambda: _automations(cli, cfg, now),
         "ontap": lambda: _ontap_batch(cli, cfg),
     }
+    if shared is None:
+        tasks.update({
+            "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
+            "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
+            "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
+        })
     raw, errors = {}, []
+    if shared is not None:
+        for key in ("sourceServers", "recoveryInstances", "jobs"):
+            raw[key] = shared.get(key)
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {k: pool.submit(fn) for k, fn in tasks.items()}
         for key, fut in futures.items():
@@ -281,7 +352,15 @@ def fetch_raw(cli, cfg, now=None, readiness=None):
             except Exception as e:  # noqa: BLE001
                 raw[key] = None
                 errors.append(f"{key}: {e}")
-    sids = [s.get("sourceServerID") for s in raw.get("sourceServers") or []]
+    # readiness reads launch settings only for the source servers of this backend's hosts
+    records, _stubs, _progress = _host_records(raw.get("hostParams"), raw.get("onboardingParams"))
+    mine = {}
+    for rec in records:
+        ss = _server_for(rec, raw.get("sourceServers") or [])
+        if ss and ss.get("sourceServerID"):
+            mine[ss["sourceServerID"]] = True
+    sids = [s.get("sourceServerID") for s in raw.get("sourceServers") or []
+            if shared is None or s.get("sourceServerID") in mine]
     try:
         version = tuple(sorted((p.get("Name"), p.get("Value")) for p in raw.get("onboardingParams") or []))
         raw["readiness"] = (readiness or ReadinessFetcher(cli, ttl=0)).get(sids, version=version)
@@ -553,17 +632,8 @@ def build_status(raw, cfg, now=None):
             latest_wf[iid] = ex
 
     # ---- hosts
-    records = [_json(p.get("Value")) for p in raw.get("hostParams") or []]
     # onboard.sh progress records (<prefix>/onboarding/<HOST>); a host that only has one is mid-onboarding
-    progress = {p["Name"].rsplit("/", 1)[-1].upper(): readiness_mod.parse_progress(p.get("Value"))
-                for p in raw.get("onboardingParams") or [] if p.get("Name")}
-    known = {str(r.get("hostname", "")).upper() for r in records}
-    stubs = set()
-    for key, prog in sorted(progress.items()):
-        if key not in known:
-            iid = (prog or {}).get("instanceId")
-            records.append({"hostname": key, "instanceId": iid if isinstance(iid, str) else None})
-            stubs.add(key)
+    records, stubs, progress = _host_records(raw.get("hostParams"), raw.get("onboardingParams"))
     ec2_by_id = {i.get("InstanceId"): i for i in raw.get("instances") or []}
     rd = raw.get("readiness") or {}
     rd_by_source, rd_errors = rd.get("bySource") or {}, rd.get("errors") or []
@@ -573,8 +643,7 @@ def build_status(raw, cfg, now=None):
     for rec in sorted(records, key=lambda r: r.get("hostname", "")):
         host = rec.get("hostname", "?")
         prod_id = rec.get("instanceId")
-        ss = next((s for s in servers if _source_instance_id(s) == prod_id), None) or \
-            next((s for s in servers if _hostname(s) == host.upper()), None)
+        ss = _server_for(rec, servers)
         my_ris = [r for r in ris if ss and r.get("sourceServerID") == ss.get("sourceServerID")]
         my_ris += [r for r in ris if r.get("ec2InstanceID") == prod_id and r not in my_ris]
         members = {}
@@ -719,3 +788,83 @@ def build_status(raw, cfg, now=None):
     return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
             "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
             "readiness": {"counts": counts}}
+
+
+# ------------------------------------------------------------------ several file systems
+def fs_health(fsxn, read_failed):
+    """ok / warn / crit / unknown for one file system box (header chips and group dots)."""
+    if read_failed:
+        return "unknown"
+    cap = fsxn.get("capacity") or {}
+    pct = (cap.get("usedGiB") or 0) / cap["totalGiB"] * 100 if cap.get("totalGiB") else 0
+    if pct >= 85:
+        return "crit"
+    latency = (fsxn.get("metrics") or {}).get("latency") or []
+    if (pct >= 70 or (latency and latency[-1] > 5)
+            or any(n.get("takeover") for n in fsxn.get("nodes") or [])
+            or any(l.get("state") != "up" for l in fsxn.get("lifs") or [])):
+        return "warn"
+    return "ok"
+
+
+def _backend_name(backend):
+    return backend.get("name") or backend.get("fsxId") or "backend"
+
+
+def build_fleet(parts, now=None):
+    """Merge per-backend statuses [(backend, status)] into one status with `fileSystems`.
+
+    A status may carry `readFailed` (its file system could not be read): that file system is `unknown`.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    multi = len(parts) > 1
+    file_systems, hosts, volumes, events, errors, counts = [], [], [], [], [], {}
+    for backend, status in parts:
+        name = _backend_name(backend)
+        fsxn = dict(status.get("fsxn") or {})
+        fsxn["backend"] = name
+        fsxn["health"] = fs_health(fsxn, bool(status.get("readFailed")))
+        file_systems.append(fsxn)
+        for v in status.get("volumes") or []:
+            volumes.append({**v, "fsId": fsxn.get("id")})
+        for h in status.get("hosts") or []:
+            hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fsxn.get("id")]})
+        events.extend(status.get("events") or [])
+        errors.extend(f"[{name}] {e}" if multi else e for e in status.get("errors") or [])
+        for k, n in ((status.get("readiness") or {}).get("counts") or {}).items():
+            counts[k] = counts.get(k, 0) + n
+    first = parts[0][1] if parts else {}
+    events.sort(key=lambda e: e["time"], reverse=True)
+    return {"generatedAt": first.get("generatedAt") or now.isoformat(), "source": "live",
+            "region": first.get("region"), "errors": errors, "fsxn": file_systems[0] if file_systems else None,
+            "fileSystems": file_systems, "volumes": volumes, "hosts": hosts, "events": events[:25],
+            "readiness": {"counts": counts}}
+
+
+def collect(cli_factory, cfg, backends, now=None, readiness_for=None):
+    """One status for several backends: one shared DRS read, then each backend read and built in parallel.
+
+    `cli_factory(backend)` returns the cli for a backend; `readiness_for(backend)` its ReadinessFetcher.
+    One backend failing becomes an unknown file system and an error, never a failed page.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    shared = fetch_shared(cli_factory(backends[0]), backend_cfg(cfg, backends[0]), now)
+
+    def one(backend):
+        bcfg = backend_cfg(cfg, backend)
+        try:
+            raw = fetch_raw(cli_factory(backend), bcfg, now, readiness=readiness_for(backend)
+                            if readiness_for else None, shared=shared)
+            status = build_status(raw, bcfg, now)
+            status["readFailed"] = raw.get("fileSystem") is None or raw.get("volumes") is None
+        except Exception as e:  # noqa: BLE001 - one broken file system must not blank the page
+            status = {"generatedAt": now.isoformat(), "region": cfg.get("region"), "errors": [f"read failed: {e}"],
+                      "fsxn": {"id": backend.get("fsxId"), "svm": backend.get("svm")}, "volumes": [], "hosts": [],
+                      "events": [], "readiness": {"counts": {}}, "readFailed": True}
+        return backend, status
+
+    with ThreadPoolExecutor(max_workers=min(len(backends), MAX_WORKERS)) as pool:
+        parts = list(pool.map(one, backends))
+    out = build_fleet(parts, now)
+    out["errors"] = list(shared.get("errors") or []) + out["errors"]
+    return out

@@ -11,11 +11,12 @@ locals {
     "aws_boto.py"       = "${path.module}/../../status-page/aws_boto.py"
     "redact.py"         = "${path.module}/../../status-page/redact.py"
     "readiness.py"      = "${path.module}/../../status-page/readiness.py"
+    "backends.py"       = "${path.module}/../../status-page/backends.py"
     "ontap.py"          = "${path.module}/../../src/orchestrator/drs_fsxn/ontap.py"
   }
 }
 
-# Zip layout: lambda_handler.py collector.py aws_boto.py redact.py readiness.py ontap.py web/<static files>
+# Zip layout: lambda_handler.py collector.py aws_boto.py redact.py readiness.py backends.py ontap.py web/<static files>
 data "archive_file" "status" {
   count       = var.enable_status_page ? 1 : 0
   type        = "zip"
@@ -70,6 +71,7 @@ resource "aws_lambda_function" "status" {
       STATUS_CONFIG = jsonencode({
         region        = local.region
         fsxId         = var.fsxn_file_system_id
+        backendName   = var.name_prefix
         svm           = var.svm_name
         paramPrefix   = local.param_prefix
         automationDoc = aws_ssm_document.attach_luns.name
@@ -80,6 +82,8 @@ resource "aws_lambda_function" "status" {
         drillMaxAgeDays    = var.status_drill_max_age_days
         progressStaleHours = var.status_progress_stale_hours
         readinessTtl       = var.status_readiness_ttl_seconds
+        discover           = true
+        discoveryPrefix    = var.status_discovery_name_prefix
         securityGroups = {
           isolated = [aws_security_group.isolated.id]
           drill    = [aws_security_group.drill_iscsi.id]

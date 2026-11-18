@@ -116,7 +116,7 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
 | Lab infrastructure and the existing-server example | [examples/lab/](../examples/lab), [examples/existing/](../examples/existing) |
 | Preflight checks | [src/onboarding/](../src/onboarding) |
 | Operator scripts | [scripts/](../scripts) |
-| Status page (local, read-only, plus an optional hosted Lambda) | [status-page/](../status-page), [status-page.md](./status-page.md) |
+| Status page (local, read-only, plus an optional hosted Lambda; one or several file systems, one orchestrator deployment each) | [status-page/](../status-page), [status-page.md](./status-page.md) |
 | Guest disk report `<prefix>/disks/<instance-id>` (drive letters on the status page, display only) | `Publish-FsxnDiskReport`, SSM association every 30 minutes |
 
 ### Host record `<prefix>/host/<HOST>`

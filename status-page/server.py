@@ -17,6 +17,7 @@ import sys
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import backends as backends_mod
 import collector
 import redact as redact_mod
 
@@ -59,8 +60,45 @@ def build_config(args):
         "progressStaleHours": args.progress_stale_hours,
         "readinessTtl": args.readiness_ttl,
     }
-    missing = [k for k in ("function", "fsxId", "svm", "automationDoc") if not cfg[k]]
+    explicit = [parse_backend(x) for x in args.backend or []]
+    if args.backends_file:
+        with open(args.backends_file) as fh:
+            explicit += [normalise_backend(b) for b in json.load(fh)]
+    if explicit:
+        cfg["backends"] = explicit
+        missing = [f"backend {b.get('name') or '?'}: {k}" for b in explicit
+                   for k in ("name", "function", "fsxId", "svm", "paramPrefix", "automationDoc") if not b.get(k)]
+        first = explicit[0]  # the first backend also fills the single-backend keys
+        for k in ("function", "fsxId", "svm", "paramPrefix", "automationDoc"):
+            cfg[k] = first.get(k) or cfg.get(k)
+    else:
+        missing = [k for k in ("function", "fsxId", "svm", "automationDoc") if not cfg[k]]
+    cfg["discover"] = bool(args.discover)
+    cfg["discoveryPrefix"] = args.discovery_prefix
     return cfg, missing
+
+
+_BACKEND_FLAG_KEYS = {"name": "name", "function": "function", "fsx-id": "fsxId", "svm": "svm",
+                      "prefix": "paramPrefix", "doc": "automationDoc"}
+
+
+def parse_backend(text):
+    """`name=a,function=f,fsx-id=fs-..,svm=s,prefix=/p,doc=d` -> backend dict."""
+    out = {}
+    for part in text.split(","):
+        key, _, value = part.partition("=")
+        if key.strip() in _BACKEND_FLAG_KEYS:
+            out[_BACKEND_FLAG_KEYS[key.strip()]] = value.strip()
+    if "paramPrefix" in out:
+        out["paramPrefix"] = out["paramPrefix"].rstrip("/")
+    return out
+
+
+def normalise_backend(b):
+    out = {k: b[k] for k in backends_mod.BACKEND_KEYS if b.get(k)}
+    if out.get("paramPrefix"):
+        out["paramPrefix"] = out["paramPrefix"].rstrip("/")
+    return out
 
 
 class Cache:
@@ -68,10 +106,32 @@ class Cache:
         self.cfg, self.ttl, self.redact_key = cfg, ttl, redact_key
         self.cli = collector.AwsCli(cfg["region"], function=cfg["function"])
         self.readiness = collector.ReadinessFetcher(self.cli, ttl=cfg.get("readinessTtl", 300))
+        self.discovery = (backends_mod.DiscoveryCache(self.cli, cfg.get("discoveryPrefix") or "drs-fsxn",
+                                                      cfg.get("readinessTtl", 300))
+                          if cfg.get("discover") and not cfg.get("backends") else None)
+        self._clis, self._readiness = {}, {}
         self._cache = collector.TtlCache(self._produce, ttl)
 
+    def _cli_for(self, backend):
+        name = backend.get("name")
+        if name not in self._clis:
+            self._clis[name] = (self.cli if backend.get("function") == self.cfg.get("function")
+                                else collector.FunctionCli(self.cli, backend["function"]))
+        return self._clis[name]
+
+    def _readiness_for(self, backend):
+        name = backend.get("name")
+        if name not in self._readiness:
+            self._readiness[name] = collector.ReadinessFetcher(self._cli_for(backend),
+                                                               ttl=self.cfg.get("readinessTtl", 300))
+        return self._readiness[name]
+
     def _produce(self):
-        return collector.build_status(collector.fetch_raw(self.cli, self.cfg, readiness=self.readiness), self.cfg)
+        discovered, errors = self.discovery.get() if self.discovery else ([], [])
+        backends = backends_mod.resolve_backends(self.cfg, discovered)
+        status = collector.collect(self._cli_for, self.cfg, backends, readiness_for=self._readiness_for)
+        status["errors"] = errors + status["errors"]
+        return status
 
     def get(self):
         status = self._cache.get()  # cached unredacted; masked per response
@@ -144,6 +204,14 @@ def make_parser():
     p.add_argument("--progress-stale-hours", type=float, default=2,
                    help="readiness: a running onboard.sh record older than this is stale (default 2)")
     p.add_argument("--readiness-ttl", type=int, default=300, help="launch settings cache seconds (default 300)")
+    p.add_argument("--backend", action="append",
+                   help="another file system's orchestrator deployment: "
+                        "name=N,function=F,fsx-id=fs-..,svm=S,prefix=/P,doc=D (repeatable)")
+    p.add_argument("--backends-file", help="JSON list of backends (keys: name, function, fsxId, svm, paramPrefix, "
+                                           "automationDoc)")
+    p.add_argument("--discover", action="store_true",
+                   help="also list orchestrator deployments by their drs-fsxn:backend tag (read-only)")
+    p.add_argument("--discovery-prefix", default="drs-fsxn", help="only functions named <prefix>* are discovered")
     p.add_argument("--redact", action="store_true",
                    help="mask ids/IPs/IQNs/ARNs in live output (preview of the hosted page; fixed local key)")
     p.add_argument("--dump", action="store_true", help="print one live status JSON and exit")

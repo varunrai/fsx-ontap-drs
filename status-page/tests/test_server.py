@@ -47,6 +47,72 @@ class ReadinessConfigTest(unittest.TestCase):
         self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]), ("subnet-x", "p", "d"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"], cfg["readinessTtl"]), (14, 1, 60))
 
+
+class BackendsConfigTest(unittest.TestCase):
+    def cfg(self, *argv):
+        args = server.make_parser().parse_args(["--no-terraform", *argv])
+        return server.build_config(args)
+
+    def test_legacy_flags_make_one_backend(self):
+        import backends
+        cfg, missing = self.cfg("--function", "f", "--fsx-id", "fs-0aaaaaaaaaaaaaaaa", "--svm", "s",
+                                "--automation-doc", "d")
+        self.assertEqual(missing, [])
+        self.assertNotIn("backends", cfg)
+        out = backends.resolve_backends(cfg, [])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["function"], "f")
+
+    def test_repeated_backend_flags(self):
+        cfg, missing = self.cfg("--backend", "name=a,function=fa,fsx-id=fs-0aaaaaaaaaaaaaaaa,svm=s,prefix=/a/,doc=da",
+                                "--backend", "name=b,function=fb,fsx-id=fs-0bbbbbbbbbbbbbbbb,svm=s,prefix=/b,doc=db")
+        self.assertEqual(missing, [])
+        self.assertEqual([b["name"] for b in cfg["backends"]], ["a", "b"])
+        self.assertEqual(cfg["backends"][0]["paramPrefix"], "/a")
+        self.assertEqual(cfg["function"], "fa")
+
+    def test_backends_file(self):
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump([{"name": "a", "function": "fa", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "s",
+                        "paramPrefix": "/a", "automationDoc": "da"}], fh)
+        self.addCleanup(os.unlink, fh.name)
+        cfg, missing = self.cfg("--backends-file", fh.name)
+        self.assertEqual((missing, [b["name"] for b in cfg["backends"]]), ([], ["a"]))
+
+    def test_missing_field_reported_by_backend_name(self):
+        _, missing = self.cfg("--backend", "name=a,function=fa,fsx-id=fs-0aaaaaaaaaaaaaaaa,svm=s,prefix=/a")
+        self.assertEqual(missing, ["backend a: automationDoc"])
+
+    def test_discover_flag_off_by_default(self):
+        self.assertFalse(self.cfg()[0]["discover"])
+        self.assertTrue(self.cfg("--discover")[0]["discover"])
+        self.assertEqual(self.cfg("--discovery-prefix", "x")[0]["discoveryPrefix"], "x")
+
+
+class CacheFleetTest(unittest.TestCase):
+    def test_cache_produces_file_systems_for_two_backends(self):
+        import collector
+        from unittest import mock
+        cfg = {"region": "r", "function": "fa", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "s", "paramPrefix": "/a",
+               "automationDoc": "da", "discover": False,
+               "backends": [{"name": "a", "function": "fa", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "s",
+                             "paramPrefix": "/a", "automationDoc": "da"},
+                            {"name": "b", "function": "fb", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "s",
+                             "paramPrefix": "/b", "automationDoc": "db"}]}
+        seen = []
+
+        def fetch_raw(cli, c, now=None, readiness=None, shared=None):
+            seen.append((cli.function, c["fsxId"]))
+            return {"fileSystem": {"FileSystemId": c["fsxId"]}, "volumes": []}
+        with mock.patch.object(collector, "fetch_raw", fetch_raw), \
+                mock.patch.object(collector, "fetch_shared", lambda *a, **k: {"errors": []}):
+            status = server.Cache(cfg, 0).get()
+        self.assertEqual(len(status["fileSystems"]), 2)
+        self.assertEqual(sorted(seen), [("fa", "fs-0aaaaaaaaaaaaaaaa"), ("fb", "fs-0bbbbbbbbbbbbbbbb")])
+
+
 class ClientGoneTest(unittest.TestCase):
     """#103: a browser that drops a slow /api/status request must not produce tracebacks or a second write."""
 

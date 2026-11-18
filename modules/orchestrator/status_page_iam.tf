@@ -1,5 +1,6 @@
 # Hosted status page Lambda role: READ-ONLY. scripts/tests/test_status_page_iam.sh guards the action
-# list below (no Put/Create/Delete/Modify/Update/Start/Stop/Terminate/Send/Attach, no lambda:Invoke*,
+# list below (no Put/Create/Delete/Modify/Update/Start/Stop/Terminate/Send/Attach, no lambda:Invoke* (the hosted
+# page reads other file systems' ONTAP directly, it never invokes an orchestrator),
 # no iam:, no wildcard actions). Keep the status page unable to change anything.
 
 resource "aws_iam_role" "status" {
@@ -29,6 +30,18 @@ data "aws_iam_policy_document" "status" {
     sid       = "HostAndDiskRecordsRead"
     actions   = ["ssm:GetParametersByPath"]
     resources = [local.param_arn, "${local.param_arn}/*"]
+  }
+  statement {
+    # Other file systems' deployments: host records, disk reports and onboarding progress under the discovery prefix.
+    sid       = "DiscoveredRecordsRead"
+    actions   = ["ssm:GetParametersByPath"]
+    resources = ["arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter/${var.status_discovery_name_prefix}*"]
+  }
+  statement {
+    # Lists the orchestrator Lambda functions by tag (tag metadata only; cannot be resource-scoped).
+    sid       = "TagDiscovery"
+    actions   = ["tag:GetResources"]
+    resources = ["*"]
   }
   statement {
     sid       = "AutomationRead"
@@ -61,7 +74,7 @@ data "aws_iam_policy_document" "status" {
     # The read-only ONTAP credentials; also the source of the page's redaction key.
     sid       = "StatusOntapSecret"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.status_ontap_secret_arn]
+    resources = concat([var.status_ontap_secret_arn], var.status_discovery_secret_arns)
   }
 }
 

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import collector  # noqa: E402
@@ -666,6 +667,139 @@ class ReadinessFetchTest(unittest.TestCase):
         raw = collector.fetch_raw(RecordingCli(), CFG, NOW, readiness=stub)
         self.assertEqual(stub.ids, ["s-0bbbbbbbbbbbbbbbb"])
         self.assertIn("readiness x: boom", raw["errors"])
+
+class SharedFetchTest(unittest.TestCase):
+    def test_shared_skips_drs_reads_and_restricts_readiness_ids(self):
+        seen = {}
+
+        class Stub:
+            def get(self, ids, version=None):
+                seen["ids"] = ids
+                return {"bySource": {}, "errors": []}
+        servers = [{"sourceServerID": f"s-0{c}{c}", "sourceProperties": {"identificationHints": {
+            "awsInstanceID": f"i-0{c * 16}", "hostname": f"h{c}.corp"}}} for c in "abc"]
+        shared = {"sourceServers": servers, "recoveryInstances": [], "jobs": [], "errors": []}
+        params = [{"Name": f"{CFG['paramPrefix']}/host/H{c.upper()}", "Value": json.dumps(
+            {"hostname": f"H{c.upper()}", "instanceId": f"i-0{c * 16}"})} for c in "ab"]
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                out = super().call(service, op, *args)
+                if (service, op) == ("ssm", "get-parameters-by-path") and args[1].endswith("/host"):
+                    return {"Parameters": params}
+                return out
+        cli = Cli()
+        raw = collector.fetch_raw(cli, CFG, NOW, readiness=Stub(), shared=shared)
+        self.assertEqual(seen["ids"], ["s-0aa", "s-0bb"])
+        self.assertEqual(raw["sourceServers"], servers)
+        self.assertFalse([c for c in cli.calls if c[0] == "drs" and c[1].startswith("describe-")])
+
+    def test_without_shared_drs_is_read(self):
+        cli = RecordingCli()
+        collector.fetch_raw(cli, CFG, NOW)
+        self.assertTrue([c for c in cli.calls if c[:2] == ("drs", "describe-jobs")])
+
+    def test_fetch_shared_reports_errors(self):
+        cli = RecordingCli(fail={("drs", "describe-jobs")})
+        shared = collector.fetch_shared(cli, CFG, NOW)
+        self.assertIsNone(shared["jobs"])
+        self.assertEqual(len(shared["errors"]), 1)
+        self.assertTrue(shared["errors"][0].startswith("jobs: "))
+        self.assertIsNotNone(shared["sourceServers"])
+
+
+def second_raw(fs_id="fs-0ffffffffffffffff", host="APP01", used_gib=200):
+    """A second backend's raw read: same fixture, other file system, host name as given."""
+    raw = json.loads(json.dumps(base_raw()))
+    raw["fileSystem"]["FileSystemId"] = fs_id
+    raw["hostParams"][0]["Value"] = json.dumps({**json.loads(raw["hostParams"][0]["Value"]), "hostname": host})
+    raw["metrics"]["used"] = [used_gib * 1024 ** 3]
+    return raw
+
+
+class FleetTest(unittest.TestCase):
+    A = {"name": "drs-fsxn-a", "fsxId": "fs-0eeeeeeeeeeeeeeee"}
+    B = {"name": "drs-fsxn-b", "fsxId": "fs-0ffffffffffffffff"}
+
+    def parts(self):
+        a = collector.build_status(base_raw(), CFG, NOW)
+        b = collector.build_status(second_raw(), CFG, NOW)
+        return [(self.A, a), (self.B, b)]
+
+    def test_single_backend_equals_build_status_plus_new_fields(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        fleet = collector.build_fleet([(self.A, st)], NOW)
+        for key in ("generatedAt", "source", "region", "errors", "events", "readiness"):
+            self.assertEqual(fleet[key], st[key], key)
+        self.assertEqual(len(fleet["fileSystems"]), 1)
+        self.assertEqual({k: v for k, v in fleet["fsxn"].items() if k not in ("backend", "health")}, st["fsxn"])
+        self.assertIs(fleet["fsxn"], fleet["fileSystems"][0])
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("key", "fsIds")} for h in fleet["hosts"]],
+                         st["hosts"])
+        self.assertEqual(fleet["hosts"][0]["key"], "drs-fsxn-a/APP01")
+        self.assertEqual(fleet["hosts"][0]["fsIds"], ["fs-0eeeeeeeeeeeeeeee"])
+        self.assertEqual([{k: v for k, v in x.items() if k != "fsId"} for x in fleet["volumes"]], st["volumes"])
+        self.assertTrue(all(v["fsId"] == "fs-0eeeeeeeeeeeeeeee" for v in fleet["volumes"]))
+        self.assertNotIn("readFailed", fleet)
+
+    def test_two_backends_duplicate_hostname(self):
+        fleet = collector.build_fleet(self.parts(), NOW)
+        self.assertEqual(len(fleet["fileSystems"]), 2)
+        self.assertEqual([h["key"] for h in fleet["hosts"]], ["drs-fsxn-a/APP01", "drs-fsxn-b/APP01"])
+        self.assertEqual({v["fsId"] for v in fleet["volumes"]}, {"fs-0eeeeeeeeeeeeeeee", "fs-0ffffffffffffffff"})
+        times = [e["time"] for e in fleet["events"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertEqual(sum(fleet["readiness"]["counts"].values()), 2)
+
+    def test_errors_prefixed_with_several_backends(self):
+        parts = self.parts()
+        parts[1][1]["errors"] = ["metrics: boom"]
+        self.assertEqual(collector.build_fleet(parts, NOW)["errors"], ["[drs-fsxn-b] metrics: boom"])
+
+    def test_failed_backend_is_unknown_others_intact(self):
+        def fetch(cli, cfg, now=None, readiness=None, shared=None):
+            if cfg["backendName"] == "drs-fsxn-b":
+                raise RuntimeError("ontap down")
+            return base_raw()
+        with mock.patch.object(collector, "fetch_raw", fetch), \
+                mock.patch.object(collector, "fetch_shared", lambda *a, **k: {"errors": []}):
+            fleet = collector.collect(lambda b: None, CFG, [self.A, self.B], NOW)
+        health = {f["backend"]: f["health"] for f in fleet["fileSystems"]}
+        self.assertEqual(health["drs-fsxn-b"], "unknown")
+        self.assertEqual(health["drs-fsxn-a"], "ok")
+        self.assertEqual([h["key"] for h in fleet["hosts"]], ["drs-fsxn-a/APP01"])
+        self.assertTrue(any("drs-fsxn-b" in e and "ontap down" in e for e in fleet["errors"]))
+
+    def test_collect_reads_shared_once(self):
+        calls = []
+        with mock.patch.object(collector, "fetch_shared", lambda *a, **k: calls.append(1) or {"errors": ["jobs: x"]}), \
+                mock.patch.object(collector, "fetch_raw", lambda *a, **k: base_raw()):
+            fleet = collector.collect(lambda b: None, CFG, [self.A, self.B], NOW)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(fleet["errors"], ["jobs: x"])
+
+    def test_fs_health_table(self):
+        def fs(pct, latency=None, takeover=None, lif="up"):
+            return {"capacity": {"totalGiB": 100, "usedGiB": pct}, "metrics": {"latency": latency or []},
+                    "nodes": [{"takeover": takeover}], "lifs": [{"state": lif}]}
+        h = collector.fs_health
+        self.assertEqual(h(fs(69), False), "ok")
+        self.assertEqual(h(fs(70), False), "warn")
+        self.assertEqual(h(fs(84), False), "warn")
+        self.assertEqual(h(fs(85), False), "crit")
+        self.assertEqual(h(fs(10, [5.1]), False), "warn")
+        self.assertEqual(h(fs(10, [5.0]), False), "ok")
+        self.assertEqual(h(fs(10, takeover="in_takeover"), False), "warn")
+        self.assertEqual(h(fs(10, lif="down"), False), "warn")
+        self.assertEqual(h(fs(10), True), "unknown")
+
+    def test_redaction_of_fleet(self):
+        import redact
+        out = json.dumps(redact.redact(collector.build_fleet(self.parts(), NOW), b"k"))
+        self.assertNotRegex(out, r"fs-[0-9a-f]{17}")
+        self.assertNotIn(LIF_A, out)
+        self.assertNotIn("fs-0eeeeeeeeeeeeeeee", out)
+
 
 if __name__ == "__main__":
     unittest.main()

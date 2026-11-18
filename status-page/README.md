@@ -37,7 +37,7 @@ python3 server.py ... --dump    # print one status JSON and exit (troubleshootin
 python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
 
-URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding`, `&tour` (auto-cycle),
+URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding|fleet`, `&fs=<file system id>` (chip filter), `&tour` (auto-cycle),
 `&host=APP01`, and `#readiness` to open the Onboarding & readiness tab.
 
 Opening `web/index.html` directly (or from any static host) also works with `?demo=1`.
@@ -50,6 +50,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ③ Recovery | Source fenced (stopping → stopped), IQN rotated, recovery instance in AZ-B on the production LUNs |
 | ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
+| ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
 | ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)
@@ -111,16 +112,21 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 
 ## Schema (`GET /api/status`)
 
+`fsxn` is an alias of the first entry of `fileSystems`; `fileSystems`, `volumes[].fsId`, `hosts[].key` and `hosts[].fsIds`
+are new and the rest is unchanged, so a single-file-system deployment gets the same data plus those fields. Several
+file systems, backend discovery and the hosted requirements are described in [../docs/status-page.md](../docs/status-page.md#several-file-systems).
+
 ```text
 { generatedAt, source: "live"|"demo", region, errors[],
+  fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment
   fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
           lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB},
           throughputCapMBps, metrics{throughput[], iops[], latency[]} },
-  volumes[{ name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
+  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },
-  hosts[{ hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
+  hosts[{ key: "<backend>/<hostname>", fsIds[], hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
           instances[{ role: source|drill|recovery, instanceId, name, state, az, ips[], iqn,

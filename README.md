@@ -73,7 +73,7 @@ instance has its own unique IQN. Details: [docs/architecture.md](docs/architectu
 |---|---|---|
 | **Lab**: VPC, Multi-AZ FSxN, a Windows source with LUNs, DRS, drills, recovery, failback in a fresh account | `scripts/lab-up.sh`, and `scripts/lab-down.sh --yes` when done | [docs/lab-guide.md](docs/lab-guide.md) |
 | **Existing server**: reuse your Multi-AZ FSxN, VPC and Windows server | apply `examples/existing`, then `scripts/preflight.sh`, then `scripts/onboard.sh` | [docs/onboarding.md](docs/onboarding.md) |
-| **Status page**: read-only view of hosts, MPIO/iSCSI paths, drill clones, the launch pipeline and FSxN health, plus live onboarding progress and readiness checks that flag drift | `python3 status-page/server.py --demo` (simulated data, no AWS needed). An optional hosted page (off by default; no authentication in this phase, data redacted) is described in the doc | [docs/status-page.md](docs/status-page.md) |
+| **Status page**: read-only view of hosts, MPIO/iSCSI paths, drill clones, the launch pipeline and FSxN health, plus live onboarding progress and readiness checks that flag drift, for one or several file systems | `python3 status-page/server.py --demo` (simulated data, no AWS needed). An optional hosted page (off by default; no authentication in this phase, data redacted) is described in the doc | [docs/status-page.md](docs/status-page.md) |
 
 The lab consumes the same Terraform module (`modules/orchestrator`) as a real deployment, and onboards its
 source server with the same `onboard.sh`.

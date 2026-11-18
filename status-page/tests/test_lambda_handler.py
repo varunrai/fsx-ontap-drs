@@ -255,6 +255,50 @@ class LambdaEntryTest(unittest.TestCase):
         self.assertEqual(mh.call_count, 1)  # built once, reused
         self.assertEqual(mh.call_args.args[1], hashlib.sha256(b"fake-secret").digest())
 
+    def _produce(self, env, discovery):
+        """Run the hosted produce() with a fake discovery result; returns (status, cli.for_backend calls)."""
+        seen = []
+        cli = mock.Mock()
+        cli.for_backend.side_effect = lambda host, arn: seen.append((host, arn)) or mock.Mock()
+        cli.secret_bytes.return_value = b"k"
+
+        def fetch_raw(c, cfg, now=None, readiness=None, shared=None):
+            return {"fileSystem": {"FileSystemId": cfg["fsxId"]}, "volumes": []}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(lh, "BotoCli", return_value=cli), \
+                mock.patch.object(lh.backends_mod, "discover", return_value=discovery), \
+                mock.patch.object(lh.collector, "fetch_raw", side_effect=fetch_raw), \
+                mock.patch.object(lh.collector, "fetch_shared", return_value={"errors": []}), \
+                mock.patch.object(lh, "make_handler") as mh:
+            lh.lambda_handler(event("/"), None)
+            return mh.call_args.args[0](), seen
+
+    def test_discover_false_is_one_file_system(self):
+        cfg = dict(json.loads(self.ENV["STATUS_CONFIG"]), discover=False)
+        status, _ = self._produce(dict(self.ENV, STATUS_CONFIG=json.dumps(cfg)), ([], []))
+        self.assertEqual(len(status["fileSystems"]), 1)
+
+    def test_discovered_backend_adds_a_file_system(self):
+        extra = {"name": "drs-fsxn-b", "function": "drs-fsxn-b", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "s",
+                 "paramPrefix": "/b", "automationDoc": "d", "ontapHost": "10.0.0.2", "secretArn": "arn:fake-b"}
+        status, seen = self._produce(self.ENV, ([extra], []))
+        self.assertEqual(len(status["fileSystems"]), 2)
+        self.assertEqual(seen, [("10.0.0.2", "arn:fake-b")])
+
+    def test_primary_backend_is_named_by_the_config(self):
+        cfg = dict(json.loads(self.ENV["STATUS_CONFIG"]), backendName="drs-fsxn-main")
+        status, _ = self._produce(dict(self.ENV, STATUS_CONFIG=json.dumps(cfg)), ([], []))
+        self.assertEqual(status["fileSystems"][0]["backend"], "drs-fsxn-main")
+        self.assertEqual(status["hosts"], [])
+
+    def test_discovered_backend_without_host_or_secret_is_an_error_and_skipped(self):
+        extra = {"name": "drs-fsxn-b", "function": "drs-fsxn-b", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "s",
+                 "paramPrefix": "/b", "automationDoc": "d"}
+        status, seen = self._produce(self.ENV, ([extra], []))
+        self.assertEqual(len(status["fileSystems"]), 1)
+        self.assertEqual(seen, [])
+        self.assertTrue(any("drs-fsxn-b" in e for e in status["errors"]))
+
     def test_readiness_config_and_fetcher_passed_to_collector(self):
         cfg_env = json.loads(self.ENV["STATUS_CONFIG"])
         cfg_env.update(drSubnetId="subnet-0aaaaaaaaaaaaaaaa", recoveryProfile="prof", postLaunchDoc="doc-pl",
@@ -262,12 +306,13 @@ class LambdaEntryTest(unittest.TestCase):
         env = dict(self.ENV, STATUS_CONFIG=json.dumps(cfg_env), REDACTION_KEY="k")
         seen = {}
 
-        def fetch_raw(cli, cfg, now=None, readiness=None):
+        def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
             seen.update(cfg=cfg, readiness=readiness)
             return {}
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(lh, "BotoCli", return_value=mock.Mock()), \
                 mock.patch.object(lh.collector, "fetch_raw", side_effect=fetch_raw), \
+                mock.patch.object(lh.collector, "fetch_shared", return_value={"errors": []}), \
                 mock.patch.object(lh.collector, "build_status", return_value={"hosts": []}), \
                 mock.patch.object(lh, "make_handler") as mh:
             lh.lambda_handler(event("/"), None)

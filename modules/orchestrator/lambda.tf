@@ -53,7 +53,15 @@ resource "aws_lambda_function" "orchestrator" {
     }
   }
 
-  tags = local.tags
+  # The status page discovers deployments by these tags (read-only; see docs/status-page.md).
+  tags = merge(local.tags, {
+    "drs-fsxn:backend"        = var.name_prefix
+    "drs-fsxn:fsx-id"         = var.fsxn_file_system_id
+    "drs-fsxn:svm"            = var.svm_name
+    "drs-fsxn:param-prefix"   = local.param_prefix
+    "drs-fsxn:automation-doc" = "${var.name_prefix}-AttachLuns" # same name as aws_ssm_document.attach_luns (referencing it would be a cycle)
+    "drs-fsxn:ontap-host"     = var.status_ontap_host != "" ? var.status_ontap_host : var.fsxn_management_ip
+  }, var.status_ontap_secret_arn != "" ? { "drs-fsxn:status-secret-arn" = var.status_ontap_secret_arn } : {})
 
   depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc]
 }
