@@ -13,6 +13,8 @@ window.Demo = (() => {
     APP01: { src: "i-0aaaaaaaaaaaaaaaa", ip: "10.20.1.21", cg: "cg_app01", vols: [["app01_data", 200, 124], ["app01_logs", 100, 31]] },
     SQL01: { src: "i-0bbbbbbbbbbbbbbbb", ip: "10.20.1.22", cg: "cg_sql01", spt: 1, vols: [["sql01_data", 500, 312], ["sql01_log", 150, 48], ["sql01_tempdb", 100, 22]] },
     FILE01: { src: "i-0cccccccccccccccc", ip: "10.20.1.23", cg: "cg_file01", spt: 4, vols: [["file01_share", 4096, 2610], ["file01_arch", 2048, 1310]] },
+    // only in scenario 7 (several file systems); the other scenarios do not list it
+    WEB01: { src: "i-04444444444444444", ip: "10.20.1.25", cg: "cg_web01", extra: true, vols: [["web01_data", 150, 52]] },
   };
   // LUN layout per host: [volume, lun, letter, label, sizeGiB, NTFS fullness]. FILE01 shows the 22-disk case.
   const LUNS = {
@@ -22,9 +24,10 @@ window.Demo = (() => {
     FILE01: "DEFGHIJKLMNOPQRSTUVWXY".split("").map((l, i) => [i < 11 ? "file01_share" : "file01_arch", `lun${i % 11}`, l,
       i < 11 ? `SHARE${String(i + 1).padStart(2, "0")}` : `ARCH${String(i - 10).padStart(2, "0")}`, i < 11 ? 300 : 150,
       [0.42, 0.67, 0.91, 0.23, 0.55, 0.78, 0.12, 0.84, 0.49, 0.97, 0.61][i % 11]]),
+    WEB01: [["web01_data", "lun0", "D", "WEBDATA", 120, 0.35]],
   };
   const serial = (h, i, clone) => `lWB1g+${clone ? "c" : "p"}${h.slice(0, 3)}${String(i).padStart(2, "0")}`;
-  const DRILL = { APP01: "i-0dddddddddddddddd", SQL01: "i-0eeeeeeeeeeeeeeee", FILE01: "i-0ffffffffffffffff" };
+  const DRILL = { APP01: "i-0dddddddddddddddd", SQL01: "i-0eeeeeeeeeeeeeeee", FILE01: "i-0ffffffffffffffff", WEB01: "i-05555555555555555" };
   const REC = "i-01111111111111111", FB = "i-02222222222222222";
   const SCENARIOS = [
     { id: "steady", title: "① Steady state", dur: 25 },
@@ -33,6 +36,7 @@ window.Demo = (() => {
     { id: "failback", title: "④ Failback", dur: 70 },
     { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
+    { id: "fleet", title: "⑦ Several file systems", dur: 40 },
   ];
   let cur = "steady", t0 = Date.now(), touring = false;
   const listeners = [];
@@ -121,7 +125,7 @@ window.Demo = (() => {
   }
 
   function prodVolumes() {
-    return Object.entries(HOSTS).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
+    return Object.entries(HOSTS).filter(([, d]) => !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
       name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used,
       iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
       throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
@@ -200,7 +204,58 @@ window.Demo = (() => {
   }
 
   // ---------------------------------------------------------------- scenarios
+  // Scenario 7: three file systems, one deployment each. Shared (APP01, SQL01), dedicated and nearly full (FILE01),
+  // dedicated (WEB01, still syncing). SQL01 keeps its tempdb on the second file system: the "spans 2 FS" case.
+  function buildFleet() {
+    const mkFs = (c, name, backend, ips, used, total, health) => {
+      const fs = fsxnBase();
+      const id = `fs-0${c.repeat(16)}`, node = `FsxId0${c.repeat(12)}`;
+      Object.assign(fs, { id, name, backend, health, svm: "svm_dr",
+        nodes: [1, 2].map((n, i) => ({ name: `${node}-0${n}`, az: AZ[i], state: "up", takeover: "not_attempted" })),
+        capacity: { totalGiB: total, usedGiB: used } });
+      fs.lifs = ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: fs.nodes[i].name, node: fs.nodes[i].name, az: AZ[i], state: "up", home: true }));
+      fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0);
+      return fs;
+    };
+    const A = mkFs("a", "fsx-shared", "drs-fsxn-shared", ["10.20.1.45", "10.20.2.87"], 1500, 4096, "ok");
+    const B = mkFs("b", "fsx-files", "drs-fsxn-files", ["10.20.1.46", "10.20.2.88"], 1650, 2048, "warn");
+    const C = mkFs("c", "fsx-web", "drs-fsxn-web", ["10.20.1.47", "10.20.2.89"], 220, 1024, "ok");
+    const volFsId = { app01_data: A.id, app01_logs: A.id, sql01_data: A.id, sql01_log: A.id, sql01_tempdb: B.id,
+      file01_share: B.id, file01_arch: B.id, web01_data: C.id };
+    const volumes = prodVolumes().map((v) => ({ ...v, fsId: volFsId[v.name] }));
+    const nowIso = new Date().toISOString();
+    const spanning = { lifs: [...A.lifs, ...B.lifs] };
+    const sqlSrc = sourceInst("SQL01", spanning, { paths: paths(spanning, true, 1) });
+    const rd = (h) => readiness("drift", {
+      launchTemplate: { status: "crit", fix: fix(h, "configure-drs.sh"), text: "security groups sg-0ffffffffffffffff, expected only the isolated SG (a drill could boot with network access)" },
+      lastDrill: { status: "warn", text: "drill overdue: last drill 41 d ago (limit 30 d)", fix: fix(h, "drs-test.sh drill") },
+    }, done(60));
+    const sync = Math.min(99, 40 + Math.round(((Date.now() / 1000) % 120) / 2));
+    const webRd = readiness("syncing", { replication: { status: "running", text: `transferring data, ${sync}%`, progress: { pct: sync, etaMinutes: 12, phase: "transferring data" } },
+      lastDrill: { status: "pending", text: "waiting for replication to finish" } }, done(0));
+    const web = sourceInst("WEB01", C);
+    const rows = [
+      ["APP01", A, ["protected", [sourceInst("APP01", A)], rep("APP01")], A.backend],
+      ["SQL01", A, ["protected", [sqlSrc], rep("SQL01")], A.backend, [A.id, B.id]],
+      ["FILE01", B, ["protected", [sourceInst("FILE01", B)], rep("FILE01"), rd("FILE01")], B.backend],
+      ["WEB01", C, ["protected", [web], rep("WEB01", { state: "INITIAL_SYNC", lagSeconds: null }), webRd], C.backend],
+    ];
+    const hosts = rows.map(([h, fs, [state, insts, r, rdv], backend, ids]) => ({
+      ...finishHost(h, state, insts, r, volumes, nowIso, rdv), key: `${backend}/${h}`, fsIds: ids || [fs.id],
+    }));
+    const events = [
+      { time: iso(40), level: "warn", text: "fsx-files at 81% capacity: FILE01 volumes growing" },
+      { time: iso(600), level: "info", text: "WEB01: onboard.sh finished, initial DRS sync running" },
+      { time: iso(86400 * 0.9), level: "info", text: "DRS drill job drsjob-5c1 (user) completed" },
+    ];
+    const out = { generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn: A, fileSystems: [A, B, C],
+      volumes, hosts, events };
+    out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };
+    return out;
+  }
+
   function build(id, t) {
+    if (id === "fleet") return buildFleet();
     const fsxn = fsxnBase();
     let volumes = prodVolumes();
     const events = [
@@ -212,7 +267,7 @@ window.Demo = (() => {
     let load = 1, latBump = 0;
 
     if (id === "steady") {
-      Object.keys(HOSTS).forEach((h) => { hosts[h] = ["protected", steady(h), rep(h)]; });
+      Object.keys(HOSTS).filter((h) => !HOSTS[h].extra).forEach((h) => { hosts[h] = ["protected", steady(h), rep(h)]; });
     }
 
     if (id === "drill") {
