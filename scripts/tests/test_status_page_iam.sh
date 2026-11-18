@@ -78,7 +78,9 @@ ALLOWED = {"drs:DescribeSourceServers", "drs:DescribeRecoveryInstances", "drs:De
            "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSubnets", "fsx:DescribeFileSystems",
            "cloudwatch:GetMetricData", "secretsmanager:GetSecretValue",
            # readiness checks (status page Onboarding & readiness view)
-           "drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions"}
+           "drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions",
+           # several file systems: orchestrator deployments are discovered by tag
+           "tag:GetResources"}
 RES_OK = {"aws_iam_role", "aws_iam_role_policy", "aws_iam_role_policy_attachment"}
 ATTACH_TYPES = {"aws_iam_role_policy", "aws_iam_role_policy_attachment", "aws_iam_policy_attachment",
                 "aws_iam_role_policies_exclusive", "aws_iam_role_policy_attachments_exclusive"}
@@ -244,6 +246,32 @@ for a in drs:GetLaunchConfiguration drs:ListLaunchActions ec2:DescribeLaunchTemp
   if grep -q "\"$a\"" "$REAL"; then echo "PASS readiness action $a granted"; else echo "FAIL MISSING_READINESS: $a not granted"; fail=1; fi
 done
 
+# Several file systems: statement-level checks the action lint cannot express.
+stmt_check() { # file : prints FAIL lines, returns 1 on any
+  python3 -I - "$1" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+src = re.sub(r"^\s*#.*$", "", src, flags=re.M)
+def stmt(sid):
+    m = re.search(r'statement\s*\{[^{}]*?sid\s*=\s*"%s"(.*?)\n  \}' % re.escape(sid), src, re.S)
+    return m.group(1) if m else None
+rc = 0
+tag = stmt("TagDiscovery")
+if tag is None or re.findall(r'"([^"]+)"', re.search(r"actions\s*=\s*\[(.*?)\]", tag, re.S).group(1)) != ["tag:GetResources"]:
+    print("FAIL TAG_STATEMENT: TagDiscovery must exist and contain only tag:GetResources"); rc = 1
+else:
+    print("PASS TagDiscovery holds only tag:GetResources")
+sec = stmt("StatusOntapSecret")
+res = re.search(r"resources\s*=\s*(.*)", sec or "")
+if not res or re.sub(r"\s", "", res.group(1)) != "concat([var.status_ontap_secret_arn],var.status_discovery_secret_arns)":
+    print("FAIL SECRET_RESOURCES: secrets statement must be own secret plus var.status_discovery_secret_arns"); rc = 1
+else:
+    print("PASS secrets statement is the own secret plus the listed discovery secrets")
+sys.exit(rc)
+PYEOF
+}
+stmt_check "$REAL" || fail=1
+
 # ------------------------------------------------------------------ self-test
 # The unmodified copy must pass (also with comments that contain ] " and // in them); every mutation below must
 # be rejected with its SPECIFIC code, so removing any single check turns this section red.
@@ -374,6 +402,13 @@ mutant "unexpected aws_iam_policy_attachment" IAM_RESOURCE_TYPE 'resource "aws_i
 mutant "unexpected aws_iam data source" IAM_DATA_SOURCE 'data "aws_iam_role" "r" {
   name = "r"
 }'
+
+# Statement guard self-test: a wider secrets statement and a mixed tag statement must be rejected.
+mkdir -p "$T/stmt-secret" "$T/stmt-tag"
+sed 's/concat(\[var.status_ontap_secret_arn\], var.status_discovery_secret_arns)/["*"]/' "$REAL" > "$T/stmt-secret/status_page_iam.tf"
+stmt_check "$T/stmt-secret/status_page_iam.tf" 2>&1 | grep -q "^FAIL SECRET_RESOURCES" && echo "PASS selftest: wide secrets statement rejected" || { echo "FAIL selftest: wide secrets statement accepted"; fail=1; }
+sed 's/actions   = \["tag:GetResources"\]/actions   = ["tag:GetResources", "ec2:DescribeInstances"]/' "$REAL" > "$T/stmt-tag/status_page_iam.tf"
+stmt_check "$T/stmt-tag/status_page_iam.tf" 2>&1 | grep -q "^FAIL TAG_STATEMENT" && echo "PASS selftest: mixed tag statement rejected" || { echo "FAIL selftest: mixed tag statement accepted"; fail=1; }
 
 # Sibling file in the module attaches a policy to the status role: by reference, and by name string.
 sibling() { # name role-expression

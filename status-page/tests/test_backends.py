@@ -12,7 +12,7 @@ TAGS = {"drs-fsxn:backend": "drs-fsxn-a", "drs-fsxn:fsx-id": "fs-0aaaaaaaaaaaaaa
 
 
 def arn(name):
-    return f"arn:aws:lambda:eu-west-1:000000000000:function:{name}"
+    return f"arn:aws:lambda:eu-west-1:ACCOUNT:function:{name}"
 
 
 def entry(name, tags):

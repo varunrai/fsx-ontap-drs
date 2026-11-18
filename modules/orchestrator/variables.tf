@@ -134,6 +134,18 @@ variable "status_ontap_host" {
   default     = ""
 }
 
+variable "status_discovery_name_prefix" {
+  description = "Other orchestrator deployments (other FSx for ONTAP file systems) whose Lambda function name starts with this prefix and that carry the drs-fsxn:backend tag are shown on the status page. The status role may read SSM parameters under /<prefix>*. Deployments whose name_prefix does not start with it are not discovered."
+  type        = string
+  default     = "drs-fsxn"
+}
+
+variable "status_discovery_secret_arns" {
+  description = "ARNs (or ARN patterns) of the read-only ONTAP secrets of the other file systems the status page may read, in addition to status_ontap_secret_arn. Each other deployment publishes its secret in its drs-fsxn:status-secret-arn tag; the page can only use the ones listed here."
+  type        = list(string)
+  default     = []
+}
+
 variable "fsxn_file_system_id" {
   description = "FSxN file system ID (fs-...), read by the status page for metrics and describe calls. Required when enable_status_page is true."
   type        = string
