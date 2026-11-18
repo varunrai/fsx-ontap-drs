@@ -279,12 +279,18 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 
 /* ------------------------------------------------ tabs + readiness view */
 main[hidden] { display: none; }
-.tabs { display: flex; gap: 4px; }
-.tabs a { color: var(--dim); text-decoration: none; font: 600 11px var(--mono); letter-spacing: .8px; text-transform: uppercase;
-  padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; white-space: nowrap; }
-.tabs a:hover, .tabs a:focus-visible { color: var(--text); border-color: var(--line); outline: none; }
-.tabs a[aria-selected="true"] { color: var(--cyan); border-color: #22d3ee66; background: #22d3ee14; }
-#rd-count b { color: var(--red); margin-left: 4px; }
+/* view tabs: a bar under the header; the selected tab is raised and joins the page below it, the others read as inactive tabs */
+.viewbar { display: flex; align-items: flex-end; padding: 10px 18px 0; border-bottom: 1px solid var(--line); background: #070d19aa; }
+.tabs { display: flex; gap: 4px; margin-bottom: -1px; }
+.tabs a { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); text-decoration: none; font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 9px 18px 8px; background: #0a1220; border: 1px solid var(--line); border-bottom-color: var(--line); border-radius: 9px 9px 0 0;
+  white-space: nowrap; cursor: pointer; position: relative; transition: color .12s, background .12s; }
+.tabs a .ti { font-style: normal; font-size: 12px; opacity: .7; }
+.tabs a:hover { color: var(--text); background: var(--panel2); }
+.tabs a:focus-visible { color: var(--text); outline: 2px solid var(--cyan); outline-offset: -2px; }
+.tabs a[aria-selected="true"] { color: var(--text); background: var(--bg); border-color: var(--line); border-bottom-color: var(--bg); box-shadow: inset 0 2px 0 var(--cyan); cursor: default; }
+.tabs a[aria-selected="true"] .ti { color: var(--cyan); opacity: 1; }
+#rd-count b { color: #fff; background: var(--red); border-radius: 99px; padding: 0 6px; margin-left: 2px; font: 700 11px var(--mono); }
 #view-readiness { display: flex; flex-direction: column; gap: 12px; padding: 12px 18px 18px; }
 /* an id selector outranks main[hidden]: without this the hidden view is still drawn under the other tab (#106) */
 #view-readiness[hidden] { display: none; }
@@ -370,6 +376,14 @@ button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outlin
 .fsf-q { width: 100%; margin-bottom: 6px; background: #050a14; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: 11.5px var(--mono); }
 .fsf-q:focus { border-color: var(--cyan); outline: none; }
 .fsf-list { max-height: 168px; overflow-y: auto; }
+.fsf { position: relative; }
+.fsf-head { gap: 6px; flex-wrap: nowrap; align-items: center; }
+.fsf-title, .fsf-head .mono, .fsf-toggle { white-space: nowrap; }
+.fsf-title { letter-spacing: .2px; font-size: 10.5px; }
+.fsf-toggle { margin-left: auto; }
+.fsf-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 12; padding: 8px; background: var(--panel); border: 1px solid #22d3ee66;
+  border-radius: 8px; box-shadow: 0 14px 36px #000b; }
+.fsf-pop .fsf-list { max-height: min(340px, 55vh); }
 .fsr { display: grid; grid-template-columns: 14px 10px minmax(0, 1fr) 34px 18px; gap: 6px; align-items: center; padding: 3px 4px; border-radius: 5px;
   cursor: pointer; font: 11.5px var(--mono); }
 .fsr:hover, .fsr:focus-within { background: var(--panel); }

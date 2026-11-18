@@ -112,7 +112,17 @@
     $("#view-readiness").hidden = v !== "readiness";
     $("#tab-status").setAttribute("aria-selected", String(v === "status"));
     $("#tab-readiness").setAttribute("aria-selected", String(v === "readiness"));
+    // roving tabindex: the selected tab is the one in the tab order; arrows move between tabs
+    $("#tab-status").tabIndex = v === "status" ? 0 : -1;
+    $("#tab-readiness").tabIndex = v === "readiness" ? 0 : -1;
   }
+  document.querySelector(".tabs")?.addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const to = e.key === "ArrowLeft" || e.key === "Home" ? "#status" : "#readiness";
+    location.hash = to;
+    $(to === "#status" ? "#tab-status" : "#tab-readiness").focus();
+  });
 
   function renderReadiness(d) {
     const order = Object.fromEntries(hostsByFs(d).map((g, n) => [g.fs.id, n]));
@@ -248,12 +258,18 @@
   // colour = health, fill = capacity used) gives the fleet at a glance however many there are; the checklist below
   // selects one or several (none selected = all), worst first, with a search box once there are many.
   const HEALTH_RANK = { crit: 0, unknown: 1, warn: 2, ok: 3 };
-  const FS_FULL_PCT = 85, FS_SEARCH_MIN = 7;
+  const FS_FULL_PCT = 85, FS_SEARCH_MIN = 7, FS_INLINE_MAX = 4;  // up to 4 file systems the list sits inline; more open as a popover
   const fsHealth = (f) => (f.health in HEALTH_RANK ? f.health : "unknown");
   const needsAttention = (f) => fsHealth(f) !== "ok" || fsPct(f) >= FS_FULL_PCT;
   const worstFirst = (a, b) => HEALTH_RANK[fsHealth(a)] - HEALTH_RANK[fsHealth(b)] || fsPct(b) - fsPct(a) || fsName(a).localeCompare(fsName(b));
   const HEALTH_WORD = { crit: "critical", unknown: "no data", warn: "warning", ok: "ok" };
-  const fsq = { q: "" };
+  const fsq = { q: "", open: false };
+  document.addEventListener("mousedown", (e) => {
+    if (fsq.open && !e.target.closest("#fs-filter") && ui.data) { fsq.open = false; renderFsFilter(ui.data); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && fsq.open && ui.data) { fsq.open = false; renderFsFilter(ui.data); $("#fs-toggle")?.focus(); }
+  });
   function fsHostCounts(d) {
     const n = {};
     hostsByFs(d).forEach((g) => { n[g.fs.id] = g.rows.filter((r) => !r.ghost).length; });
@@ -269,34 +285,39 @@
     const shown = q ? sorted.filter((f) => [fsName(f), f.id, f.backend, HEALTH_WORD[fsHealth(f)]].some((v) => String(v || "").toLowerCase().includes(q))) : sorted;
     const nSel = ui.fsSel.size;
     const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% full · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
-    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0]), [...ui.fsSel], q]);
+    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0]), [...ui.fsSel], q, fsq.open]);
     if (el.dataset.sig === sig) return;  // rebuild only on change: a refresh never resets focus or scrolling
     el.dataset.sig = sig;
     const keep = el.querySelector(".fsf-list")?.scrollTop || 0, hadFocus = document.activeElement?.closest?.("#fs-filter") ? document.activeElement.dataset.fsId || document.activeElement.id : null;
     const quick = (id, label, on, dis) => `<button type="button" class="fsq ${on ? "on" : ""}" id="${id}" aria-pressed="${!!on}" ${dis ? "disabled" : ""}>${label}</button>`;
-    el.innerHTML = `
-      <div class="fsf-head"><span class="fsf-title">File systems</span><span class="dim mono">${nSel ? `${nSel} of ${fss.length}` : `all ${fss.length}`}</span></div>
-      <div class="fsf-strip" role="group" aria-label="File systems overview">${sorted.map((f) => `<button type="button" class="fcell ${fsHealth(f)} ${ui.fsSel.has(f.id) ? "on" : ""} ${nSel && !ui.fsSel.has(f.id) ? "dim" : ""}"
-        data-fs-id="${esc(f.id)}" style="--p:${Math.round(fsPct(f))}%" title="${esc(tip(f))}" aria-label="${esc(tip(f))}" aria-pressed="${ui.fsSel.has(f.id)}"></button>`).join("")}</div>
-      <div class="fsf-quick">${quick("fs-all", "All", !nSel)}${quick("fs-problems", `Problems${problems.length ? ` <b>${problems.length}</b>` : ""}`, nSel && nSel === problems.length && problems.every((f) => ui.fsSel.has(f.id)), !problems.length)}${nSel ? quick("fs-clear", "Clear ✕", false) : ""}</div>
-      ${fss.length >= FS_SEARCH_MIN ? `<input id="fs-q" class="fsf-q" type="search" placeholder="filter ${fss.length} file systems…" value="${esc(fsq.q)}" autocomplete="off" spellcheck="false" aria-label="Filter file systems">` : ""}
+    const inline = fss.length <= FS_INLINE_MAX;
+    // the checklist: inline for a few file systems, otherwise a popover that floats over the page instead of pushing it down
+    const listHtml = `${fss.length >= FS_SEARCH_MIN ? `<input id="fs-q" class="fsf-q" type="search" placeholder="filter ${fss.length} file systems…" value="${esc(fsq.q)}" autocomplete="off" spellcheck="false" aria-label="Filter file systems">` : ""}
       <div class="fsf-list" role="group" aria-label="Select file systems">${shown.map((f) => {
         const h = fsHealth(f), pct = Math.round(fsPct(f)), on = ui.fsSel.has(f.id), n = hosts[f.id] || 0;
         return `<label class="fsr ${on ? "on" : ""}" title="${esc(tip(f))}"><input type="checkbox" data-fs-id="${esc(f.id)}" ${on ? "checked" : ""}>
           <i class="fsdot ${h}"></i><span class="fnm">${esc(fsName(f))}</span><span class="fbar ${h} ${pct >= FS_FULL_PCT ? "full" : ""}" style="--p:${pct}%"></span><span class="fcnt">${n}</span></label>`;
       }).join("") || `<div class="dim fsf-empty">no file system matches “${esc(fsq.q)}”</div>`}</div>`;
+    el.innerHTML = `
+      <div class="fsf-head"><span class="fsf-title">File systems</span><span class="dim mono">${nSel ? `${nSel} of ${fss.length}` : `all ${fss.length}`}</span>
+        ${inline ? "" : `<button type="button" class="fsq fsf-toggle" id="fs-toggle" aria-expanded="${fsq.open}" aria-controls="fs-pop">${fsq.open ? "Close ▴" : "Choose ▾"}</button>`}</div>
+      <div class="fsf-strip" role="group" aria-label="File systems overview">${sorted.map((f) => `<button type="button" class="fcell ${fsHealth(f)} ${ui.fsSel.has(f.id) ? "on" : ""} ${nSel && !ui.fsSel.has(f.id) ? "dim" : ""}"
+        data-fs-id="${esc(f.id)}" style="--p:${Math.round(fsPct(f))}%" title="${esc(tip(f))}" aria-label="${esc(tip(f))}" aria-pressed="${ui.fsSel.has(f.id)}"></button>`).join("")}</div>
+      <div class="fsf-quick">${quick("fs-all", "All", !nSel)}${quick("fs-problems", `Problems${problems.length ? ` <b>${problems.length}</b>` : ""}`, nSel && nSel === problems.length && problems.every((f) => ui.fsSel.has(f.id)), !problems.length)}${nSel ? quick("fs-clear", "Clear ✕", false) : ""}</div>
+      ${inline ? listHtml : fsq.open ? `<div class="fsf-pop" id="fs-pop" role="dialog" aria-label="Choose file systems">${listHtml}</div>` : ""}`;
     const list = el.querySelector(".fsf-list");
-    list.scrollTop = keep;
+    if (list) list.scrollTop = keep;  // no list while the popover is closed
     const toggle = (id) => { const next = new Set(ui.fsSel); next.has(id) ? next.delete(id) : next.add(id); setFsSel(next); };
     el.querySelectorAll(".fcell").forEach((b) => b.addEventListener("click", () => toggle(b.dataset.fsId)));
     el.querySelectorAll(".fsr input").forEach((b) => b.addEventListener("change", () => toggle(b.dataset.fsId)));
+    $("#fs-toggle")?.addEventListener("click", () => { fsq.open = !fsq.open; fsq.q = ""; renderFsFilter(ui.data); (fsq.open ? ($("#fs-q") || el.querySelector(".fsr input")) : $("#fs-toggle"))?.focus(); });
     $("#fs-all").addEventListener("click", () => setFsSel([]));
     $("#fs-problems").addEventListener("click", () => setFsSel(problems.map((f) => f.id)));
     $("#fs-clear")?.addEventListener("click", () => setFsSel([]));
     const qi = $("#fs-q");
     if (qi) {
       qi.addEventListener("input", () => { fsq.q = qi.value; renderFsFilter(ui.data); const n = $("#fs-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
-      qi.addEventListener("keydown", (e) => { if (e.key === "Escape" && qi.value) { e.preventDefault(); fsq.q = ""; renderFsFilter(ui.data); $("#fs-q").focus(); } });
+      qi.addEventListener("keydown", (e) => { if (e.key === "Escape" && qi.value) { e.stopPropagation(); e.preventDefault(); fsq.q = ""; renderFsFilter(ui.data); $("#fs-q").focus(); } });
     }
     if (hadFocus) (el.querySelector(`[data-fs-id="${CSS.escape(hadFocus)}"]`) || document.getElementById(hadFocus))?.focus();
   }
