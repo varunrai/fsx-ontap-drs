@@ -26,7 +26,7 @@ _PATTERN = re.compile(
     r"|(?P<fsxid>\bFsxId(?P<fsxhex>[0-9a-f]+))"
     # Real AWS forms only (8 or 17 hex), and the prefix must start a token, so hostnames
     # like sql-fs-01 or web-s-1a are not mistaken for ids.
-    r"|(?P<id>(?<![\w-])(?:i|vol|sg|subnet|fs|s|drsjob)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b)"
+    r"|(?P<id>(?<![\w-])(?:i|vol|sg|subnet|fs|s|drsjob|lt)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b)"
     r"|(?P<ip>\b\d{1,3}(?:\.\d{1,3}){3}\b)"
     r"|(?P<acct>\b\d{12}\b)"
 )

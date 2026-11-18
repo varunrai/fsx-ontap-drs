@@ -7,6 +7,7 @@ reachable from inside the VPC). Output schema: see README.md.
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -14,6 +15,8 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+import readiness as readiness_mod
 
 DRILL_PREFIX = "drl_"
 DRILL_MARKER = "drs-fsxn-drill"
@@ -165,15 +168,71 @@ def _automations(cli, cfg, now):
                      e["AutomationExecutionId"])["AutomationExecution"] for e in execs[:10]]
 
 
-def fetch_raw(cli, cfg, now=None):
-    """Runs every read in parallel; a failing source becomes an entry in raw['errors']."""
+class ReadinessFetcher:
+    """Per-source-server launch settings for the readiness checks, cached separately from the page's short TTL.
+
+    `get(ids)` returns {"bySource": {sid: {"launchConfig", "launchActions", "launchTemplate"}}, "errors": [...]}.
+    The whole result is reused for `ttl` seconds unless the set of source server ids changes. A failing read
+    leaves only that value None and adds "readiness <sid> <op>: <message>" to errors.
+    """
+
+    def __init__(self, cli, ttl=300, clock=time.time):
+        self._cli, self._ttl, self._clock = cli, ttl, clock
+        self._lock = threading.Lock()
+        self._key, self._value, self._at = None, None, 0.0
+
+    def get(self, source_server_ids, version=None):
+        """`version` (the onboard.sh progress records) also keys the cache: configure-drs.sh changes the launch
+        settings minutes after the source server appeared, so a progress update must refetch them."""
+        key = (tuple(sorted({i for i in source_server_ids if i})), version)
+        with self._lock:
+            if self._value is None or key != self._key or self._clock() - self._at > self._ttl:
+                self._value, self._key, self._at = self._fetch(key[0]), key, self._clock()
+            return self._value
+
+    def _fetch(self, ids):
+        errors = []
+
+        def read(sid, service, op, *args):
+            try:
+                return self._cli.call(service, op, *args)
+            except Exception as e:  # noqa: BLE001 - one unreadable setting must not blank the page
+                errors.append(f"readiness {sid} {op}: {e}")
+                return None
+
+        def one(sid):
+            lc = read(sid, "drs", "get-launch-configuration", "--source-server-id", sid)
+            actions = read(sid, "drs", "list-launch-actions", "--resource-id", sid)
+            tpl = None
+            if lc and lc.get("ec2LaunchTemplateID"):
+                res = read(sid, "ec2", "describe-launch-template-versions", "--launch-template-id",
+                           lc["ec2LaunchTemplateID"], "--versions", "$Default")
+                tpl = ((res or {}).get("LaunchTemplateVersions") or [{}])[0].get("LaunchTemplateData") if res else None
+            return sid, {"launchConfig": lc, "launchActions": (actions or {}).get("items") if actions else None,
+                         "launchTemplate": tpl}
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            by_source = dict(pool.map(one, ids))
+        return {"bySource": by_source, "errors": errors}
+
+
+def fetch_raw(cli, cfg, now=None, readiness=None):
+    """Runs every read in parallel; a failing source becomes an entry in raw['errors'].
+
+    `readiness` is a ReadinessFetcher shared across refreshes (its own longer cache); without one the launch
+    settings are read on every call.
+    """
     now = now or dt.datetime.now(dt.timezone.utc)
-    since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
+    # DRS jobs for the readiness "last drill" check (its limit plus a day, at least 31 days); the feed keeps 24 h.
+    days = max(31, math.ceil(float(cfg.get("drillMaxAgeDays") or 30)) + 1)
+    since = (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
     tasks = {
         "hostParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                        f"{cfg['paramPrefix']}/host", "--recursive")["Parameters"],
         "diskReports": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                         f"{cfg['paramPrefix']}/disks", "--recursive")["Parameters"],
+        "onboardingParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
+                                             f"{cfg['paramPrefix']}/onboarding", "--recursive")["Parameters"],
         "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
         "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
         "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
@@ -197,11 +256,14 @@ def fetch_raw(cli, cfg, now=None):
     ids = set()
     for p in raw.get("hostParams") or []:
         ids.add(_json(p.get("Value")).get("instanceId"))
+    for p in raw.get("onboardingParams") or []:
+        iid = (readiness_mod.parse_progress(p.get("Value")) or {}).get("instanceId")
+        ids.add(iid if isinstance(iid, str) else None)
     for s in raw.get("sourceServers") or []:
         ids.add(_source_instance_id(s))
     for r in raw.get("recoveryInstances") or []:
         ids.add(r.get("ec2InstanceID"))
-    ids = sorted(i for i in ids if i)
+    ids = sorted(i for i in ids if isinstance(i, str) and i)
     fs_subnets = (raw.get("fileSystem") or {}).get("SubnetIds", [])
     second = {
         "instances": lambda: [i for r in cli.call("ec2", "describe-instances", "--filters", json.dumps(
@@ -219,16 +281,26 @@ def fetch_raw(cli, cfg, now=None):
             except Exception as e:  # noqa: BLE001
                 raw[key] = None
                 errors.append(f"{key}: {e}")
+    sids = [s.get("sourceServerID") for s in raw.get("sourceServers") or []]
+    try:
+        version = tuple(sorted((p.get("Name"), p.get("Value")) for p in raw.get("onboardingParams") or []))
+        raw["readiness"] = (readiness or ReadinessFetcher(cli, ttl=0)).get(sids, version=version)
+        errors.extend(raw["readiness"].get("errors") or [])
+    except Exception as e:  # noqa: BLE001
+        raw["readiness"] = {"bySource": {}, "errors": []}
+        errors.append(f"readiness: {e}")
     raw["errors"] = errors
     return raw
 
 
 # ------------------------------------------------------------------ helpers
 def _json(text):
+    """Parameter JSON -> dict; anything else (invalid, a list, a number) -> {} so one bad value never fails a page."""
     try:
-        return json.loads(text or "{}")
+        doc = json.loads(text or "{}")
     except ValueError:
         return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def _source_instance_id(ss):
@@ -482,6 +554,19 @@ def build_status(raw, cfg, now=None):
 
     # ---- hosts
     records = [_json(p.get("Value")) for p in raw.get("hostParams") or []]
+    # onboard.sh progress records (<prefix>/onboarding/<HOST>); a host that only has one is mid-onboarding
+    progress = {p["Name"].rsplit("/", 1)[-1].upper(): readiness_mod.parse_progress(p.get("Value"))
+                for p in raw.get("onboardingParams") or [] if p.get("Name")}
+    known = {str(r.get("hostname", "")).upper() for r in records}
+    stubs = set()
+    for key, prog in sorted(progress.items()):
+        if key not in known:
+            iid = (prog or {}).get("instanceId")
+            records.append({"hostname": key, "instanceId": iid if isinstance(iid, str) else None})
+            stubs.add(key)
+    ec2_by_id = {i.get("InstanceId"): i for i in raw.get("instances") or []}
+    rd = raw.get("readiness") or {}
+    rd_by_source, rd_errors = rd.get("bySource") or {}, rd.get("errors") or []
     servers = raw.get("sourceServers") or []
     ris = raw.get("recoveryInstances") or []
     hosts = []
@@ -560,6 +645,36 @@ def build_status(raw, cfg, now=None):
                       and v["expiresAt"] and v["expiresAt"] < now.isoformat())
         if expired:
             alerts.append({"level": "warn", "text": f"{expired} drill clone(s) past TTL"})
+        sid = (ss or {}).get("sourceServerID")
+        settings = rd_by_source.get(sid) or {}
+        sid_failed = bool(sid) and (sid not in rd_by_source or any(f"readiness {sid} " in e for e in rd_errors))
+        # a failed existing read makes the checks that depend on it unknown, not false drift
+        base_unknown = set()
+        if raw.get("sourceServers") is None:
+            base_unknown |= {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}
+        if raw.get("instances") is None:
+            base_unknown.add("tag")
+        if raw.get("jobs") is None:
+            base_unknown.add("lastDrill")
+        rd_inputs = {
+            "host": host, "drState": state, "progress": progress.get(host.upper()),
+            "record": None if host.upper() in stubs else rec, "sourceServer": ss,
+            "productionInstance": ec2_by_id.get(prod_id),
+            "launchConfig": settings.get("launchConfig"), "launchActions": settings.get("launchActions"),
+            "launchTemplate": settings.get("launchTemplate"), "drillJobs": raw.get("jobs") or [],
+            "unknown": {k for k in ("launchConfig", "launchActions", "launchTemplate")
+                        if sid_failed and settings.get(k) is None},
+        }
+        # launchActions feeds the postLaunch check
+        if "launchActions" in rd_inputs["unknown"]:
+            rd_inputs["unknown"] = (rd_inputs["unknown"] - {"launchActions"}) | {"postLaunch"}
+        rd_inputs["unknown"] |= base_unknown
+        host_readiness = readiness_mod.evaluate(rd_inputs, cfg, now)
+        for c in host_readiness["checks"]:
+            if c["status"] == "crit":
+                alerts.append({"level": "crit", "text": f"readiness: {c['label']}: {c['text']}"})
+            elif c["status"] == "warn" and c["id"] == "lastDrill":
+                alerts.append({"level": "warn", "text": f"readiness: {c['label']}: {c['text']}"})
         health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
 
         hosts.append({
@@ -568,7 +683,7 @@ def build_status(raw, cfg, now=None):
             # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
             "volumes": sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]}),
             "driveLetters": rec.get("volumes") or {},
-            "replication": replication, "instances": instances,
+            "replication": replication, "instances": instances, "readiness": host_readiness,
         })
 
     # ---- events
@@ -591,7 +706,14 @@ def build_status(raw, cfg, now=None):
         events.append({"time": _iso(ex.get("ExecutionStartTime")),
                        "level": "error" if st in ("Failed", "TimedOut") else "info",
                        "text": f"post-launch attach on {iid}: {st}"})
-    events = sorted([e for e in events if e["time"]], key=lambda e: e["time"], reverse=True)[:25]
+    # jobs are read for 31 days (readiness "last drill"); the feed shows the last 24 hours
+    day_ago = (now - dt.timedelta(hours=24)).isoformat()
+    events = sorted([e for e in events if e["time"] and e["time"] >= day_ago],
+                    key=lambda e: e["time"], reverse=True)[:25]
+    counts = {}
+    for h in hosts:
+        counts[h["readiness"]["state"]] = counts.get(h["readiness"]["state"], 0) + 1
 
     return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
-            "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events}
+            "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
+            "readiness": {"counts": counts}}

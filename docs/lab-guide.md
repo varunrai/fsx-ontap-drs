@@ -53,6 +53,9 @@ Times seen in the lab: Multi-AZ FSxN creation about 45 minutes, MPIO setup about
 sync about 55 minutes for a 35 GiB boot disk (about 13 MB/s, bound by the source's CPU). Wait until DRS
 replication is `CONTINUOUS` before the first drill.
 
+To watch the onboarding stage and then the host's readiness, open the [status page](./status-page.md) on the
+**Onboarding & readiness** tab (`#readiness`).
+
 ## Run drills and recovery
 
 The test driver is `scripts/drs-test.sh`:
@@ -95,7 +98,7 @@ scripts/lab-down.sh --yes            # destructive; without --yes it prints the 
 
 `CONFIRM=yes` works instead of `--yes`. In order, it terminates the DRS recovery instances of the lab source,
 disconnects and deletes its DRS source server, runs the Lambda `lab_cleanup` (a consistency group would block FSx
-volume deletion), deletes the SSM parameters under `<prefix>/host` and `<prefix>/disks`, deletes the DRS default
+volume deletion), deletes the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`, deletes the DRS default
 replication and conversion security groups in the lab VPC (polling while replication network interfaces drain),
 runs `terraform destroy` (on failure it repeats the security-group step and retries once), deletes the EBS
 snapshots DRS made for the lab source, and lists leftovers. Every step tolerates "not found", so it can be rerun.

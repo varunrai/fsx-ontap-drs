@@ -1,0 +1,258 @@
+"""Unit tests for the readiness evaluator (stdlib unittest; pure functions, no AWS).
+
+Run: python3 -m unittest discover -s status-page/tests
+"""
+
+import copy
+import datetime as dt
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import readiness  # noqa: E402
+
+NOW = dt.datetime(2025, 1, 10, 12, 0, tzinfo=dt.timezone.utc)
+SRC, SID = "i-0aaaaaaaaaaaaaaaa", "s-0bbbbbbbbbbbbbbbb"
+DR_SUBNET, PROD_SUBNET = "subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"
+CFG = {"securityGroups": {"isolated": ["sg-iso"], "drill": ["sg-drill"], "prod": ["sg-prod"]},
+       "drSubnetId": DR_SUBNET, "recoveryProfile": "drs-fsxn-recovery", "postLaunchDoc": "drs-fsxn-PostLaunchTrigger",
+       "drillMaxAgeDays": 30, "progressStaleHours": 2}
+
+
+def iso(delta):
+    return (NOW - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def drill_job(days_ago, ok=True, sid=SID):
+    return {"jobID": "drsjob-0cccccccccccccccc", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
+            "creationDateTime": iso(dt.timedelta(days=days_ago)),
+            "participatingServers": [{"sourceServerID": sid, "launchStatus": "LAUNCHED",
+                                      "launchActionsStatus": {"runs": [{"status": "SUCCEEDED" if ok else "FAILED"}]}}]}
+
+
+def progress(status="done", step=4, updated=dt.timedelta(minutes=1), pf="pass"):
+    return {"v": 1, "host": "APP01", "instanceId": SRC, "status": status, "step": step,
+            "stepName": ["preflight", "agent", "record", "launch"][step - 1],
+            "startedAt": iso(dt.timedelta(minutes=30)), "updatedAt": iso(updated), "error": None,
+            "preflight": {"at": iso(dt.timedelta(minutes=29)), "result": pf,
+                          "checks": [["fsx_multi_az", "PASS", "MULTI_AZ_1"]]}}
+
+
+def ready_inputs():
+    return {
+        "host": "APP01", "drState": "protected", "progress": progress(),
+        "record": {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC},
+        "sourceServer": {"sourceServerID": SID, "replicationDirection": "FAILOVER",
+                         "sourceProperties": {"identificationHints": {"awsInstanceID": SRC}},
+                         "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
+                                                 "replicatedDisks": [{"deviceName": "disk0"}]}},
+        "productionInstance": {"InstanceId": SRC, "SubnetId": PROD_SUBNET,
+                               "Tags": [{"Key": "drs-fsxn:host", "Value": "APP01"}]},
+        "launchConfig": {"postLaunchEnabled": True, "copyPrivateIp": False, "launchDisposition": "STARTED",
+                         "targetInstanceTypeRightSizingMethod": "NONE", "ec2LaunchTemplateID": "lt-0123456789abcdef0"},
+        "launchActions": [{"name": "FSxN attach LUNs", "active": True, "optional": False,
+                           "actionCode": "drs-fsxn-PostLaunchTrigger"}],
+        "launchTemplate": {"NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": DR_SUBNET, "Groups": ["sg-iso"]}],
+                           "IamInstanceProfile": {"Name": "drs-fsxn-recovery"}, "MetadataOptions": {"HttpTokens": "required"}},
+        "drillJobs": [drill_job(3)],
+        "unknown": set(),
+    }
+
+
+def run(inp=None, cfg=None):
+    return readiness.evaluate(inp or ready_inputs(), cfg or CFG, NOW)
+
+
+def check(res, cid):
+    return next(c for c in res["checks"] if c["id"] == cid)
+
+
+class ReadinessTest(unittest.TestCase):
+    def test_all_pass_is_ready(self):
+        res = run()
+        self.assertEqual(res["state"], "ready")
+        self.assertEqual([c["id"] for c in res["checks"]], list(readiness.CHECK_IDS))
+        self.assertEqual({c["status"] for c in res["checks"]}, {"pass"}, res["checks"])
+        self.assertEqual(len(readiness.CHECK_IDS), 9)
+        self.assertTrue(all(c["label"] == readiness.LABELS[c["id"]] for c in res["checks"]))
+
+    def test_two_disks_crit(self):
+        inp = ready_inputs()
+        inp["sourceServer"]["dataReplicationInfo"]["replicatedDisks"] = [{"deviceName": "d0"}, {"deviceName": "d1"}]
+        res = run(inp)
+        self.assertEqual(check(res, "agent")["status"], "crit")
+        self.assertIn("install-drs-agent.sh", check(res, "agent")["fix"])
+        self.assertEqual(res["state"], "drift")
+
+    def test_replication_states(self):
+        for state, extra, want in (("CONTINUOUS", {}, "pass"), ("STALLED", {}, "crit"), ("DISCONNECTED", {}, "crit"),
+                                   ("CONTINUOUS", {"lagDuration": "PT301S"}, "warn")):
+            inp = ready_inputs()
+            inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": state, **extra})
+            self.assertEqual(check(run(inp), "replication")["status"], want, (state, extra))
+        inp = ready_inputs()
+        inp["sourceServer"]["dataReplicationInfo"].update({"dataReplicationState": "INITIAL_SYNC", "replicatedDisks": [
+            {"deviceName": "d0", "totalStorageBytes": 100, "replicatedStorageBytes": 40}]})
+        c = check(run(inp), "replication")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("40%", c["text"])
+
+    def test_tag_missing_crit(self):
+        inp = ready_inputs()
+        inp["productionInstance"]["Tags"] = []
+        self.assertEqual(check(run(inp), "tag")["status"], "crit")
+        inp["productionInstance"]["Tags"] = [{"Key": "drs-fsxn:host", "Value": "OTHER"}]
+        self.assertEqual(check(run(inp), "tag")["status"], "crit")
+
+    def test_record_mismatch_crit(self):
+        inp = ready_inputs()
+        inp["record"]["instanceId"] = "i-0cccccccccccccccc"
+        self.assertEqual(check(run(inp), "record")["status"], "crit")
+        inp["record"] = None
+        self.assertEqual(check(run(inp), "record")["status"], "crit")
+
+    def test_launch_template_rules(self):
+        muts = [lambda t: t["NetworkInterfaces"][0].update(Groups=["sg-iso", "sg-prod"]),
+                lambda t: t["NetworkInterfaces"][0].update(SubnetId="subnet-0cccccccccccccccc"),
+                lambda t: t.update(IamInstanceProfile={"Name": "other"}),
+                lambda t: t.update(MetadataOptions={"HttpTokens": "optional"})]
+        for m in muts:
+            inp = ready_inputs()
+            m(inp["launchTemplate"])
+            c = check(run(inp), "launchTemplate")
+            self.assertEqual(c["status"], "crit", inp["launchTemplate"])
+            self.assertIn("scripts/configure-drs.sh", c["fix"])
+            self.assertIn("DRS_FSXN_HOST=APP01", c["fix"])
+        inp = ready_inputs()
+        inp["launchTemplate"]["IamInstanceProfile"] = {"Arn": "arn:aws:iam::123456789012:instance-profile/drs-fsxn-recovery"}
+        self.assertEqual(check(run(inp), "launchTemplate")["status"], "pass")
+
+    def test_launch_config_rules(self):
+        inp = ready_inputs()
+        inp["launchConfig"]["postLaunchEnabled"] = False
+        self.assertEqual(check(run(inp), "launchConfig")["status"], "crit")
+        inp = ready_inputs()
+        inp["launchConfig"]["targetInstanceTypeRightSizingMethod"] = "BASIC"
+        self.assertEqual(check(run(inp), "launchConfig")["status"], "warn")
+
+    def test_post_launch_action_rules(self):
+        for mut in ({"active": False}, {"optional": True}, {"actionCode": "AWS-Something"}, None):
+            inp = ready_inputs()
+            if mut is None:
+                inp["launchActions"] = []
+            else:
+                inp["launchActions"][0].update(mut)
+            self.assertEqual(check(run(inp), "postLaunch")["status"], "crit", mut)
+
+    def test_last_drill(self):
+        for jobs, want in (([drill_job(3)], "pass"), ([drill_job(31)], "warn"), ([], "warn"),
+                           ([drill_job(10), drill_job(2, ok=False)], "crit"),
+                           ([drill_job(2, sid="s-0ffffffffffffffff")], "warn")):
+            inp = ready_inputs()
+            inp["drillJobs"] = jobs
+            self.assertEqual(check(run(inp), "lastDrill")["status"], want, jobs)
+
+    def test_onboarding_pending(self):
+        inp = ready_inputs()
+        inp.update(progress=progress("running", 2), sourceServer=None, launchConfig=None, launchActions=None,
+                   launchTemplate=None, record=None, drillJobs=[], drState="unprotected")
+        inp["productionInstance"]["Tags"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "onboarding")
+        self.assertEqual(check(res, "preflight")["status"], "pass")
+        self.assertEqual(check(res, "agent")["status"], "running")
+        for cid in ("replication", "tag", "record", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"):
+            self.assertEqual(check(res, cid)["status"], "pending", cid)
+        self.assertEqual(res["progress"]["step"], 2)
+
+    def test_progress_failed(self):
+        inp = ready_inputs()
+        inp["progress"] = progress("failed", 1, pf="fail")
+        inp["progress"]["error"] = "preflight reported a FAIL"
+        res = run(inp)
+        self.assertEqual(res["state"], "failed")
+        self.assertEqual(check(res, "preflight")["status"], "crit")
+
+    def test_stale_progress(self):
+        inp = ready_inputs()
+        inp["progress"] = progress("running", 3, updated=dt.timedelta(hours=3))
+        res = run(inp)
+        self.assertEqual(res["state"], "warn")
+        self.assertTrue(res["progress"]["stale"])
+        self.assertIn("stopped reporting", check(res, "tag")["text"])
+        self.assertEqual(check(res, "preflight")["status"], "pass")  # real preflight result stays visible
+
+    def test_stale_progress_mid_onboarding_is_warn_not_drift(self):
+        """Final review I-2: a run that stopped at step 2 (no source server yet) is warn, not drift."""
+        inp = ready_inputs()
+        inp.update(progress=progress("running", 2, updated=dt.timedelta(hours=3)), sourceServer=None,
+                   launchConfig=None, launchActions=None, launchTemplate=None, record=None, drillJobs=[],
+                   drState="unprotected")
+        inp["productionInstance"]["Tags"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "warn")
+        self.assertNotIn("crit", {c["status"] for c in res["checks"]}, res["checks"])
+        self.assertEqual(check(res, "agent")["status"], "warn")
+        self.assertIn("stopped reporting at step 2", check(res, "agent")["text"])
+        for cid in ("replication", "tag", "record", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"):
+            self.assertEqual(check(res, cid)["status"], "pending", cid)
+
+    def test_null_identification_hints_do_not_raise(self):
+        """Final review M-4 (re-graded): identificationHints null must not fail the evaluation."""
+        inp = ready_inputs()
+        inp["sourceServer"]["sourceProperties"]["identificationHints"] = None
+        self.assertEqual(check(run(inp), "record")["status"], "pass")
+
+    def test_failed_over_is_na(self):
+        inp = ready_inputs()
+        inp["drState"] = "recovered"
+        inp["sourceServer"]["dataReplicationInfo"]["dataReplicationState"] = "DISCONNECTED"
+        inp["launchActions"] = []
+        res = run(inp)
+        self.assertEqual(res["state"], "failed-over")
+        for cid in ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"):
+            self.assertEqual(check(res, cid)["status"], "na", cid)
+        self.assertEqual(check(res, "tag")["status"], "pass")
+        self.assertEqual(check(res, "record")["status"], "pass")
+
+    def test_failback_subnet(self):
+        inp = ready_inputs()
+        inp["sourceServer"]["replicationDirection"] = "FAILBACK"
+        inp["drState"] = "protected"  # template points at production while failing back
+        inp["launchTemplate"]["NetworkInterfaces"][0]["SubnetId"] = PROD_SUBNET
+        self.assertEqual(check(run(inp), "launchTemplate")["status"], "pass")
+        inp["sourceServer"]["replicationDirection"] = "FAILOVER"
+        self.assertEqual(check(run(inp), "launchTemplate")["status"], "crit")
+
+    def test_unknown_inputs(self):
+        inp = ready_inputs()
+        inp["launchTemplate"] = None
+        inp["unknown"] = {"launchTemplate"}
+        res = run(inp)
+        self.assertEqual(check(res, "launchTemplate")["status"], "unknown")
+        self.assertEqual(check(res, "postLaunch")["status"], "pass")
+        self.assertEqual(res["state"], "warn")
+
+    def test_missing_expected_config_is_unknown(self):
+        cfg = copy.deepcopy(CFG)
+        cfg.pop("recoveryProfile")
+        self.assertEqual(check(run(cfg=cfg), "launchTemplate")["status"], "unknown")
+
+    def test_bad_progress_record_is_unknown(self):
+        self.assertIsNone(readiness.parse_progress("{bad"))
+        self.assertIsNone(readiness.parse_progress('{"v": 2, "status": "done"}'))
+        self.assertIsNone(readiness.parse_progress(None))
+        self.assertIsNone(readiness.parse_progress("[]"))
+        self.assertEqual(readiness.parse_progress(json.dumps(progress()))["status"], "done")
+        inp = ready_inputs()
+        inp["progress"] = None
+        c = check(run(inp), "preflight")
+        self.assertEqual(c["status"], "pending")
+        self.assertIn("no progress record", c["text"])
+        self.assertEqual(run(inp)["state"], "ready")
+
+
+if __name__ == "__main__":
+    unittest.main()

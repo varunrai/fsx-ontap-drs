@@ -30,12 +30,15 @@ Live mode without the lab Terraform state:
 ```bash
 python3 server.py --no-terraform --region ap-southeast-1 --function <orchestrator-lambda> \
   --fsx-id fs-... --svm <svm> --automation-doc <attach-automation-doc> \
-  [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...]
+  [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...] \
+  [--dr-subnet subnet-...] [--recovery-profile <profile>] [--post-launch-doc <post-launch-doc>]
+python3 server.py ... --drill-max-age-days 30 --progress-stale-hours 2 --readiness-ttl 300   # readiness limits (defaults shown)
 python3 server.py ... --dump    # print one status JSON and exit (troubleshooting)
 python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
 
-URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident`, `&tour` (auto-cycle), `&host=APP01`.
+URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding`, `&tour` (auto-cycle),
+`&host=APP01`, and `#readiness` to open the Onboarding & readiness tab.
 
 Opening `web/index.html` directly (or from any static host) also works with `?demo=1`.
 
@@ -46,6 +49,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ② Drill | APP01 drill launched live: isolated SG → FlexClones appear from the CG snapshot → SG opens → paths come up → clone LUNs attached. SQL01 shows a drill that has been running for 20 h, with its clone TTL |
 | ③ Recovery | Source fenced (stopping → stopped), IQN rotated, recovery instance in AZ-B on the production LUNs |
 | ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
+| ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync), FILE01 has drifted (launch template with a non-isolated SG, last drill 41 days ago) with the fix commands, APP01 and SQL01 are ready |
 | ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)
@@ -55,7 +59,9 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | Host records | SSM `get-parameters-by-path <prefix>/host` |
 | Source servers, replication, lag, direction | `drs describe-source-servers` |
 | Drill / recovery instances | `drs describe-recovery-instances` |
-| Events | `drs describe-jobs` (24 h), SSM Automation executions (24 h) |
+| Events | `drs describe-jobs` (read for 31 days for the last-drill check; the feed shows 24 h), SSM Automation executions (24 h) |
+| Onboarding progress | SSM `get-parameters-by-path <prefix>/onboarding` (written by `onboard.sh`) |
+| Launch settings (readiness) | per source server: `drs get-launch-configuration`, `drs list-launch-actions`, `ec2 describe-launch-template-versions --versions $Default`; cached 300 s (`--readiness-ttl`) |
 | Instance state, AZ, IPs, SGs, EBS | `ec2 describe-instances`, `describe-volumes` |
 | FSxN capacity, throughput, AZs | `fsx describe-file-systems`, `ec2 describe-subnets`, CloudWatch `AWS/FSx` (`Data*Bytes/Operations/OperationTime`, `StorageUsed`) |
 | Drive letters, labels, NTFS size/free per LUN | Guest disk report in SSM `<prefix>/disks/<instance-id>` (see below) |
@@ -68,6 +74,7 @@ How the collector derives state:
 - **LUNs:** the instance's IQN → igroups that contain it → LUN maps → volumes. `drl_*` FlexClones carrying the drill marker comment count as clones; the owner and expiry come from that comment.
 - **Drive letters:** only Windows knows the LUN → letter mapping. `Publish-FsxnDiskReport` (guest library) writes a compact JSON (`t`, and per disk `s` serial, `n`, `b` bytes, `p` partitions with `l` letter, `lb` label, `b`, `f` free) to `<prefix>/disks/<instance-id>`. The Windows disk serial equals the ONTAP LUN `serial_number`, which is the join key. It runs at the end of every post-launch attach, and every 30 min through the SSM association `drs-fsxn-disk-report` on instances tagged `drs-fsxn:host` (DRS copies the tag to drills and recoveries). It is best-effort and never fails an attach; drill teardown deletes the report. Without a report the tiles show `•`, and the fill falls back to ONTAP thin usage (shown hatched).
 - **Network:** SG IDs from Terraform outputs (falling back to SG names containing `drill` / `prod` / `isolated`).
+- **Readiness:** `readiness.py` (pure functions) turns the host record, source server, production instance, launch settings, drill jobs and the `onboard.sh` progress record into nine checks and a readiness state; crit checks and an old last drill become host alerts. A host that only has a progress record is listed too. Rules and severities: [docs/status-page.md](../docs/status-page.md#onboarding-and-readiness).
 - **Host state:** `failback` if DRS replication direction is FAILBACK; `recovered` if the host record's production instance is a non-drill recovery instance; `drill` if a drill instance is running; otherwise `protected`, or `unprotected` if there is no source server.
 - **Nodes:** derived from the iSCSI LIFs (ONTAP `/cluster/nodes` returns nothing on FSxN). Node `-01` is in the preferred subnet, `-02` in the standby subnet; a node is down when all its home LIFs are down, and in takeover when it hosts a partner's LIF.
 - **Alerts:**
@@ -83,7 +90,7 @@ The pipeline and post-launch alerts only consider DRS-launched (drill/recovery) 
 A failing source does not blank the page: it appears in the red "Partial data" banner. Results are cached for 15 s (`--ttl`), and the page polls every 10 s.
 
 ### IAM for the operator running `server.py`
-`drs:Describe*`, `ssm:GetParametersByPath` (host records and disk reports), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
+`drs:Describe*`, `drs:GetLaunchConfiguration`, `drs:ListLaunchActions`, `ssm:GetParametersByPath` (host records, disk reports and onboarding progress), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
 
 > ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills. For a wider audience use the hosted page, whose role has no `lambda:Invoke*` (see [Hosting](#hosting) and S-1); the local server always invokes the orchestrator with the operator's credentials.
 
@@ -99,7 +106,7 @@ The default is local: it runs with your credentials and costs nothing. For a sha
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, fencing, alerts, partial data, batching, drive letters
+python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, fencing, alerts, partial data, batching, drive letters, readiness checks
 ```
 
 ## Schema (`GET /api/status`)
@@ -112,6 +119,7 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
   volumes[{ name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
+  readiness{ counts{ ready|warn|drift|onboarding|failed|failed-over: n } },
   hosts[{ hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
@@ -120,7 +128,11 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
                       paths[{lif, sessions, expected, state}], diskReportAt,
                       luns[{lun, volume, kind, igroup, serial, sizeGiB, usedGiB,
                             letter, label, diskNumber, fsSizeGiB, fsUsedGiB}],
-                      workflow{executionId, status, started, steps[{name, status}]} }] }],
+                      workflow{executionId, status, started, steps[{name, status}]} }],
+          readiness{ state: ready|warn|drift|onboarding|failed|failed-over,
+                     checks[{ id: preflight|agent|replication|tag|record|launchTemplate|launchConfig|postLaunch|lastDrill,
+                              label, status: pass|warn|crit|running|pending|na|unknown, text, fix }],
+                     progress{ status: running|done|failed, step, stepName, startedAt, updatedAt, error, stale } } }],
   events[{ time, level: info|warn|error, text }] }
 ```
 

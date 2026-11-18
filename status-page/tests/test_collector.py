@@ -19,7 +19,16 @@ SRC, DRILL, REC = "i-0aaaaaaaaaaaaaaaa", "i-0dddddddddddddddd", "i-0111111111111
 LIF_A, LIF_B = "10.20.1.45", "10.20.2.87"
 CFG = {"region": "ap-southeast-1", "fsxId": "fs-0eeeeeeeeeeeeeeee", "svm": "svm1", "function": "orch",
        "paramPrefix": "/drs-fsxn", "automationDoc": "drs-fsxn-attach",
-       "securityGroups": {"isolated": ["sg-iso"], "drill": ["sg-drill"], "prod": ["sg-prod"]}}
+       "securityGroups": {"isolated": ["sg-iso"], "drill": ["sg-drill"], "prod": ["sg-prod"]},
+       "drSubnetId": "subnet-0bbbbbbbbbbbbbbbb", "recoveryProfile": "drs-fsxn-recovery",
+       "postLaunchDoc": "drs-fsxn-PostLaunchTrigger", "drillMaxAgeDays": 30, "progressStaleHours": 2}
+READY_SETTINGS = {  # launch settings of a correctly onboarded host (readiness: all pass)
+    "launchConfig": {"postLaunchEnabled": True, "copyPrivateIp": False, "launchDisposition": "STARTED",
+                     "targetInstanceTypeRightSizingMethod": "NONE", "ec2LaunchTemplateID": "lt-0123456789abcdef0"},
+    "launchActions": [{"name": "FSxN attach LUNs", "active": True, "optional": False,
+                       "actionCode": "drs-fsxn-PostLaunchTrigger"}],
+    "launchTemplate": {"NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-0bbbbbbbbbbbbbbbb", "Groups": ["sg-iso"]}],
+                       "IamInstanceProfile": {"Name": "drs-fsxn-recovery"}, "MetadataOptions": {"HttpTokens": "required"}}}
 
 
 def session(iqn, src_ip, lif_ip, igroup):
@@ -29,7 +38,9 @@ def session(iqn, src_ip, lif_ip, igroup):
 
 def ec2(iid, az, state, ip, sgs, name="APP01"):
     return {"InstanceId": iid, "State": {"Name": state}, "Placement": {"AvailabilityZone": az},
-            "NetworkInterfaces": [{"PrivateIpAddress": ip}], "Tags": [{"Key": "Name", "Value": name}],
+            "NetworkInterfaces": [{"PrivateIpAddress": ip}],
+            # DRS copies the source's tags (copyTags) to drill/recovery instances, so all carry drs-fsxn:host
+            "Tags": [{"Key": "Name", "Value": name}, {"Key": "drs-fsxn:host", "Value": "APP01"}],
             "SecurityGroups": [{"GroupId": g, "GroupName": g} for g in sgs]}
 
 
@@ -49,10 +60,12 @@ def base_raw():
         "sourceServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "replicationDirection": "FAILOVER",
                            "sourceProperties": {"identificationHints": {"awsInstanceID": SRC, "hostname": "app01.corp"}},
                            "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
-                                                   "lastSnapshotDateTime": "2025-01-10T11:50:00Z"}}],
+                                                   "lastSnapshotDateTime": "2025-01-10T11:50:00Z",
+                                                   "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}],
         "recoveryInstances": [{"recoveryInstanceID": "ri-1", "ec2InstanceID": DRILL, "isDrill": True, "sourceServerID": "s-0bbbbbbbbbbbbbbbb"}],
         "jobs": [{"jobID": "drsjob-0cccccccccccccccc", "type": "LAUNCH", "initiatedBy": "START_DRILL", "status": "COMPLETED",
-                  "creationDateTime": "2025-01-10T11:40:00Z", "participatingServers": [{"launchStatus": "LAUNCHED"}]}],
+                  "creationDateTime": "2025-01-10T11:40:00Z",
+                  "participatingServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "launchStatus": "LAUNCHED"}]}],
         "fileSystem": {"FileSystemId": "fs-0eeeeeeeeeeeeeeee", "StorageCapacity": 1024, "Lifecycle": "AVAILABLE",
                        "SubnetIds": ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"], "Tags": [{"Key": "Name", "Value": "lab"}],
                        "OntapConfiguration": {"PreferredSubnetId": "subnet-0aaaaaaaaaaaaaaaa", "DeploymentType": "MULTI_AZ_1",
@@ -91,6 +104,8 @@ def base_raw():
             {"Name": f"/drs-fsxn/disks/{DRILL}", "Value": json.dumps({"t": "2025-01-10T11:30:00Z", "d": [
                 {"s": "lWB1g+clone1", "n": 1, "b": 50 * 1024 ** 3,
                  "p": [{"l": "D", "lb": "DATA", "b": 49 * 1024 ** 3, "f": 8 * 1024 ** 3}]}]})}],
+        "readiness": {"bySource": {"s-0bbbbbbbbbbbbbbbb": json.loads(json.dumps(READY_SETTINGS))}, "errors": []},
+        "onboardingParams": [],
         "instances": [ec2(SRC, "ap-southeast-1a", "running", "10.20.1.21", ["sg-prod"]),
                       ec2(DRILL, "ap-southeast-1b", "running", "10.20.2.31", ["sg-iso", "sg-drill"], "APP01-drill")],
         "ebs": [{"VolumeId": "vol-0ffffffffffffffff", "Size": 80, "VolumeType": "gp3", "Attachments": [{"InstanceId": SRC, "Device": "/dev/sda1"}]}],
@@ -381,6 +396,219 @@ class FetchRawTest(unittest.TestCase):
         self.assertEqual(raw["luns"], [{"n": 4}])
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 
+
+class ReadinessStatusTest(unittest.TestCase):
+    def test_readiness_in_status(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        r = st["hosts"][0]["readiness"]
+        self.assertEqual(r["state"], "ready", r["checks"])
+        self.assertEqual(len(r["checks"]), 9)
+        self.assertEqual(st["readiness"]["counts"], {"ready": 1})
+
+    def test_drift_raises_alert(self):
+        raw = base_raw()
+        raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["launchTemplate"]["NetworkInterfaces"][0]["Groups"] = ["sg-prod"]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "drift")
+        self.assertEqual(host["health"], "crit")
+        self.assertTrue(any(a["level"] == "crit" and a["text"].startswith("readiness:") for a in host["alerts"]))
+
+    def test_last_drill_warn_is_a_warn_alert(self):
+        raw = base_raw()
+        raw["jobs"] = []
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertTrue(any(a["level"] == "warn" and "readiness: Last drill" in a["text"] for a in host["alerts"]))
+
+    def test_read_error_marks_check_unknown(self):
+        raw = base_raw()
+        raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["launchTemplate"] = None
+        raw["readiness"]["errors"] = ["readiness s-0bbbbbbbbbbbbbbbb describe-launch-template-versions: AccessDenied"]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        lt = next(c for c in host["readiness"]["checks"] if c["id"] == "launchTemplate")
+        self.assertEqual(lt["status"], "unknown")
+        self.assertFalse(any(a["text"].startswith("readiness: Launch template") for a in host["alerts"]))
+
+    def test_progress_only_host_listed(self):
+        raw = base_raw()
+        rec = {"v": 1, "host": "SQL02", "instanceId": "i-0cccccccccccccccc", "status": "running", "step": 2,
+               "stepName": "agent", "startedAt": "2025-01-10T11:50:00Z", "updatedAt": "2025-01-10T11:58:00Z",
+               "error": None, "preflight": {"at": "2025-01-10T11:51:00Z", "result": "pass", "checks": []}}
+        raw["onboardingParams"] = [{"Name": "/drs-fsxn/onboarding/sql02", "Value": json.dumps(rec)},
+                                   {"Name": "/drs-fsxn/onboarding/BAD01", "Value": "{not json"}]
+        st = collector.build_status(raw, CFG, NOW)
+        hosts = {h["hostname"]: h for h in st["hosts"]}
+        self.assertEqual(hosts["SQL02"]["readiness"]["state"], "onboarding")
+        self.assertEqual(hosts["SQL02"]["readiness"]["progress"]["step"], 2)
+        self.assertEqual(hosts["SQL02"]["health"], "ok")
+        self.assertIn("BAD01", hosts)  # malformed record: host still listed
+        self.assertEqual(next(c for c in hosts["BAD01"]["readiness"]["checks"] if c["id"] == "preflight")["status"],
+                         "pending")
+        self.assertEqual(hosts["APP01"]["readiness"]["state"], "ready")
+
+    def test_events_stay_24h(self):
+        raw = base_raw()
+        old = dict(raw["jobs"][0], jobID="drsjob-0dddddddddddddddd", creationDateTime="2025-01-07T12:00:00Z")
+        raw["jobs"] = [old]
+        st = collector.build_status(raw, CFG, NOW)
+        self.assertFalse(any("drsjob-0dddddddddddddddd" in e["text"] for e in st["events"]))
+        drill = next(c for c in st["hosts"][0]["readiness"]["checks"] if c["id"] == "lastDrill")
+        self.assertEqual(drill["status"], "pass")
+
+    def test_fetch_includes_progress_instances(self):
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path") and "/drs-fsxn/onboarding" in args:
+                    self.calls.append((service, op, args))
+                    return {"Parameters": [{"Name": "/drs-fsxn/onboarding/SQL02",
+                                            "Value": json.dumps({"v": 1, "instanceId": "i-0cccccccccccccccc"})}]}
+                return super().call(service, op, *args)
+        cli = Cli()
+        collector.fetch_raw(cli, CFG, NOW)
+        flt = next(json.loads(a[1]) for s, o, a in cli.calls if o == "describe-instances")
+        self.assertIn("i-0cccccccccccccccc", flt[0]["Values"])
+
+class FinalReviewTest(unittest.TestCase):
+    def test_malformed_progress_records_do_not_fail_the_page(self):
+        """Final review I-1: non-object JSON or a non-string instanceId must not raise."""
+        raw = base_raw()
+        raw["onboardingParams"] = [{"Name": "/drs-fsxn/onboarding/LIST01", "Value": "[1]"},
+                                   {"Name": "/drs-fsxn/onboarding/OBJ01", "Value": json.dumps({"v": 2, "instanceId": {}})},
+                                   {"Name": "/drs-fsxn/onboarding/LST02", "Value": json.dumps(
+                                       {"v": 1, "status": "running", "step": 1, "instanceId": ["i-0aaaaaaaaaaaaaaaa"]})}]
+        hosts = {h["hostname"]: h for h in collector.build_status(raw, CFG, NOW)["hosts"]}
+        self.assertTrue({"LIST01", "OBJ01", "LST02", "APP01"} <= set(hosts))
+        self.assertIsNone(hosts["LST02"]["productionInstanceId"])
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path") and "/drs-fsxn/onboarding" in args:
+                    return {"Parameters": raw["onboardingParams"]}
+                return super().call(service, op, *args)
+        collector.fetch_raw(Cli(), CFG, NOW)  # must not raise
+
+    def test_failed_base_reads_are_unknown_not_drift(self):
+        """Final review I-3: a failed existing read makes the dependent checks unknown, not crit."""
+        for key, ids in (("sourceServers", {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}),
+                         ("instances", {"tag"}), ("jobs", {"lastDrill"})):
+            raw = base_raw()
+            raw[key] = None
+            raw["errors"] = [f"{key}: Throttling"]
+            host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+            st = {c["id"]: c["status"] for c in host["readiness"]["checks"]}
+            for cid in ids:
+                self.assertEqual(st[cid], "unknown", (key, cid))
+            self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), (key, host["alerts"]))
+
+    def test_progress_change_invalidates_readiness_cache(self):
+        """Final review I-4: configure-drs.sh runs after the id set settled; a progress update must refetch."""
+        cli, now = RecordingCli(), [1000.0]
+        f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
+        f.get(["s-1"], version=("running", 2))
+        f.get(["s-1"], version=("running", 2))
+        self.assertEqual(len(cli.calls), 3)
+        f.get(["s-1"], version=("done", 4))
+        self.assertEqual(len(cli.calls), 6)
+
+    def test_fetch_raw_passes_progress_version(self):
+        class Stub:
+            def get(self, ids, version=None):
+                self.version = version
+                return {"bySource": {}, "errors": []}
+
+        class Cli(RecordingCli):
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path") and "/drs-fsxn/onboarding" in args:
+                    return {"Parameters": [{"Name": "/drs-fsxn/onboarding/SQL02", "Value": self.value}]}
+                return super().call(service, op, *args)
+        a, b, stub = Cli(), Cli(), Stub()
+        a.value, b.value = '{"v": 1, "status": "running"}', '{"v": 1, "status": "done"}'
+        collector.fetch_raw(a, CFG, NOW, readiness=stub)
+        v1 = stub.version
+        collector.fetch_raw(b, CFG, NOW, readiness=stub)
+        self.assertNotEqual(v1, stub.version)
+
+    def test_jobs_window_covers_drill_limit(self):
+        """Final review I-5: a drill limit above 30 days must widen the DRS job window."""
+        cli = RecordingCli()
+        collector.fetch_raw(cli, dict(CFG, drillMaxAgeDays=60), NOW)
+        jobs = next(a for s, o, a in cli.calls if o == "describe-jobs")
+        self.assertEqual(json.loads(jobs[1])["fromDate"], "2024-11-10T12:00:00Z")  # 61 days before NOW
+
+class RecordingCli:
+    """Answers every read; one source server; records calls. `fail` = set of (service, op) that raise."""
+
+    def __init__(self, fail=()):
+        self.calls, self.fail = [], set(fail)
+
+    def call(self, service, op, *args):
+        self.calls.append((service, op, args))
+        if (service, op) in self.fail:
+            raise RuntimeError(f"{op} AccessDenied")
+        if (service, op) == ("drs", "describe-source-servers"):
+            return {"items": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb"}]}
+        if (service, op) == ("drs", "get-launch-configuration"):
+            return {"postLaunchEnabled": True, "ec2LaunchTemplateID": "lt-0123456789abcdef0"}
+        if (service, op) == ("drs", "list-launch-actions"):
+            return {"items": [{"name": "FSxN attach LUNs"}]}
+        if (service, op) == ("ec2", "describe-launch-template-versions"):
+            return {"LaunchTemplateVersions": [{"LaunchTemplateData": {"MetadataOptions": {"HttpTokens": "required"}}}]}
+        return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
+                "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
+
+    def ontap_get(self, requests):
+        return [{"records": []} for _ in requests]
+
+
+class ReadinessFetchTest(unittest.TestCase):
+    def test_fetch_raw_reads_onboarding_and_readiness(self):
+        cli = RecordingCli()
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        ops = [(s, o) for s, o, _ in cli.calls]
+        self.assertIn(("ssm", "get-parameters-by-path"), ops)
+        self.assertTrue(any(a[:2] == ("--path", "/drs-fsxn/onboarding") for s, o, a in cli.calls))
+        jobs = next(a for s, o, a in cli.calls if o == "describe-jobs")
+        self.assertEqual(json.loads(jobs[1])["fromDate"], "2024-12-10T12:00:00Z")  # 31 days before NOW
+        self.assertIn(("drs", "get-launch-configuration", ("--source-server-id", "s-0bbbbbbbbbbbbbbbb")), cli.calls)
+        self.assertIn(("drs", "list-launch-actions", ("--resource-id", "s-0bbbbbbbbbbbbbbbb")), cli.calls)
+        self.assertIn(("ec2", "describe-launch-template-versions",
+                       ("--launch-template-id", "lt-0123456789abcdef0", "--versions", "$Default")), cli.calls)
+        got = raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]
+        self.assertTrue(got["launchConfig"]["postLaunchEnabled"])
+        self.assertEqual(got["launchActions"], [{"name": "FSxN attach LUNs"}])
+        self.assertEqual(got["launchTemplate"], {"MetadataOptions": {"HttpTokens": "required"}})
+        self.assertEqual(raw["errors"], [])
+
+    def test_readiness_fetcher_caches(self):
+        cli, now = RecordingCli(), [1000.0]
+        f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
+        f.get(["s-1"])
+        f.get(["s-1"])
+        self.assertEqual(len(cli.calls), 3)
+        f.get(["s-1", "s-2"])  # changed id set refetches
+        self.assertEqual(len(cli.calls), 9)
+        now[0] += 301
+        f.get(["s-1", "s-2"])
+        self.assertEqual(len(cli.calls), 15)
+
+    def test_readiness_read_error_is_partial(self):
+        cli = RecordingCli(fail={("ec2", "describe-launch-template-versions")})
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        got = raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]
+        self.assertIsNone(got["launchTemplate"])
+        self.assertIsNotNone(got["launchConfig"])
+        self.assertIsNotNone(got["launchActions"])
+        self.assertEqual(len(raw["errors"]), 1)
+        self.assertIn("readiness s-0bbbbbbbbbbbbbbbb describe-launch-template-versions", raw["errors"][0])
+
+    def test_injected_fetcher_is_used(self):
+        class Stub:
+            def get(self, ids, version=None):
+                self.ids = ids
+                return {"bySource": {}, "errors": ["readiness x: boom"]}
+        stub = Stub()
+        raw = collector.fetch_raw(RecordingCli(), CFG, NOW, readiness=stub)
+        self.assertEqual(stub.ids, ["s-0bbbbbbbbbbbbbbbb"])
+        self.assertIn("readiness x: boom", raw["errors"])
 
 if __name__ == "__main__":
     unittest.main()

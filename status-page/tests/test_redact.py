@@ -90,6 +90,13 @@ class RedactTest(unittest.TestCase):
         # the same IQN in a host and an instance masks identically
         self.assertIn(host["iqn"], [i["iqn"] for i in host["instances"]])
 
+    def test_launch_template_id_masked(self):
+        lt = "lt-" + "0a1b2c3d" + "4e5f60718"  # built from fragments: no scannable literal in this file
+        out = redact_mod.redact({"x": f"template {lt}"}, KEY)["x"]
+        self.assertNotIn(lt, out)
+        self.assertRegex(out, r"^template lt-[0-9a-f]{8}$")
+        self.assertEqual(out, redact_mod.redact({"x": f"template {lt}"}, KEY)["x"])
+
     def test_different_key_changes_masks(self):
         st = full_status()
         self.assertNotEqual(redact_mod.redact(st, KEY), redact_mod.redact(st, b"other-key"))

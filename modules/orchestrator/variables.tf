@@ -161,3 +161,36 @@ variable "status_page_concurrency" {
     error_message = "status_page_concurrency must be at least 1."
   }
 }
+
+variable "status_drill_max_age_days" {
+  description = "Readiness check: a host whose last successful drill is older than this many days is flagged (warn)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.status_drill_max_age_days > 0
+    error_message = "status_drill_max_age_days must be greater than 0."
+  }
+}
+
+variable "status_progress_stale_hours" {
+  description = "Readiness check: an onboard.sh progress record still 'running' with no update for this many hours is flagged as stale (warn)."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.status_progress_stale_hours > 0
+    error_message = "status_progress_stale_hours must be greater than 0."
+  }
+}
+
+variable "status_readiness_ttl_seconds" {
+  description = "How long the status page caches the per-host DRS launch settings read for the readiness checks (seconds)."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.status_readiness_ttl_seconds > 0
+    error_message = "status_readiness_ttl_seconds must be greater than 0."
+  }
+}

@@ -26,18 +26,18 @@ if [ $# -eq 0 ]; then
   fi
 fi
 
-PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs|sg|subnet|vpc|snap|eni|rtb)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 
 hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
   | while IFS= read -r line; do
       m="${line#*:}"; m="${m#*:}"          # strip file:line:
       # reduce to the bare token (drop boundary chars from the 12-digit alternative)
-      tok=$(printf '%s' "$m" | grep -oE '[0-9]{12}|(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|s)-[0-9a-f]+|arn:aws[^ ]*|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | head -n1)
+      tok=$(printf '%s' "$m" | grep -oE '[0-9]{12}|(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt|s)-[0-9a-f]+|arn:aws[^ ]*|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | head -n1)
       [ -z "$tok" ] && tok="$m"
       case "$tok" in
         123456789012|*-0123456789abcdef0|noreply@github.com|*@example.com) continue ;;
         arn:aws*) printf '%s' "$tok" | grep -qE ':123456789012:' && continue ;;
-        i-*|vol-*|fs-*|s-*|sg-*|subnet-*|vpc-*|snap-*|eni-*|rtb-*)
+        i-*|vol-*|fs-*|s-*|sg-*|subnet-*|vpc-*|snap-*|eni-*|rtb-*|lt-*)
           hex="${tok#*-}"; hex="${hex#"${hex%%[!0]*}"}"
           if [ -n "$hex" ] && ! printf '%s' "$hex" | grep -qE '[^'"${hex:0:1}"']'; then continue; fi ;;
       esac

@@ -25,7 +25,7 @@ chmod +x "$T/bin/terraform"
 LOG="$T/calls.log" STATE="$T/state.json" TFSTATE="$T/tfstate"
 FULL='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"record":null,
   "recovery_instances":["i-0eeeeeeeeeeeeeeee"],"no_lambda":false,
-  "params":{"host":["/drs-fsxn/host/APP01"],"disks":["/drs-fsxn/disks/APP01"]},
+  "params":{"host":["/drs-fsxn/host/APP01"],"disks":["/drs-fsxn/disks/APP01"],"onboarding":["/drs-fsxn/onboarding/APP01"]},
   "sgs":[["sg-0111111111111111","default","default VPC security group"],
          ["sg-0222222222222222","drs-replication","AWS Elastic Disaster Recovery Replication Server Security Group"],
          ["sg-0333333333333333","x","AWS Elastic Disaster Recovery Conversion Server Security Group"]],

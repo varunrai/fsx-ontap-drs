@@ -32,6 +32,8 @@ expect "vpc placeholder ok"     0 "vpc-$PH subnet-$PH sg-$PH"
 expect "fs placeholder ok"      0 "fs-$PH vol-$PH"
 expect "other fs id flagged"    1 "fs-$FSH"
 expect "other vol id flagged"   1 "vol-$FSH"
+expect "launch template id flagged" 1 "lt-$HX"
+expect "launch template placeholder ok" 0 "lt-$PH lt-0aaaaaaaaaaaaaaaa"
 expect "repeated sg ok"         0 "sg-0bbbbbbbbbbbbbbbb"
 expect "repeated sg+digit flagged" 1 "sg-$AAB"
 

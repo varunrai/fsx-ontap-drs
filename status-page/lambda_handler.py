@@ -162,13 +162,19 @@ def _build_from_env():
         "paramPrefix": str(raw["paramPrefix"]).rstrip("/"),
         "automationDoc": raw.get("automationDoc") or "",
         "securityGroups": raw.get("securityGroups") or {},
+        "drSubnetId": raw.get("drSubnetId"),
+        "recoveryProfile": raw.get("recoveryProfile"),
+        "postLaunchDoc": raw.get("postLaunchDoc"),
+        "drillMaxAgeDays": float(raw.get("drillMaxAgeDays", 30)),
+        "progressStaleHours": float(raw.get("progressStaleHours", 2)),
     }
     cli = BotoCli(cfg["region"])
+    readiness = collector.ReadinessFetcher(cli, ttl=float(raw.get("readinessTtl", 300)))
     override = os.environ.get("REDACTION_KEY")
     key = override.encode("utf-8") if override else hashlib.sha256(cli.secret_bytes()).digest()
 
     def produce():
-        return collector.build_status(collector.fetch_raw(cli, cfg), cfg)
+        return collector.build_status(collector.fetch_raw(cli, cfg, readiness=readiness), cfg)
 
     ttl = float(os.environ.get("STATUS_CACHE_SECONDS", "30"))
     web_dir = os.environ.get("STATUS_WEB_DIR") or os.path.join(HERE, "web")

@@ -10,11 +10,12 @@ locals {
     "collector.py"      = "${path.module}/../../status-page/collector.py"
     "aws_boto.py"       = "${path.module}/../../status-page/aws_boto.py"
     "redact.py"         = "${path.module}/../../status-page/redact.py"
+    "readiness.py"      = "${path.module}/../../status-page/readiness.py"
     "ontap.py"          = "${path.module}/../../src/orchestrator/drs_fsxn/ontap.py"
   }
 }
 
-# Zip layout: lambda_handler.py collector.py aws_boto.py redact.py ontap.py web/<static files>
+# Zip layout: lambda_handler.py collector.py aws_boto.py redact.py readiness.py ontap.py web/<static files>
 data "archive_file" "status" {
   count       = var.enable_status_page ? 1 : 0
   type        = "zip"
@@ -72,6 +73,13 @@ resource "aws_lambda_function" "status" {
         svm           = var.svm_name
         paramPrefix   = local.param_prefix
         automationDoc = aws_ssm_document.attach_luns.name
+        # readiness checks: the launch settings onboarding configures, and thresholds
+        drSubnetId         = var.dr_subnet_id
+        recoveryProfile    = aws_iam_instance_profile.recovery.name
+        postLaunchDoc      = aws_ssm_document.post_launch_trigger.name
+        drillMaxAgeDays    = var.status_drill_max_age_days
+        progressStaleHours = var.status_progress_stale_hours
+        readinessTtl       = var.status_readiness_ttl_seconds
         securityGroups = {
           isolated = [aws_security_group.isolated.id]
           drill    = [aws_security_group.drill_iscsi.id]

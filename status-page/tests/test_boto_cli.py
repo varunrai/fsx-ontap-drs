@@ -54,6 +54,21 @@ def cli_for(session, **kw):
 
 
 class BotoCliTest(unittest.TestCase):
+    def test_readiness_ops(self):
+        drs = FakeClient(pages={"list_launch_actions": [{"items": [{"name": "a"}]}, {"items": [{"name": "b"}]}]},
+                         responses={"get_launch_configuration": {"postLaunchEnabled": True}})
+        ec2 = FakeClient(responses={"describe_launch_template_versions": {"LaunchTemplateVersions": [{"VersionNumber": 2}]}})
+        cli = cli_for(FakeSession(drs=drs, ec2=ec2))
+        self.assertEqual(cli.call("drs", "get-launch-configuration", "--source-server-id", "s-1"), {"postLaunchEnabled": True})
+        self.assertEqual(cli.call("drs", "list-launch-actions", "--resource-id", "s-1")["items"], [{"name": "a"}, {"name": "b"}])
+        cli.call("ec2", "describe-launch-template-versions", "--launch-template-id", "lt-1", "--versions", "$Default")
+        self.assertEqual(drs.calls[0], ("get_launch_configuration", {"sourceServerID": "s-1"}, "call"))
+        self.assertEqual(drs.calls[1], ("list_launch_actions", {"resourceId": "s-1"}, "paginate"))
+        self.assertEqual(ec2.calls[0], ("describe_launch_template_versions",
+                                        {"LaunchTemplateId": "lt-1", "Versions": ["$Default"]}, "call"))
+        with self.assertRaises(RuntimeError):
+            cli.call("drs", "get-launch-configuration", "--resource-id", "s-1")
+
     def test_get_parameters_by_path_merges_pages(self):
         ssm = FakeClient(pages={"get_parameters_by_path": [
             {"Parameters": [{"Name": "/p/host/a"}], "ResponseMetadata": {"x": 1}},
@@ -236,7 +251,9 @@ class OntapGetTest(unittest.TestCase):
                                   "describe_automation_executions": [{"AutomationExecutionMetadataList": []}]}),
             drs=FakeClient(pages={"describe_source_servers": [{"items": [{"sourceServerID": "s-fake"}]}],
                                   "describe_recovery_instances": [{"items": []}],
-                                  "describe_jobs": [{"items": []}]}),
+                                  "describe_jobs": [{"items": []}],
+                                  "list_launch_actions": [{"items": []}]},
+                           responses={"get_launch_configuration": {"postLaunchEnabled": True}}),
             fsx=FakeClient(responses={"describe_file_systems": {"FileSystems": [{"FileSystemId": "fs-fake"}]}}),
             cloudwatch=empty("get_metric_data", "MetricDataResults"),
             ec2=FakeClient(pages={"describe_instances": [{"Reservations": []}],

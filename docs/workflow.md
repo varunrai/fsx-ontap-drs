@@ -142,6 +142,11 @@ step reads the current state and writes only what differs.
 
 `onboard.sh` then starts the `DiskReport` association once. With `--drill` it runs a first drill afterwards.
 
+Throughout, `onboard.sh` writes a progress record to `<prefix>/onboarding/<HOST>` (the current step, the preflight
+summary, and `done` or `failed` with the error at the end). The status page's **Onboarding & readiness** tab shows
+it live and then keeps re-checking the host: agent, replication, fencing tag, host record, launch template, launch
+configuration, post-launch action and last drill ([status-page.md](./status-page.md#onboarding-and-readiness)).
+
 ## 3. The lab: build a production-like source, then onboard it
 
 ### Bring it up: `lab-up.sh` (resumable)
@@ -165,7 +170,7 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
 2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
 3. Disconnect and delete the DRS source server.
 4. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
-5. Delete the SSM parameters under `<prefix>/host` and `<prefix>/disks`.
+5. Delete the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`.
 6. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
 7. Run `terraform destroy`, retried once after step 6.
 8. Delete the collected snapshots. Other DRS volumes and snapshots are listed, never deleted, unless you pass a
@@ -271,7 +276,7 @@ is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 | [lab-up.sh](../scripts/lab-up.sh) | lab | creates | init, apply, bootstrap, onboard. |
 | [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs, igroup, consistency group, iSCSI login, disks, host record, marker files. |
 | [preflight.sh](../scripts/preflight.sh) | both | read only | Collects facts; `onboarding.preflight` judges them. |
-| [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs. |
+| [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs; writes the progress record the status page shows. |
 | [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |
 | [configure-drs.sh](../scripts/configure-drs.sh) | both, failback | writes | Launch configuration, launch template, post-launch action. `LAUNCH_SUBNET_ID` points a failback at production. |
 | [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate`, `settings`. |

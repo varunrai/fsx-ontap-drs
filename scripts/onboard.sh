@@ -75,12 +75,46 @@ export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" DRS_FSXN_HOST="$HOST" 
   DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC
 HOST_KEY="$(host_key "$HOST")"   # the Lambda stores records under the upper-case short name
 
-log "1/4 preflight $INSTANCE ($HOST)"
+# Progress record <prefix>/onboarding/<HOST> for the status page's readiness view. Best effort: a failed write
+# is logged and never changes what this script does or its exit code.
+PROGRESS_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" CUR_STEP=1 CUR_NAME=preflight LAST_ERR="" PREFLIGHT_AT="" PROGRESS_DONE=false
+PREFLIGHT_JSON_OUT="$(mktemp)"; export PREFLIGHT_JSON_OUT
+progress() { # progress <running|done|failed>
+  local now pf json
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  pf="$(jq -c --arg at "$PREFLIGHT_AT" 'select(type == "object") | {at: $at, result, checks}' "$PREFLIGHT_JSON_OUT" 2>/dev/null || true)"
+  [[ -n "$pf" ]] || pf=null
+  json="$(jq -cn --arg host "$HOST_KEY" --arg iid "$INSTANCE" --arg st "$1" --argjson step "$CUR_STEP" --arg name "$CUR_NAME" \
+    --arg started "$PROGRESS_STARTED" --arg now "$now" --arg err "${LAST_ERR:0:300}" --argjson pf "$pf" \
+    '{v: 1, host: $host, instanceId: $iid, status: $st, step: $step, stepName: $name, startedAt: $started,
+      updatedAt: $now, error: (if $err == "" then null else $err end), preflight: $pf}')"
+  # SSM standard parameters hold 4 KB: drop the per-check detail rather than lose the record.
+  (( $(printf '%s' "$json" | wc -c) < 4000 )) || json="$(jq -c '.preflight.checks = []' <<<"$json")"
+  aws ssm put-parameter --name "$PREFIX/onboarding/$HOST_KEY" --type String --overwrite --value "$json" >/dev/null 2>&1 \
+    || log "progress record not written (continuing)"
+}
+step() { CUR_STEP="$1" CUR_NAME="$2"; progress running; }
+die() { LAST_ERR="$*"; log "ERROR: $*"; exit 1; }
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  if (( rc != 0 )) && ! $PROGRESS_DONE; then
+    [[ -n "$LAST_ERR" ]] || LAST_ERR="exit $rc during $CUR_NAME"
+    progress failed
+  fi
+  rm -f "$PREFLIGHT_JSON_OUT"
+  exit "$rc"
+}
+trap on_exit EXIT
+
+step 1 preflight; log "1/4 preflight $INSTANCE ($HOST)"
 pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")
 [[ -n "$CG" ]] && pf+=(--cg "$CG")
-bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || die "preflight reported a FAIL (see above); nothing was changed"
+pf_rc=0; bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || pf_rc=$?
+PREFLIGHT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+(( pf_rc == 0 )) || die "preflight reported a FAIL (see above); nothing was changed"
 
-log "2/4 DRS agent (boot disk only)"
+step 2 agent; log "2/4 DRS agent (boot disk only)"
 # Match on the EC2 instance id (unique). A live server with the same short hostname but another
 # instance id would share the host record key and the hostname lookups of the other scripts: abort.
 SERVERS="$(aws drs describe-source-servers --filters '{}' --output json | jq -c --arg h "${HOST,,}" --arg i "$INSTANCE" '
@@ -109,7 +143,7 @@ else
 fi
 export DRS_FSXN_SID="$SID"
 
-log "3/4 fencing tag and host record $PREFIX/host/$HOST_KEY"
+step 3 record; log "3/4 fencing tag and host record $PREFIX/host/$HOST_KEY"
 # The fencing stop (ec2:StopInstances) is allowed only on instances carrying drs-fsxn:host (any value).
 cur_tag="$(aws ec2 describe-tags --filters "Name=resource-id,Values=$INSTANCE" "Name=key,Values=drs-fsxn:host" \
   --query 'Tags[0].Value' --output text)"
@@ -134,7 +168,7 @@ else
      + (if $s == {} then {} else {settings: $s} end)')" | jq .
 fi
 
-log "4/4 launch settings, launch template and post-launch trigger"
+step 4 launch; log "4/4 launch settings, launch template and post-launch trigger"
 bash "$SCRIPT_DIR/configure-drs.sh"
 
 # The DiskReport association runs every 30 minutes; run it once now so the disks parameter (drive letters,
@@ -148,6 +182,7 @@ else
   log "no disk report association found (it runs every 30 minutes once the module is deployed)"
 fi
 
+progress done; PROGRESS_DONE=true
 if [[ "$DRILL" == true ]]; then
   log "first drill"
   bash "$SCRIPT_DIR/drs-test.sh" drill

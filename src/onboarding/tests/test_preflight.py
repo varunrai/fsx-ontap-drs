@@ -162,6 +162,34 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(self._run(healthy(fsx_deployment_type="SINGLE_AZ_1")).returncode, 1)
 
 class PreflightMessagesTest(unittest.TestCase):
+    def _cli_json(self, facts):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "pf.json")
+            r = subprocess.run([sys.executable, "-m", "onboarding.preflight", "--json-out", out],
+                               input=json.dumps(facts), capture_output=True, text=True,
+                               env={**os.environ, "PYTHONPATH": SRC})
+            with open(out) as f:
+                return r, json.load(f)
+
+    def test_json_out_written(self):
+        r, doc = self._cli_json(healthy(iscsi_sessions=[1, 2]))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(doc["result"], "warn")
+        self.assertTrue(doc["checks"])
+        self.assertTrue(all(len(c) == 3 and c[1] in ("PASS", "WARN", "FAIL") for c in doc["checks"]))
+        self.assertIn("PASS", r.stdout)  # human table still printed
+
+    def test_json_out_fail(self):
+        r, doc = self._cli_json(healthy(mpio_claimed=False))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(doc["result"], "fail")
+
+    def test_json_out_pass_and_detail_truncated(self):
+        r, doc = self._cli_json(healthy())
+        self.assertEqual(doc["result"], "pass")
+        self.assertTrue(all(len(c[2]) <= 120 for c in doc["checks"]))
+
     def test_mpio_fail_names_the_fix(self):
         c = get(preflight.evaluate(healthy(mpio_claimed=False)), "mpio_claimed")
         self.assertEqual(c.status, "fail")

@@ -147,13 +147,25 @@ def summary(checks):
     return lines
 
 
-def main():
+def to_json(checks):
+    """Machine-readable result for onboard.sh's progress record: overall result plus [name, STATUS, detail]."""
+    statuses = {c.status for c in checks}
+    result = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "pass"
+    return {"result": result, "checks": [[c.name, c.status.upper(), str(c.detail)[:120]] for c in checks]}
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    json_out = argv[argv.index("--json-out") + 1] if "--json-out" in argv[:-1] else None
     checks = evaluate(json.load(sys.stdin))
     w = max(len(c.name) for c in checks)
     for c in checks:
         print(f"{c.name:<{w}}  {c.status.upper():<4}  {c.detail}")
     for line in summary(checks):
         print(line)
+    if json_out:
+        with open(json_out, "w") as f:
+            json.dump(to_json(checks), f)
     return 0 if ok(checks) else 1
 
 

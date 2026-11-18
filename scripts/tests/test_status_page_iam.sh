@@ -76,7 +76,9 @@ FORBIDDEN = ["jsonencode", "inline_policy", "managed_policy_arns", "Action", "No
 ALLOWED = {"drs:DescribeSourceServers", "drs:DescribeRecoveryInstances", "drs:DescribeJobs",
            "ssm:GetParametersByPath", "ssm:DescribeAutomationExecutions", "ssm:GetAutomationExecution",
            "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSubnets", "fsx:DescribeFileSystems",
-           "cloudwatch:GetMetricData", "secretsmanager:GetSecretValue"}
+           "cloudwatch:GetMetricData", "secretsmanager:GetSecretValue",
+           # readiness checks (status page Onboarding & readiness view)
+           "drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions"}
 RES_OK = {"aws_iam_role", "aws_iam_role_policy", "aws_iam_role_policy_attachment"}
 ATTACH_TYPES = {"aws_iam_role_policy", "aws_iam_role_policy_attachment", "aws_iam_policy_attachment",
                 "aws_iam_role_policies_exclusive", "aws_iam_role_policy_attachments_exclusive"}
@@ -102,7 +104,9 @@ def lint(path):
     for k, (t, v) in enumerate(toks):
         if t == "I" and v in FORBIDDEN:
             bad("FORBIDDEN_" + v, "forbidden construct %s (actions must be literal lists)" % v)
-        if t == "S" and "Action" in v:  # quoted JSON key or a literal JSON policy string
+        # quoted JSON key or a literal JSON policy string; an exact allowlisted action name such as
+        # "drs:ListLaunchActions" is not policy JSON
+        if t == "S" and "Action" in v and v not in ALLOWED:
             code = "NotAction" if "NotAction" in v else "Action"
             bad("FORBIDDEN_" + code, "string containing %s (literal policy JSON?): %r" % (code, v[:60]))
         if (t, v) == ("P", "<") and k + 1 < len(toks) and toks[k + 1] == ("P", "<"):
@@ -235,6 +239,10 @@ if [ -n "$F" ]; then
 fi
 
 lint "$REAL"; fail=$?
+# The readiness checks read the DRS launch settings and the EC2 launch template (read-only actions).
+for a in drs:GetLaunchConfiguration drs:ListLaunchActions ec2:DescribeLaunchTemplateVersions; do
+  if grep -q "\"$a\"" "$REAL"; then echo "PASS readiness action $a granted"; else echo "FAIL MISSING_READINESS: $a not granted"; fail=1; fi
+done
 
 # ------------------------------------------------------------------ self-test
 # The unmodified copy must pass (also with comments that contain ] " and // in them); every mutation below must
@@ -279,6 +287,7 @@ mutant "heredoc policy"         FORBIDDEN_heredoc    "$(printf 'resource "aws_ia
 mutant "capital Action"         FORBIDDEN_Action     'x = { Action = "iam:*" }'
 mutant "quoted key Action"      FORBIDDEN_Action     'x = { "Action" = "iam:*" }'
 mutant "NotAction"              FORBIDDEN_NotAction  'x = { NotAction = "iam:*" }'
+mutant "JSON string naming an allowlisted action" FORBIDDEN_Action 'x = "{\"Action\":\"drs:ListLaunchActions\"}"'
 mutant "not_actions"            FORBIDDEN_not_actions "$(doc '["fsx:DescribeFileSystems"]' | sed 's/actions   =/not_actions =/')"
 mutant "file()"                 FORBIDDEN_file       'x = file("p.json")'
 mutant "templatefile()"         FORBIDDEN_templatefile 'x = templatefile("p.json", {})'

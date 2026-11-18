@@ -255,6 +255,38 @@ class LambdaEntryTest(unittest.TestCase):
         self.assertEqual(mh.call_count, 1)  # built once, reused
         self.assertEqual(mh.call_args.args[1], hashlib.sha256(b"fake-secret").digest())
 
+    def test_readiness_config_and_fetcher_passed_to_collector(self):
+        cfg_env = json.loads(self.ENV["STATUS_CONFIG"])
+        cfg_env.update(drSubnetId="subnet-0aaaaaaaaaaaaaaaa", recoveryProfile="prof", postLaunchDoc="doc-pl",
+                       drillMaxAgeDays=14, progressStaleHours=1, readinessTtl=60)
+        env = dict(self.ENV, STATUS_CONFIG=json.dumps(cfg_env), REDACTION_KEY="k")
+        seen = {}
+
+        def fetch_raw(cli, cfg, now=None, readiness=None):
+            seen.update(cfg=cfg, readiness=readiness)
+            return {}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(lh, "BotoCli", return_value=mock.Mock()), \
+                mock.patch.object(lh.collector, "fetch_raw", side_effect=fetch_raw), \
+                mock.patch.object(lh.collector, "build_status", return_value={"hosts": []}), \
+                mock.patch.object(lh, "make_handler") as mh:
+            lh.lambda_handler(event("/"), None)
+            mh.call_args.args[0]()  # produce()
+        cfg = seen["cfg"]
+        self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]),
+                         ("subnet-0aaaaaaaaaaaaaaaa", "prof", "doc-pl"))
+        self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"]), (14, 1))
+        self.assertIsInstance(seen["readiness"], lh.collector.ReadinessFetcher)
+        self.assertEqual(seen["readiness"]._ttl, 60)
+
+    def test_readiness_launch_template_id_redacted_in_body(self):
+        lt = "lt-" + "0a1b2c3d" + "4e5f60718"  # built from fragments: no scannable literal in this file
+        status = {"hosts": [{"readiness": {"checks": [{"id": "launchTemplate", "text": f"template {lt}"}]}}]}
+        h = lh.make_handler(lambda: status, KEY, tempfile.mkdtemp())
+        body = h(event("/api/status"), None)["body"]
+        self.assertNotIn(lt, body)
+        self.assertIn("lt-", body)
+
     def test_redaction_key_env_overrides(self):
         env = dict(self.ENV, REDACTION_KEY="override")
         with mock.patch.dict(os.environ, env, clear=True), \

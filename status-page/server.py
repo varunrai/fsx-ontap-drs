@@ -51,6 +51,13 @@ def build_config(args):
             "drill": [x for x in [args.drill_sg or tf.get("drill_security_group_id")] if x],
             "prod": [x for x in [args.prod_sg or tf.get("prod_security_group_id")] if x],
         },
+        # readiness checks: expected launch settings and thresholds
+        "drSubnetId": args.dr_subnet or tf.get("dr_subnet_id"),
+        "recoveryProfile": args.recovery_profile or tf.get("recovery_instance_profile"),
+        "postLaunchDoc": args.post_launch_doc or tf.get("post_launch_document"),
+        "drillMaxAgeDays": args.drill_max_age_days,
+        "progressStaleHours": args.progress_stale_hours,
+        "readinessTtl": args.readiness_ttl,
     }
     missing = [k for k in ("function", "fsxId", "svm", "automationDoc") if not cfg[k]]
     return cfg, missing
@@ -60,10 +67,11 @@ class Cache:
     def __init__(self, cfg, ttl, redact_key=None):
         self.cfg, self.ttl, self.redact_key = cfg, ttl, redact_key
         self.cli = collector.AwsCli(cfg["region"], function=cfg["function"])
+        self.readiness = collector.ReadinessFetcher(self.cli, ttl=cfg.get("readinessTtl", 300))
         self._cache = collector.TtlCache(self._produce, ttl)
 
     def _produce(self):
-        return collector.build_status(collector.fetch_raw(self.cli, self.cfg), self.cfg)
+        return collector.build_status(collector.fetch_raw(self.cli, self.cfg, readiness=self.readiness), self.cfg)
 
     def get(self):
         status = self._cache.get()  # cached unredacted; masked per response
@@ -122,6 +130,13 @@ def make_parser():
     p.add_argument("--isolated-sg")
     p.add_argument("--drill-sg")
     p.add_argument("--prod-sg")
+    p.add_argument("--dr-subnet", help="expected launch template subnet (default: Terraform output dr_subnet_id)")
+    p.add_argument("--recovery-profile", help="expected instance profile (default: recovery_instance_profile)")
+    p.add_argument("--post-launch-doc", help="expected post-launch document (default: post_launch_document)")
+    p.add_argument("--drill-max-age-days", type=float, default=30, help="readiness: last drill limit (default 30)")
+    p.add_argument("--progress-stale-hours", type=float, default=2,
+                   help="readiness: a running onboard.sh record older than this is stale (default 2)")
+    p.add_argument("--readiness-ttl", type=int, default=300, help="launch settings cache seconds (default 300)")
     p.add_argument("--redact", action="store_true",
                    help="mask ids/IPs/IQNs/ARNs in live output (preview of the hosted page; fixed local key)")
     p.add_argument("--dump", action="store_true", help="print one live status JSON and exit")

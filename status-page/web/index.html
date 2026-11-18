@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DRS × FSxN · DR Status</title>
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=14">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322d3ee'/></svg>">
 </head>
 <body>
@@ -12,6 +12,10 @@
     <div class="brand">◈ DRS <b>×</b> FSxN <small>Disaster Recovery Status</small></div>
     <span id="mode" class="pill"></span>
     <span id="region" class="dim mono"></span>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <a href="#status" id="tab-status" role="tab">DR status</a>
+      <a href="#readiness" id="tab-readiness" role="tab">Onboarding &amp; readiness <span id="rd-count"></span></a>
+    </nav>
     <span class="spacer"></span>
     <span id="demo-controls" hidden>
       <select id="scenario" title="Demo scenario"></select>
@@ -20,7 +24,7 @@
     <span id="updated"></span>
   </header>
   <div id="banner"></div>
-  <main>
+  <main id="view-status">
     <section id="hosts" class="panel"><h3>Protected hosts</h3><div class="list-wrap" id="host-list"></div></section>
     <section id="stage" class="panel">
       <div class="stage-head" id="stage-head"></div>
@@ -37,8 +41,21 @@
     <section id="flow" class="panel"></section>
     <section id="events" class="panel"><h3>Events</h3><ul id="event-list"></ul></section>
   </main>
+  <main id="view-readiness" hidden>
+    <section class="panel rd-panel">
+      <h3>Readiness · every onboarded host, re-checked against what onboarding configured</h3>
+      <div class="rd-legend">
+        <span><i class="g pass">✓</i>pass</span><span><i class="g warn">!</i>warn / unknown</span>
+        <span><i class="g crit">✕</i>crit: a drill or recovery would be unsafe or fail</span>
+        <span><i class="g running">●</i>onboard.sh running</span><span><i class="g pending">·</i>pending</span>
+        <span><i class="g na">–</i>n/a (failed over)</span>
+      </div>
+      <div class="rd-scroll" id="rd-matrix"></div>
+    </section>
+    <section class="panel rd-panel" id="rd-detail"></section>
+  </main>
   <div id="tip" role="tooltip"></div>
-  <script src="demo.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="demo.js?v=14"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>
