@@ -203,12 +203,61 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(check(run(inp), "postLaunch")["status"], "crit", mut)
 
     def test_last_drill(self):
-        for jobs, want in (([drill_job(3)], "pass"), ([drill_job(31)], "warn"), ([], "warn"),
+        for jobs, want in (([drill_job(3)], "pass"), ([drill_job(31)], "warn"), ([], "untested"),
                            ([drill_job(10), drill_job(2, ok=False)], "crit"),
-                           ([drill_job(2, sid="s-0ffffffffffffffff")], "warn")):
+                           ([drill_job(2, sid="s-0ffffffffffffffff")], "untested")):
             inp = ready_inputs()
             inp["drillJobs"] = jobs
             self.assertEqual(check(run(inp), "lastDrill")["status"], want, jobs)
+
+    def test_never_drilled_is_untested_not_a_warning(self):
+        """A host that has never been drilled is unproven, not wrong: its own state, with the command to start."""
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        res = run(inp)
+        c = check(res, "lastDrill")
+        self.assertEqual(c["status"], "untested")
+        self.assertIn("not drilled yet", c["text"])
+        self.assertIn("scripts/drs-test.sh drill", c["fix"])
+        self.assertEqual(res["state"], "untested")  # everything else is correct
+        self.assertNotIn("warn", {x["status"] for x in res["checks"]})
+
+    def test_expected_preflight_agent_warning_does_not_hold_the_host_in_warn(self):
+        """Preflight runs before onboarding installs the DRS agent, so a fresh onboarding always records
+        'drs_agent WARN'; the live DRS agent check covers it. Other warnings are still real."""
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        inp["progress"]["preflight"] = {"at": iso(dt.timedelta(minutes=29)), "result": "warn",
+                                        "checks": [["fsx_multi_az", "PASS", "MULTI_AZ_1"], ["drs_agent", "WARN", "not installed yet"]]}
+        res = run(inp)
+        self.assertEqual(check(res, "preflight")["status"], "pass")
+        self.assertEqual(res["state"], "untested")
+        inp["progress"]["preflight"]["checks"].append(["iscsi_sessions", "WARN", "1 session to LIF 2"])
+        res = run(inp)
+        self.assertEqual(check(res, "preflight")["status"], "warn")
+        self.assertIn("iscsi_sessions", check(res, "preflight")["text"])
+        self.assertNotIn("drs_agent", check(res, "preflight")["text"])
+        self.assertEqual(res["state"], "warn")
+        inp["progress"]["preflight"]["checks"] = [["drs_agent", "FAIL", "replication stalled"]]
+        inp["progress"]["preflight"]["result"] = "fail"
+        self.assertEqual(check(run(inp), "preflight")["status"], "crit")  # a failure is never ignored
+
+    def test_overdue_drill_is_a_warning(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = [drill_job(40)]
+        res = run(inp)
+        c = check(res, "lastDrill")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("overdue", c["text"])
+        self.assertEqual(res["state"], "warn")
+
+    def test_a_warning_outranks_untested(self):
+        inp = ready_inputs()
+        inp["drillJobs"] = []
+        inp["sourceServer"]["dataReplicationInfo"]["lagDuration"] = "PT301S"
+        self.assertEqual(run(inp)["state"], "warn")
+        inp["launchTemplate"]["MetadataOptions"] = {"HttpTokens": "optional"}
+        self.assertEqual(run(inp)["state"], "drift")
 
     def test_onboarding_pending(self):
         inp = ready_inputs()

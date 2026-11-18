@@ -49,11 +49,11 @@
   };
 
   // ------------------------------------------------------------ readiness (Onboarding & readiness tab)
-  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", syncing: "syncing", failed: "failed", "failed-over": "failed over" };
-  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, syncing: 3, warn: 4, ready: 5, "failed-over": 6 };
-  const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", na: "–" };
+  const RD_LABEL = { ready: "ready", warn: "warn", drift: "drift", onboarding: "onboarding", syncing: "syncing", untested: "not drilled", failed: "failed", "failed-over": "failed over" };
+  const RD_ORDER = { drift: 0, failed: 1, onboarding: 2, syncing: 3, warn: 4, untested: 5, ready: 6, "failed-over": 7 };
+  const GLYPH = { pass: "✓", warn: "!", unknown: "!", crit: "✕", running: "●", pending: "·", untested: "○", na: "–" };
   const GLYPH_CLS = { unknown: "warn" };
-  const WORST = ["crit", "warn", "unknown", "running", "pending", "pass", "na"];
+  const WORST = ["crit", "warn", "unknown", "running", "pending", "untested", "pass", "na"];
   // stepper stages -> the checks each one summarises
   const STAGES = [["Preflight", ["preflight"]], ["DRS agent", ["agent"]], ["Replication", ["replication"]],
     ["Tag + record", ["tag", "record"]], ["Launch settings", ["launchTemplate", "launchConfig"]],
@@ -128,8 +128,8 @@
     const stages = STAGES.map(([name, ids], i) => {
       const st = worst(ids.map((id) => byId[id]?.status || "pending"));
       const pr = ids.map((id) => byId[id]?.progress).find(Boolean);
-      const sub = st === "na" ? "n/a" : st === "running" && pr ? (pr.pct != null ? `${pr.pct}%` : pr.phase) : st;
-      return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : i + 1}</div>
+      const sub = st === "na" ? "n/a" : st === "untested" ? "not drilled" : st === "running" && pr ? (pr.pct != null ? `${pr.pct}%` : pr.phase) : st;
+      return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : st === "untested" ? "○" : i + 1}</div>
         <div class="t">${esc(name)}</div><div class="m">${esc(sub)}</div></div>`;
     }).join("");
     el.innerHTML = `<div class="rd-head"><span class="title">${esc(h.hostname)}</span>${readinessBadge(h)}

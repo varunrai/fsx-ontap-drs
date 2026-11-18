@@ -75,6 +75,11 @@ def _c(cid, status, text="", fix="", progress=None):
 
 
 # ------------------------------------------------------------------ individual checks
+# Preflight runs before onboarding installs the DRS agent, so a fresh onboarding always records "drs_agent WARN".
+# The live DRS agent check covers it; ignoring it keeps a correctly onboarded host from sitting in warn forever.
+_EXPECTED_PREFLIGHT_WARN = {"drs_agent"}
+
+
 def _preflight(prog):
     if prog is None:
         return _c("preflight", "pending", "no progress record (onboarded before progress records or without onboard.sh)")
@@ -82,9 +87,14 @@ def _preflight(prog):
     if pf is None:
         return _c("preflight", "pending", "no preflight result recorded")
     checks = pf.get("checks") if isinstance(pf.get("checks"), list) else []
-    flagged = [c[0] for c in checks if isinstance(c, list) and len(c) > 1 and c[1] in ("WARN", "FAIL")]
-    note = f": {', '.join(map(str, flagged))}" if flagged else ""
+    rows = [c for c in checks if isinstance(c, list) and len(c) > 1]
+    fails = [str(c[0]) for c in rows if c[1] == "FAIL"]
+    warns = [str(c[0]) for c in rows if c[1] == "WARN" and c[0] not in _EXPECTED_PREFLIGHT_WARN]
     result = pf.get("result")
+    if result == "warn" and rows and not warns and not fails:  # only the expected pre-install agent warning
+        result = "pass"
+    flagged = fails + warns
+    note = f": {', '.join(flagged)}" if flagged else ""
     if result == "pass":
         return _c("preflight", "pass", f"all checks passed (at {pf.get('at')})")
     if result == "warn":
@@ -248,13 +258,16 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     if not sid or not drills:
         if syncing:  # nothing can be drilled before replication is continuous
             return _c("lastDrill", "pending", "waiting for replication to finish")
-        return _c("lastDrill", "warn", "no drill in the DRS job history", fix["drill"])
+        # Never drilled is unproven, not wrong: its own status, no alert. (A drill older than the DRS job window
+        # cannot be told apart from none, so it is also shown here.)
+        return _c("lastDrill", "untested", "not drilled yet: start the first drill once replication is continuous "
+                                           "(no drill in the DRS job history)", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
     if not _job_ok(last, sid):
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed", fix["drill"])
     if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
-        return _c("lastDrill", "warn", f"last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
+        return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
                   fix["drill"])
     return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
 
@@ -328,6 +341,8 @@ def evaluate(inp, cfg, now):
         state = "syncing"
     elif statuses & {"warn", "unknown"}:
         state = "warn"
+    elif "untested" in statuses:  # everything is configured correctly, but no drill has proven it yet
+        state = "untested"
     else:
         state = "ready"
 

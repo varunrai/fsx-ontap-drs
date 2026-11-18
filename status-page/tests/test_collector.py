@@ -413,11 +413,21 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertEqual(host["health"], "crit")
         self.assertTrue(any(a["level"] == "crit" and a["text"].startswith("readiness:") for a in host["alerts"]))
 
-    def test_last_drill_warn_is_a_warn_alert(self):
+    def test_overdue_drill_is_a_warn_alert(self):
+        raw = base_raw()
+        raw["jobs"] = [dict(raw["jobs"][0], creationDateTime="2024-12-05T12:00:00Z")]  # 36 days before NOW
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertTrue(any(a["level"] == "warn" and "readiness: Last drill" in a["text"] and "overdue" in a["text"]
+                            for a in host["alerts"]), host["alerts"])
+
+    def test_never_drilled_is_untested_without_an_alert(self):
         raw = base_raw()
         raw["jobs"] = []
-        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
-        self.assertTrue(any(a["level"] == "warn" and "readiness: Last drill" in a["text"] for a in host["alerts"]))
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "untested")
+        self.assertFalse(any(a["text"].startswith("readiness:") for a in host["alerts"]), host["alerts"])
+        self.assertEqual(st["readiness"]["counts"], {"untested": 1})
 
     def test_read_error_marks_check_unknown(self):
         raw = base_raw()
