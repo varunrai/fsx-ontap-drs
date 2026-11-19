@@ -261,6 +261,68 @@ class BuildStatusTest(unittest.TestCase):
         self.assertEqual(src["luns"][0]["sizeGiB"], 50.0)
 
 
+class AlertTagsTest(unittest.TestCase):
+    def test_alert_kinds_refs_targets(self):
+        raw = base_raw()
+        raw["volumes"][1]["comment"] = raw["volumes"][1]["comment"].rsplit("expires=", 1)[0] + "expires=1"
+        raw["automations"] = [automation(DRILL, "Failed", [("VerifySessions", "Failed"), ("NotifyFailure", "Success")])]
+        st = collector.build_status(raw, CFG, NOW)
+        host = st["hosts"][0]
+        drill = next(i for i in host["instances"] if i["role"] == "drill")
+        post = next(a for a in host["alerts"] if a["kind"] == "postlaunch")
+        self.assertEqual((post["ref"], post["target"]), (DRILL, {"view": "status", "focus": "instance"}))
+        self.assertEqual(post["since"], drill["workflow"]["started"])
+        clone = next(v for v in st["volumes"] if v["kind"] == "clone")
+        clones = next(a for a in host["alerts"] if a["kind"] == "clones")
+        self.assertIsNone(clones["ref"])
+        self.assertEqual(clones["target"], {"view": "status", "focus": "clones"})
+        self.assertEqual(clones["since"], clone["expiresAt"])
+
+    def test_mpio_alert_has_ref_and_no_since(self):
+        host = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]
+        a = host["alerts"][0]
+        self.assertEqual((a["kind"], a["ref"]), ("mpio", DRILL))
+        self.assertEqual(a["target"], {"view": "status", "focus": "instance"})
+        self.assertNotIn("since", a)
+
+    def test_lag_since_is_now_minus_lag(self):
+        raw = base_raw()
+        raw["sourceServers"][0]["dataReplicationInfo"]["lagDuration"] = "PT400S"
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        a = next(a for a in host["alerts"] if a["kind"] == "lag")
+        self.assertIsNone(a["ref"])
+        self.assertEqual(a["target"], {"view": "status", "focus": "replication"})
+        self.assertEqual(a["since"], collector._iso((NOW - dt.timedelta(seconds=400)).timestamp()))
+
+    def test_readiness_alert_targets_the_readiness_tab(self):
+        raw = base_raw()
+        raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["launchTemplate"]["NetworkInterfaces"][0]["Groups"] = ["sg-prod"]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        crit = next(c for c in host["readiness"]["checks"] if c["status"] == "crit")
+        a = next(a for a in host["alerts"] if a["kind"] == "readiness")
+        self.assertEqual(a["ref"], crit["id"])
+        self.assertEqual(a["target"], {"view": "readiness", "focus": "check"})
+        self.assertNotIn("since", a)
+
+    def test_fenced_alert_has_ref_and_no_since(self):
+        raw = base_raw()
+        raw["hostParams"][0]["Value"] = json.dumps({"hostname": "APP01", "instanceId": REC,
+                                                    "iqn": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"})
+        raw["recoveryInstances"] = [{"ec2InstanceID": REC, "isDrill": False, "sourceServerID": "s-0bbbbbbbbbbbbbbbb"}]
+        raw["instances"] = [ec2(SRC, "ap-southeast-1a", "running", "10.20.1.21", ["sg-prod"]),
+                            ec2(REC, "ap-southeast-1b", "running", "10.20.2.41", ["sg-prod"])]
+        raw["sessions"] = [session("iqn.1991-05.com.microsoft:app01", "10.20.1.21", LIF_A, "ig_x")]
+        raw["igroups"][0]["initiators"] = [{"name": f"iqn.1991-05.com.microsoft:app01-{REC[2:]}"}]
+        raw["automations"] = [automation(REC, "Success", [(n, "Success") for n in collector.WORKFLOW_STEPS])]
+        a = next(a for a in collector.build_status(raw, CFG, NOW)["hosts"][0]["alerts"] if a["kind"] == "fenced")
+        self.assertEqual((a["ref"], a["target"]), (SRC, {"view": "status", "focus": "instance"}))
+        self.assertNotIn("since", a)
+
+    def test_text_and_level_unchanged(self):
+        host = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]
+        self.assertEqual((host["alerts"][0]["level"], host["alerts"][0]["text"]), ("warn", f"{DRILL}: MPIO 3/4 paths"))
+
+
 class HelpersTest(unittest.TestCase):
     def test_iso_duration(self):
         self.assertEqual(collector.iso_duration_seconds("PT4S"), 4)
