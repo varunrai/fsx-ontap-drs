@@ -236,21 +236,6 @@ class ReadinessTest(unittest.TestCase):
             inp["drillJobs"] = jobs
             self.assertEqual(check(run(inp), "lastDrill")["status"], want, jobs)
 
-    def test_last_drill_carries_its_age_and_limit_as_numbers(self):
-        """The page draws drill age against its limit from numbers, never by parsing the sentence."""
-        inp = ready_inputs()
-        inp["drillJobs"] = [drill_job(3)]
-        m = check(run(inp), "lastDrill")["metric"]
-        self.assertEqual(m["limitDays"], 30)
-        self.assertAlmostEqual(m["ageDays"], 3, delta=0.5)
-        inp["drillJobs"] = [drill_job(31)]
-        m = check(run(inp), "lastDrill")["metric"]
-        self.assertGreater(m["ageDays"], m["limitDays"])
-        for jobs in ([], [drill_job(10), drill_job(2, ok=False)]):  # never drilled / failed: no age to draw
-            inp = ready_inputs()
-            inp["drillJobs"] = jobs
-            self.assertNotIn("metric", check(run(inp), "lastDrill"))
-
     def test_drill_in_progress_is_running_with_phase_and_elapsed(self):
         """A drill that has started but not finished: not 'not drilled', not the old result."""
         cases = (("PENDING", None, "converting"), ("IN_PROGRESS", None, "launching"),

@@ -247,13 +247,12 @@
     render(data);
   }
 
-  // The state strip: a run in flight (if any), four headline numbers each against its goal, and up to three problems.
-  // No sentence is drawn: the full sentence is the strip's aria-label for screen readers.
-  const kpiFmt = { lag: (v) => fmtLag(v) };
+  // The state strip: a run in flight (if any) and up to three active problems. No sentence is drawn: the full
+  // sentence is the strip's aria-label for screen readers.
   const PHASE_WORD = { drill: "Drill", recovery: "Recovery", failback: "Failback" };
   function renderStateBar(d) {
-    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase, tiles = Summary.kpis(d), probs = Summary.problems(d);
-    const sig = JSON.stringify([s, tiles, probs]);
+    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase, probs = Summary.problems(d);
+    const sig = JSON.stringify([s, probs]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.className = s.tone;
@@ -262,13 +261,8 @@
         <span>${p.status === "failed" ? `failed at step ${p.step} of ${p.total}` : p.status === "done" ? "finished" : `step ${p.step} of ${p.total}`}</span>
         ${p.status === "done" ? "" : `<span class="dim">${esc(p.label)}</span>`}
         ${p.status === "running" ? `<span class="sb-steps" aria-hidden="true">${Array.from({ length: p.total }, (_, i) => `<i class="${i < p.step - 1 ? "done" : i === p.step - 1 ? "now" : ""}"></i>`).join("")}</span>` : ""}</div>` : "";
-    const f = (t, v) => (v == null ? "—" : kpiFmt[t.id] ? kpiFmt[t.id](v) : `${v}`);
-    const unit = (t) => (t.unit && t.id !== "lag" ? ` ${t.unit}` : "");
-    const kpis = tiles.map((t) => `<div class="kpi ${t.status}" title="${esc(t.tip)}"><div class="kl">${esc(t.label)}</div>
-        <div class="kv">${f(t, t.value)}${t.value == null ? "" : esc(unit(t))}${t.goal != null && t.value != null ? `<span class="kg">of ${f(t, t.goal)}${esc(unit(t))}</span>` : ""}</div>
-        <div class="kbar"><i style="width:${t.frac == null ? 0 : Math.round(t.frac * 100)}%"></i></div></div>`).join("");
     const attn = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
-    el.innerHTML = `${phase}<div class="kpis">${kpis}</div>${attn}`;
+    el.innerHTML = `${phase}${attn}`;
     el.querySelectorAll("[data-attn-host]").forEach((b) => b.addEventListener("click", () => { ui.selected = b.dataset.attnHost; if (ui.data) render(ui.data); }));
   }
 

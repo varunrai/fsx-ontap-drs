@@ -19,8 +19,6 @@ from concurrent.futures import ThreadPoolExecutor
 import readiness as readiness_mod
 from backends import backend_cfg
 
-LAG_WARN_SECONDS = readiness_mod.LAG_WARN_SECONDS  # one threshold for the alert and for the goal the page draws
-
 DRILL_PREFIX = "drl_"
 DRILL_MARKER = "drs-fsxn-drill"
 WORKFLOW_STEPS = ["WaitForSsmOnline", "Prepare", "GuestIdentity", "OpenNetwork",
@@ -712,7 +710,7 @@ def build_status(raw, cfg, now=None):
             if i["fenced"]:
                 alerts.append({"level": "warn", "text": f"{i['instanceId']}: old {i['role']} still running, "
                                                         "fenced by IQN rotation (no LUNs) - stop it"})
-        if replication and replication["lagSeconds"] and replication["lagSeconds"] > LAG_WARN_SECONDS:
+        if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
             alerts.append({"level": "warn", "text": f"replication lag {int(replication['lagSeconds'])}s"})
         expired = sum(1 for v in volumes if v["kind"] == "clone" and v["host"] == host
                       and v["expiresAt"] and v["expiresAt"] < now.isoformat())
@@ -789,8 +787,7 @@ def build_status(raw, cfg, now=None):
 
     return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
             "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
-            "readiness": {"counts": counts},
-            "thresholds": {"lagSeconds": LAG_WARN_SECONDS, "drillMaxAgeDays": float(cfg.get("drillMaxAgeDays") or 30)}}
+            "readiness": {"counts": counts}}
 
 
 # ------------------------------------------------------------------ several file systems
@@ -841,7 +838,7 @@ def build_fleet(parts, now=None):
     return {"generatedAt": first.get("generatedAt") or now.isoformat(), "source": "live",
             "region": first.get("region"), "errors": errors, "fsxn": file_systems[0] if file_systems else None,
             "fileSystems": file_systems, "volumes": volumes, "hosts": hosts, "events": events[:25],
-            "readiness": {"counts": counts}, "thresholds": first.get("thresholds")}
+            "readiness": {"counts": counts}}
 
 
 def collect(cli_factory, cfg, backends, now=None, readiness_for=None):

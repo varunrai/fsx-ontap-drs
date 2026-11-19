@@ -35,15 +35,13 @@ class StateStripTest(unittest.TestCase):
         html, css, js = read("index.html"), read("style.css"), read("app.js")
         self.assertRegex(html, r'id="statebar"[^>]*role="status"')
         self.assertLess(html.index("summary.js"), html.index("app.js"))
-        for needle in ("Summary.stateLine", "Summary.kpis", "Summary.problems"):
+        for needle in ("Summary.stateLine", "Summary.problems"):
             self.assertIn(needle, js)
-        for status in ("ok", "warn", "crit"):  # a tile is calm when healthy and turns warm only on a problem
-            self.assertIn(".kpi.%s" % status, css) if status != "ok" else None
-        self.assertRegex(css, r"\.kpi\.warn \.kbar i")
+        self.assertNotIn("kpi", js + css)  # the headline tiles were removed
         self.assertRegex(css, r"\.host\.h-crit")
 
     def test_the_strip_shows_no_sentence_only_numbers_and_short_labels(self):
-        """Wordless: the full sentence is for screen readers (aria-label), not drawn on screen."""
+        """The full sentence is for screen readers (aria-label), not drawn on screen."""
         js = read("app.js")
         self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
         self.assertNotIn("class=\"sb-text\"", js)
