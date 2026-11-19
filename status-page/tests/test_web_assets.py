@@ -149,6 +149,11 @@ class TierViewTest(unittest.TestCase):
         for sel in ("svg .tier-pool", "svg .tb-fill.crit", "svg .tb-tick", "svg .tierbase:hover"):
             self.assertIn(sel, css)
 
+    def test_sizes_and_lun_order_come_from_the_tested_helpers(self):
+        js = read("app.js")
+        self.assertIn("Drives.fmtGiB(v)", js)
+        self.assertGreaterEqual(js.count("Drives.byLunName(x.name, y.name)"), 2)  # the volume popup and the volume row chips
+
     def test_volume_rows_say_how_much_is_in_the_pool(self):
         self.assertIn("tierRow(v)", read("app.js"))
 
@@ -222,8 +227,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=25", html)
-        self.assertIn("summary.js?v=25", html)
+            self.assertIn(f"{name}?v=26", html)
+        self.assertIn("summary.js?v=26", html)
         self.assertNotIn("?v=23", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):

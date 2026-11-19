@@ -210,5 +210,16 @@ class TierTest(unittest.TestCase):
         self.assertEqual((got["poolUsedGiB"], got["poolShare"]), (0, 0))
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class FormatTest(unittest.TestCase):
+    def test_sizes_keep_a_decimal_below_ten_gib_so_small_drives_do_not_read_as_zero(self):
+        got = run("[0, 0.04, 0.3, 2, 2.04, 9.96, 10, 14.3, 1023.6, 1024, 2560, null, undefined].map((v) => D.fmtGiB(v))")
+        self.assertEqual(got, ["0 GiB", "0 GiB", "0.3 GiB", "2 GiB", "2 GiB", "10 GiB", "10 GiB", "14 GiB", "1024 GiB", "1.0 TiB", "2.5 TiB", "—", "—"])
+
+    def test_lun_names_sort_by_number_not_as_text(self):
+        got = run("['lun10','lun2','lun0','lun1','lun9'].sort(D.byLunName)")
+        self.assertEqual(got, ["lun0", "lun1", "lun2", "lun9", "lun10"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -64,6 +64,15 @@
     };
   }
 
+  // GiB for people: a decimal below 10 (a 0.3 GiB drive must not read as "0 GiB"), whole GiB up to a TiB, then TiB
+  const fmtGiB = (v) => {
+    if (v == null || !Number.isFinite(v)) return "—";
+    if (v >= 1024) return `${(v / 1024).toFixed(1)} TiB`;
+    return v >= 10 ? `${Math.round(v)} GiB` : `${Math.round(v * 10) / 10} GiB`;
+  };
+  // LUN names in number order (lun2 before lun10)
+  const byLunName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+
   // ONTAP tiering policies, in the page's short words. Unknown policies are shown as ONTAP names them.
   const POLICY = { none: "SSD only", "snapshot-only": "Snapshots → pool", auto: "Auto → pool", all: "All → pool" };
   const POLICY_TIP = {
@@ -107,5 +116,5 @@
       over: tiers.filter((t) => t.ssdPct >= SSD_CRIT).map((t) => t.id) };
   }
 
-  return { model, measure, level, tier, fsTier, fleetTier, ssdLevel, poolLayer, WARN, CRIT, SSD_WARN, SSD_CRIT, TABLE_MAX, STALE_MIN };
+  return { model, measure, level, tier, fsTier, fleetTier, ssdLevel, poolLayer, fmtGiB, byLunName, WARN, CRIT, SSD_WARN, SSD_CRIT, TABLE_MAX, STALE_MIN };
 });

@@ -49,7 +49,7 @@
   };
   const ago = (iso) => (iso ? dur((Date.now() - Date.parse(iso)) / 1000) : "—");
   const fit = (t, n) => { t = String(t ?? ""); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-  const gib = (v) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} TiB` : `${Math.round(v)} GiB`);
+  const gib = (v) => Drives.fmtGiB(v);
   // NTFS fullness from the guest report, else ONTAP thin usage of the LUN
   const fullness = (l) => (l.fsSizeGiB ? { pct: l.fsUsedGiB / l.fsSizeGiB, src: "ntfs" }
     : l.sizeGiB ? { pct: (l.usedGiB || 0) / l.sizeGiB, src: "ontap" } : { pct: 0, src: null });
@@ -849,7 +849,7 @@
         const expired = v.expiresAt && Date.parse(v.expiresAt) < now;
         const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname) && (!v.fsId || hostFs.includes(v.fsId));
         const many = (v.luns || []).length > 6;
-        const chips = (v.luns || []).map((l) => {
+        const chips = [...(v.luns || [])].sort((x, y) => Drives.byLunName(x.name, y.name)).map((l) => {
           const f = { pct: ontapPct(l) };  // storage panel = ONTAP layer, same as the volume tank
           const text = many ? `<b>${esc(l.letter ? l.letter.split(",")[0] : "·")}</b>`
             : `${esc(l.name)}${l.letter ? ` · <b>${esc(l.letter)}:</b>` : ""} · ${gib(l.sizeGiB)}`;
@@ -961,7 +961,7 @@
     const meta = v.kind === "clone" ? `<div class="dp-meta"><span>clone of <b class="mono">${esc(v.parent)}</b></span>${v.owner ? `<span>owner <span class="mono">${esc(v.owner)}</span></span>` : ""}${v.qos ? `<span>QoS <span class="mono">${esc(v.qos)}</span></span>` : ""}</div>` : "";
     const tierHtml = tr.has ? `<div class="dp-tier"><div class="tsplit" role="img" aria-label="${esc(`${gib(tr.ssdGiB)} on SSD, ${gib(tr.poolGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - tr.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(tr.poolPct * 100).toFixed(1)}%"></i></div>
       <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(tr.ssdGiB)}</span><span><b class="sw pool"></b>Capacity pool ${gib(tr.poolGiB)}</span>${tr.policyLabel ? `<span class="pol" title="${esc(tr.policyTip || "")}">${esc(tr.policyLabel)}</span>` : ""}</div></div>` : "";
-    const rows = (v.luns || []).map((l) => {
+    const rows = [...(v.luns || [])].sort((x, y) => Drives.byLunName(x.name, y.name)).map((l) => {
       const f = Drives.measure(l, mode), lvl = Drives.level(f.pct);
       const text = mode === "storage" || !l.fsSizeGiB ? `${gib(l.usedGiB)} of ${gib(l.sizeGiB)}` : `${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}`;
       return `<tr><td><span class="drv ${lvl}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
