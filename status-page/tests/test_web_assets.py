@@ -24,6 +24,14 @@ class ScriptsParseTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, f"{name}: {out.stderr}")
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class RenderSmokeTest(unittest.TestCase):
+    def test_every_demo_scenario_renders_without_a_runtime_error(self):
+        """Syntax checks cannot see a call to a helper that was deleted; rendering every scenario can."""
+        out = subprocess.run(["node", os.path.join(os.path.dirname(__file__), "smoke_render.js")], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+
 class HiddenViewsTest(unittest.TestCase):
     def test_id_display_rules_cannot_override_the_hidden_attribute(self):
         """#106: `#view-readiness { display: flex }` beats `main[hidden] { display: none }` (an id outranks an
@@ -96,10 +104,34 @@ class TierViewTest(unittest.TestCase):
 
     def test_file_system_shows_the_capacity_pool_only_when_it_was_reported(self):
         js = read("app.js")
-        body = js[js.index("function poolTile"):js.index("function fsPanelBody")]
-        self.assertIn("Drives.fsTier", body)
-        self.assertIn('poolUsedGiB == null) return ""', body)
-        self.assertIn("poolTile(cap)", js)
+        body = js[js.index("function tiersCard"):js.index("function fsTip")]
+        self.assertIn("t.poolUsedGiB != null", body)
+        self.assertIn("${pool ? `<div class=", body)  # the pool row is drawn only when a figure exists
+        self.assertIn("No capacity pool figure was reported", js)  # the hover says so instead of showing a zero
+
+    def test_storage_tiers_card_replaces_the_donut_and_uses_an_honest_encoding_per_tier(self):
+        js, css = read("app.js"), read("style.css")
+        body = js[js.index("function tiersCard"):js.index("function fsTip")]
+        for needle in ("Drives.fsTier", "SSD tier", "Capacity pool", "bullet", "Drives.SSD_CRIT", "no size limit", "zoom: true", "poolUsed", 'data-tip="fs|'):
+            self.assertIn(needle, body)
+        self.assertNotIn("donut", js + css)  # gauges are gone
+        self.assertIn("${tiersCard(f)}", js)
+        for sel in (".bullet .tick", ".bullet.warn i", ".bullet.crit i", ".fleet", ".thead"):
+            self.assertIn(sel, css)
+
+    def test_file_system_hover_details_exist(self):
+        js = read("app.js")
+        self.assertIn('kind === "fs"', js)
+        self.assertIn("function fsTip", js)
+
+    def test_many_file_systems_show_pool_in_the_headers_the_filter_and_a_fleet_total(self):
+        js = read("app.js")
+        self.assertIn("fleetStrip(fss)", js)
+        self.assertIn("Drives.fleetTier", js)
+        self.assertIn("data-fleet-over", js)
+        self.assertRegex(js, r"SSD \$\{pct\.toFixed\(0\)\}%")  # the group header names the tier it reports
+        self.assertIn("pool ${gib(f.capacity.poolUsedGiB)}", js)
+        self.assertIn("f.capacity?.poolUsedGiB ?? null", js)  # the filter redraws when a pool figure changes
 
     def test_volume_rows_say_how_much_is_in_the_pool(self):
         self.assertIn("tierRow(v)", read("app.js"))

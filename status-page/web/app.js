@@ -321,8 +321,8 @@
     const q = fsq.q.trim().toLowerCase();
     const shown = q ? sorted.filter((f) => [fsName(f), f.id, f.backend, HEALTH_WORD[fsHealth(f)]].some((v) => String(v || "").toLowerCase().includes(q))) : sorted;
     const nSel = ui.fsSel.size;
-    const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% full · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
-    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0]), [...ui.fsSel], q, fsq.open]);
+    const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% SSD full${f.capacity?.poolUsedGiB != null ? ` · pool ${gib(f.capacity.poolUsedGiB)}` : ""} · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
+    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0, f.capacity?.poolUsedGiB ?? null]), [...ui.fsSel], q, fsq.open]);
     if (el.dataset.sig === sig) return;  // rebuild only on change: a refresh never resets focus or scrolling
     el.dataset.sig = sig;
     const keep = el.querySelector(".fsf-list")?.scrollTop || 0, hadFocus = document.activeElement?.closest?.("#fs-filter") ? document.activeElement.dataset.fsId || document.activeElement.id : null;
@@ -720,8 +720,9 @@
     const v = (values || []).filter((x) => x != null), m = meta || {};
     const label = Summary.describeSeries(m.label || "Series", values, m.unit);
     if (v.length < 2) return `<svg viewBox="0 0 100 34" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
-    const max = Math.max(cap || 0, ...v) * 1.1 || 1;
-    const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, 32 - (y / max) * 30]);
+    // a slowly changing series (a storage tier) is scaled to its own range, otherwise its trend is invisible against a zero baseline
+    const lo = m.zoom ? Math.min(...v) : 0, max = m.zoom ? Math.max(...v) - lo || 1 : Math.max(cap || 0, ...v) * 1.1 || 1;
+    const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, m.zoom ? 30 - ((y - lo) / max) * 26 : 32 - (y / max) * 30]);
     const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
     const capLine = cap ? `<line x1="0" x2="100" y1="${32 - (cap / max) * 30}" y2="${32 - (cap / max) * 30}" stroke="#f87171" stroke-dasharray="2 2" stroke-width=".6"/>` : "";
     const h = ui.hov && ui.hov.id === m.id ? Math.min(ui.hov.i, v.length - 1) : -1;
@@ -756,15 +757,17 @@
       return;
     }
     const mine = new Set(host ? fsIdsOf(host, d) : []);
-    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>` + fss.map((f) => {
+    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>${fleetStrip(fss)}` + fss.map((f) => {
       const vols = (d.volumes || []).filter((v) => volFs(v, d) === f.id);
       const open = ui.fsOpen[f.id] ?? (ui.fsSel.has(f.id) || mine.has(f.id));
       const m = f.metrics || {}, pct = fsPct(f);
       return `<div class="fspanel ${open ? "open" : ""}"><button type="button" class="fshead" data-fs-open="${esc(f.id)}" aria-expanded="${open}">
         <i class="fsdot ${esc(f.health || "unknown")}"></i><span class="fsn">${esc(fsName(f))}</span>
-        <span class="dim mono fssum">${pct.toFixed(0)}% · ${last(m.iops) != null ? Math.round(last(m.iops)) : "—"} iops · ${last(m.latency)?.toFixed?.(2) ?? "—"} ms · ${vols.length} vol${f.health === "warn" || f.health === "crit" ? ` · <b class="${f.health}">${f.health}</b>` : ""}${f.health === "unknown" ? " · <b class=\"warn\">unknown</b>" : ""}</span></button>
+        <span class="dim mono fssum">${[`SSD ${pct.toFixed(0)}%`, f.capacity?.poolUsedGiB != null ? `pool ${gib(f.capacity.poolUsedGiB)}` : null, `${last(m.iops) != null ? Math.round(last(m.iops)) : "—"} iops`, `${last(m.latency)?.toFixed?.(2) ?? "—"} ms`, `${vols.length} vol`,
+          f.health === "warn" || f.health === "crit" ? `<b class="${f.health}">${f.health}</b>` : f.health === "unknown" ? `<b class="warn">unknown</b>` : null].filter(Boolean).map((x) => `<span class="tok">${x}</span>`).join(" · ")}</span></button>
         ${open ? fsPanelBody(d, host, f, vols) : ""}</div>`;
     }).join("");
+    document.querySelector("[data-fleet-over]")?.addEventListener("click", (e) => setFsSel(e.currentTarget.dataset.fleetOver.split(",")));
     document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
       ui.fsOpen[id] = !cur;
@@ -772,35 +775,47 @@
     }));
   }
 
-  // The file system's data across its two tiers: the SSD tier (provisioned) and the capacity pool (grows on demand). Nothing is drawn
-  // when no pool figure was reported.
   // a thin SSD | capacity pool split under a volume row's usage bar; drawn only when part of the volume has tiered out
   const tierRow = (v) => { const t = Drives.tier(v);
     return t.has && t.poolGiB > 0 ? `<div class="tsplit mini" title="${esc(`${gib(t.ssdGiB)} on SSD · ${gib(t.poolGiB)} in the capacity pool (${Math.round(t.poolPct * 100)}%)`)}"><i class="ssd" style="width:${((1 - t.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolPct * 100).toFixed(1)}%"></i></div>` : ""; };
-  function poolTile(cap) {
-    const t = Drives.fsTier(cap);
-    if (t.poolUsedGiB == null) return "";
-    return `<div class="tile wide tier" title="Data stored on the SSD tier and in the capacity pool">
-      <div class="tcol"><div class="k">Capacity pool</div><div class="v">${gib(t.poolUsedGiB)} <small>in use</small></div>
-        <div class="tsplit" role="img" aria-label="${esc(`${gib(t.ssdUsedGiB)} on SSD, ${gib(t.poolUsedGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - t.poolShare) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolShare * 100).toFixed(1)}%"></i></div>
-        <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(t.ssdUsedGiB)}</span><span><b class="sw pool"></b>Pool ${gib(t.poolUsedGiB)}</span><span class="dim">${Math.round(t.poolShare * 100)}% tiered</span></div></div></div>`;
+  // The two tiers, each with the encoding that is honest for it. The SSD tier is provisioned, so it is a bar against its size with the
+  // 85% critical line marked. The capacity pool grows on demand and has no size: a number, its share of the data, and a two-hour trend.
+  function tiersCard(f) {
+    const cap = f.capacity || {}, m = f.metrics || {}, t = Drives.fsTier(cap), pool = t.poolUsedGiB != null, id = esc(f.id);
+    const hv = pool ? hovRead(`${f.id}|pool`, m.poolUsed, (x) => gib(x)) : null;
+    const ssdPct = Math.min(100, t.ssdPct * 100);
+    return `<div class="tile wide tiers">
+      <div class="trow"><div class="thead" data-tip="fs|${id}"><span class="k">SSD tier</span><span class="v">${gib(t.ssdUsedGiB)} <small>of ${gib(t.ssdTotalGiB)} · ${Math.round(ssdPct)}%</small></span></div>
+        <div class="bullet ${t.ssdLevel}" role="img" aria-label="${esc(`SSD tier ${Math.round(ssdPct)}% full; critical at ${Math.round(Drives.SSD_CRIT * 100)}%`)}"><i style="width:${ssdPct.toFixed(1)}%"></i><b class="tick" style="left:${Drives.SSD_CRIT * 100}%" title="Critical at ${Math.round(Drives.SSD_CRIT * 100)}%"></b></div></div>
+      ${pool ? `<div class="trow"><div class="thead" data-tip="fs|${id}"><span class="k">Capacity pool</span><span class="v">${hv ? hv.val : gib(t.poolUsedGiB)} <small title="The capacity pool has no size limit">${hv ? esc(hv.ago) : `${Math.round(t.poolShare * 100)}% of data`}</small></span></div>
+        ${spark(m.poolUsed, "#b9c8de", 0, { id: `${f.id}|pool`, label: "Capacity pool", unit: "GiB", zoom: true })}</div>` : ""}
+      <div class="dim mono tmeta">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>`;
+  }
+  // exact figures for a file system's tiers, with the split of its data
+  function fsTip(d, f) {
+    const t = Drives.fsTier(f.capacity), pool = t.poolUsedGiB != null;
+    return `<div class="dp narrow"><div class="tip-h"><b>${esc(fsName(f))}</b><span class="chip">file system</span></div>
+      <div class="dp-sum"><span class="cnt">SSD ${gib(t.ssdUsedGiB)} of ${gib(t.ssdTotalGiB)}</span><span class="dim">${Math.round(t.ssdPct * 100)}% · ${gib(Math.max(0, t.ssdTotalGiB - t.ssdUsedGiB))} free</span></div>
+      ${pool ? `<div class="dp-tier"><div class="tsplit"><i class="ssd" style="width:${((1 - t.poolShare) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolShare * 100).toFixed(1)}%"></i></div>
+        <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(t.ssdUsedGiB)}</span><span><b class="sw pool"></b>Capacity pool ${gib(t.poolUsedGiB)}</span><span class="dim">${Math.round(t.poolShare * 100)}% tiered</span></div>
+        <div class="dp-meta"><span>The capacity pool has no provisioned size: it grows as data cools out of the SSD tier.</span></div></div>` : `<div class="dp-meta"><span>No capacity pool figure was reported for this file system.</span></div>`}</div>`;
+  }
+  // totals over the file systems being shown
+  function fleetStrip(fss) {
+    const t = Drives.fleetTier(fss.filter((f) => fsOn(f.id))), lvl = Drives.ssdLevel(t.ssdPct), pct = Math.min(100, t.ssdPct * 100);
+    return `<div class="fleet" role="group" aria-label="Totals for the file systems shown">
+      <div class="frow"><span class="k">SSD</span><span class="v">${gib(t.ssdUsedGiB)} <small>of ${gib(t.ssdTotalGiB)} · ${Math.round(pct)}%</small></span></div>
+      <div class="bullet ${lvl}"><i style="width:${pct.toFixed(1)}%"></i><b class="tick" style="left:${Drives.SSD_CRIT * 100}%"></b></div>
+      <div class="frow">${t.poolUsedGiB != null ? `<span class="k">Capacity pool</span><span class="v">${gib(t.poolUsedGiB)} <small>${t.poolCount} of ${t.count} file systems</small></span>` : ""}
+        ${ui.fsSel.size ? `<span class="dim">${t.count} selected</span>` : ""}${t.over.length ? `<button type="button" class="fsq over" data-fleet-over="${esc(t.over.join(","))}">${t.over.length} over ${Math.round(Drives.SSD_CRIT * 100)}%</button>` : ""}</div></div>`;
   }
   function fsPanelBody(d, host, f, volumes) {
-    const cap = f.capacity || {}, m = f.metrics || {};
-    const pct = cap.totalGiB ? Math.min(100, (cap.usedGiB / cap.totalGiB) * 100) : 0;
-    const C = 2 * Math.PI * 26;
+    const m = f.metrics || {};
     const vols = [...volumes].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
     const now = Date.now();
     const hostFs = host ? fsIdsOf(host, d) : [];
     return `<div class="tiles">
-        <div class="tile wide">
-          <svg viewBox="0 0 64 64" style="width:64px;height:64px"><circle class="donut-bg" cx="32" cy="32" r="26"/>
-            <circle class="donut" cx="32" cy="32" r="26" stroke-dasharray="${(C * pct) / 100} ${C}" transform="rotate(-90 32 32)" style="stroke:${pct > 85 ? "var(--red)" : pct > 70 ? "var(--amber)" : "var(--cyan)"}"/>
-            <text x="32" y="36" font-size="12" text-anchor="middle" font-weight="700">${pct.toFixed(0)}%</text></svg>
-          <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
-            <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
-        </div>
-        ${poolTile(cap)}
+        ${tiersCard(f)}
         ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
           .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
             return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
@@ -948,6 +963,9 @@
       // the drive panel sits beside the instance card, never over it
       const card = document.querySelector(`svg g.inst[data-k="inst-${CSS.escape(id)}"] rect.card`);
       if (card) tip.anchor = card.getBoundingClientRect();
+    } else if (d && kind === "fs") {
+      const f = fileSystemsOf(d).find((x) => x.id === id);
+      if (f) html = fsTip(d, f);
     } else if (d && kind === "vol") {
       const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
       if (v) html = volTip(d, v);

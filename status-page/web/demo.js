@@ -147,13 +147,16 @@ window.Demo = (() => {
     };
   }
 
-  function metrics(load = 1, latBump = 0) {
+  function metrics(load = 1, latBump = 0, ssdNow = 1148, poolNow = 2380) {
     const n = 24, now = Date.now() / 1000;
     const series = (base, amp, f) => Array.from({ length: n }, (_, i) => Math.max(0, base + amp * Math.sin((now / 60 + i) * f) + amp * 0.4 * Math.sin(i * 1.7 + now / 7)));
     const thr = series(110, 30, 0.45).map((v, i) => (i > n - 6 ? v * load : v));
     const iops = series(3600, 700, 0.5).map((v, i) => (i > n - 6 ? v * load : v));
     const lat = series(0.55, 0.12, 0.6).map((v, i) => (i > n - 4 ? v + latBump : v));
-    return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)) };
+    // two hours of each tier ending at today's figure: the SSD tier drifts down as data cools, the capacity pool grows
+    const ssdUsed = Array.from({ length: n }, (_, i) => +(ssdNow + (n - 1 - i) * ssdNow * 0.0012).toFixed(1));
+    const poolUsed = poolNow == null ? [] : Array.from({ length: n }, (_, i) => +(poolNow - (n - 1 - i) * poolNow * 0.0014).toFixed(1));
+    return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)), ssdUsed, poolUsed };
   }
 
   // ---------------------------------------------------------------- readiness (Onboarding & readiness tab)
@@ -219,7 +222,7 @@ window.Demo = (() => {
         nodes: [1, 2].map((n, i) => ({ name: `${node}-0${n}`, az: AZ[i], state: "up", takeover: "not_attempted" })),
         capacity: { totalGiB: total, usedGiB: used, poolUsedGiB: used > 500 ? Math.round(used * 0.8) : null } });
       fs.lifs = ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: fs.nodes[i].name, node: fs.nodes[i].name, az: AZ[i], state: "up", home: true }));
-      fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0);
+      fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0, used, fs.capacity.poolUsedGiB);
       return fs;
     };
     const A = mkFs("a", "fsx-shared", "drs-fsxn-shared", ["10.20.1.45", "10.20.2.87"], 1500, 4096, "ok");

@@ -547,7 +547,9 @@ def build_status(raw, cfg, now=None):
                      # capacity pool in use (no provisioned size: it grows on demand); None = no data, e.g. no pool in use
                      "poolUsedGiB": _gib(pool_bytes) if pool_bytes is not None else None},
         "throughputCapMBps": (fs.get("OntapConfiguration") or {}).get("ThroughputCapacity"),
-        "metrics": {k: [round(x, 2) for x in m.get(k, [])] for k in ("throughput", "iops", "latency")},
+        "metrics": {**{k: [round(x, 2) for x in m.get(k, [])] for k in ("throughput", "iops", "latency")},
+                    # two hours of each tier, for the trend: a growing pool means data is cooling out of the SSD tier
+                    "ssdUsed": [_gib(x) for x in m.get("used", [])], "poolUsed": [_gib(x) for x in m.get("pool", [])]},
     }
 
     # ---- ONTAP mapping helpers

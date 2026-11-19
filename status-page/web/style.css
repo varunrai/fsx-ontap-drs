@@ -212,8 +212,6 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .tile .v small { font-size: 12px; color: var(--dim); font-weight: 400; }
 .tile svg { width: 100%; height: 34px; display: block; }
 .tile.wide { grid-column: span 2; display: flex; gap: 12px; align-items: center; }
-.donut-bg { fill: none; stroke: #1b2a45; stroke-width: 9; }
-.donut { fill: none; stroke: var(--cyan); stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray .8s; }
 .list { margin-top: 10px; }
 .list .r { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding: 5px 0; border-bottom: 1px dashed #1b2a45; font-size: 12px; }
 .list .r > span { white-space: nowrap; }
@@ -500,3 +498,24 @@ svg .gap-crit { fill: var(--red); }
 .dp-tier { margin: 2px 0 10px; }
 .dp-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin-top: 4px; }
 .tsplit.mini { height: 3px; margin: 3px 0 0; border-radius: 2px; grid-column: span 2; }
+
+/* storage tiers card and fleet totals */
+.tile.tiers { display: block; }
+.trow + .trow { margin-top: 10px; }
+.thead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; cursor: default; }
+.thead .k { color: var(--dim); font: 500 14px var(--sans); white-space: nowrap; }
+.thead .v, .frow .v { font: 600 20px/1.2 var(--sans); font-variant-numeric: tabular-nums; text-align: right; }
+.thead .v small, .frow .v small { font: 400 12.5px var(--sans); color: var(--dim); margin-left: 4px; }
+.bullet { position: relative; height: 8px; border-radius: 4px; background: var(--line); margin-top: 6px; }
+.bullet i { display: block; height: 100%; border-radius: 4px; background: #5b7aa6; }
+.bullet.warn i { background: var(--amber); } .bullet.crit i { background: var(--red); }
+.bullet .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #cfe0ff99; border-radius: 1px; }
+.tmeta { margin-top: 10px; font-size: 12px; }
+.tile.tiers svg[data-spark] { height: 34px; margin-top: 4px; }
+.fleet { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.frow { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.frow .k { color: var(--dim); font: 500 14px var(--sans); }
+.frow + .bullet + .frow { margin-top: 10px; }
+.fsq.over { margin-left: auto; border-color: #f8717188; color: var(--red); }
+.dp.narrow { min-width: min(320px, 88vw); }
+.fssum .tok { white-space: nowrap; }

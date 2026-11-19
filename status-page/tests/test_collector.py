@@ -420,6 +420,23 @@ class TieringTest(unittest.TestCase):
         self.assertEqual(cap["poolUsedGiB"], 3.0)
         self.assertEqual(cap["usedGiB"], 200.0)  # the SSD figure is unchanged
 
+    def test_two_hour_tier_series_for_the_trend(self):
+        raw = base_raw()
+        m = collector.build_status(raw, CFG, NOW)["fsxn"]["metrics"]
+        self.assertEqual((m["ssdUsed"], m["poolUsed"]), ([200.0], []))  # no pool data: an empty series, never zeros
+        raw["metrics"]["used"] = [100 * 1024 ** 3, 110 * 1024 ** 3]
+        raw["metrics"]["pool"] = [5 * 1024 ** 3, 7 * 1024 ** 3, 9 * 1024 ** 3]
+        m = collector.build_status(raw, CFG, NOW)["fsxn"]["metrics"]
+        self.assertEqual((m["ssdUsed"], m["poolUsed"]), ([100.0, 110.0], [5.0, 7.0, 9.0]))
+
+    def test_the_capacity_pool_never_changes_file_system_health(self):
+        """The pool has no size to fill, so it raises no alert: health follows the SSD tier only."""
+        base = {"capacity": {"totalGiB": 1000, "usedGiB": 500}, "metrics": {"latency": [0.4]}, "nodes": [], "lifs": []}
+        with_pool = {**base, "capacity": {**base["capacity"], "poolUsedGiB": 90000}}
+        self.assertEqual(collector.fs_health(base, False), "ok")
+        self.assertEqual(collector.fs_health(with_pool, False), "ok")
+        self.assertEqual(collector.fs_health({**with_pool, "capacity": {"totalGiB": 1000, "usedGiB": 860, "poolUsedGiB": 0}}, False), "crit")
+
     def test_ontap_is_asked_for_the_volume_footprints_and_tiering_policy(self):
         seen = {}
 

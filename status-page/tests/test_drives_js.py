@@ -177,6 +177,26 @@ class TierTest(unittest.TestCase):
             self.assertIsNone(got["poolUsedGiB"], cap)
             self.assertIsNone(got["poolShare"], cap)
 
+    def test_ssd_level_follows_the_backends_health_lines(self):
+        """collector.fs_health: SSD at 70% is a warning and at 85% critical. The pool has no size, so it has no level."""
+        for used, want in ((699, "ok"), (700, "warn"), (849, "warn"), (850, "crit"), (990, "crit")):
+            got = run("D.fsTier({totalGiB:1000,usedGiB:%d,poolUsedGiB:50000})" % used)
+            self.assertEqual(got["ssdLevel"], want, used)
+
+    def test_fleet_totals(self):
+        fss = "[{id:'a',capacity:{totalGiB:4096,usedGiB:1100,poolUsedGiB:2300}},{id:'b',capacity:{totalGiB:2048,usedGiB:1800,poolUsedGiB:null}},{id:'c',capacity:{totalGiB:1024,usedGiB:900,poolUsedGiB:100}}]"
+        got = run("D.fleetTier(%s)" % fss)
+        self.assertEqual((got["count"], got["ssdUsedGiB"], got["ssdTotalGiB"], got["poolUsedGiB"], got["poolCount"]), (3, 3800, 7168, 2400, 2))
+        self.assertEqual(got["over"], ["b", "c"])  # at or over the 85% critical line
+        self.assertAlmostEqual(got["ssdPct"], 3800 / 7168, places=4)
+
+    def test_fleet_with_no_pool_data_has_a_null_pool_and_an_empty_fleet_is_safe(self):
+        got = run("D.fleetTier([{id:'a',capacity:{totalGiB:100,usedGiB:10,poolUsedGiB:null}}])")
+        self.assertIsNone(got["poolUsedGiB"])
+        self.assertEqual(got["poolCount"], 0)
+        empty = run("D.fleetTier([])")
+        self.assertEqual((empty["count"], empty["ssdPct"], empty["over"]), (0, 0, []))
+
     def test_a_pool_with_nothing_in_it_is_zero_not_missing(self):
         got = run("D.fsTier({totalGiB:1024,usedGiB:200,poolUsedGiB:0})")
         self.assertEqual((got["poolUsedGiB"], got["poolShare"]), (0, 0))

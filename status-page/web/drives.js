@@ -81,11 +81,23 @@
   }
 
   // the same split for a whole file system: SSD tier against its provisioned size, and the capacity pool (which has no size)
+  // The SSD tier rates like the backend's file system health (collector.fs_health): 70% warn, 85% critical. The pool has no level.
+  const SSD_WARN = 0.7, SSD_CRIT = 0.85;
+  const ssdLevel = (p) => (p >= SSD_CRIT ? "crit" : p >= SSD_WARN ? "warn" : "ok");
   function fsTier(cap) {
     const c = cap || {}, ssd = c.usedGiB || 0, pool = typeof c.poolUsedGiB === "number" ? c.poolUsedGiB : null;
-    return { ssdUsedGiB: ssd, ssdTotalGiB: c.totalGiB || 0, ssdPct: c.totalGiB ? ssd / c.totalGiB : 0, poolUsedGiB: pool,
+    return { ssdUsedGiB: ssd, ssdTotalGiB: c.totalGiB || 0, ssdPct: c.totalGiB ? ssd / c.totalGiB : 0, ssdLevel: ssdLevel(c.totalGiB ? ssd / c.totalGiB : 0), poolUsedGiB: pool,
       dataGiB: ssd + (pool || 0), poolShare: pool == null ? null : ssd + pool ? pool / (ssd + pool) : 0 };
   }
 
-  return { model, measure, level, tier, fsTier, WARN, CRIT, TABLE_MAX, STALE_MIN };
+  // totals over several file systems: SSD used of provisioned, the pool where it was reported, and which are at the critical line
+  function fleetTier(fileSystems) {
+    const list = fileSystems || [], tiers = list.map((f) => ({ id: f.id, ...fsTier(f.capacity) }));
+    const ssdUsed = tiers.reduce((a, t) => a + t.ssdUsedGiB, 0), ssdTotal = tiers.reduce((a, t) => a + t.ssdTotalGiB, 0), pools = tiers.filter((t) => t.poolUsedGiB != null);
+    return { count: list.length, ssdUsedGiB: ssdUsed, ssdTotalGiB: ssdTotal, ssdPct: ssdTotal ? ssdUsed / ssdTotal : 0,
+      poolUsedGiB: pools.length ? pools.reduce((a, t) => a + t.poolUsedGiB, 0) : null, poolCount: pools.length,
+      over: tiers.filter((t) => t.ssdPct >= SSD_CRIT).map((t) => t.id) };
+  }
+
+  return { model, measure, level, tier, fsTier, fleetTier, ssdLevel, WARN, CRIT, SSD_WARN, SSD_CRIT, TABLE_MAX, STALE_MIN };
 });

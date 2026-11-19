@@ -16,11 +16,16 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
   path is red), the FSxN HA pair, production volumes with their drill
   FlexClones and QoS, DRS replication, and a fenced source greyed out.
-- **Tiering:** per file system, SSD used against its provisioned size and the capacity pool in use (it has no
-  provisioned size; nothing is drawn when CloudWatch reports none). Per volume, a popup beside the volume shows how
-  much is on SSD and how much is in the capacity pool, with the volume's tiering policy (SSD only, Snapshots → pool,
-  Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume row once part of it has tiered out. The
-  volume figures come from ONTAP's volume space footprints, read through the same read-only batch as everything else.
+- **Tiering:** each file system has a Storage tiers card. The SSD tier is a bar against its provisioned size with the 85%
+  critical line marked (amber from 70%, the same lines as the file system health). The capacity pool has no provisioned
+  size, so it is a number, its share of the data and a two-hour trend that grows as data cools out of the SSD tier; it
+  raises no alert, and nothing is drawn when CloudWatch reports no pool figure. Hovering either row gives exact
+  figures. With several file systems, a total sits above the list (SSD used of provisioned, the pool, and a chip for the
+  file systems over 85% that selects them), and each group header and the filter's hover text name SSD and pool. Per
+  volume, a popup beside the volume shows how much is on SSD and how much is in the capacity pool, with its tiering policy
+  (SSD only, Snapshots → pool, Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume row once part
+  of it has tiered out. The volume figures come from ONTAP's volume space footprints, read through the same read-only
+  batch as everything else.
 - **Data disks:** a tile per LUN with drive letter and NTFS usage, kept separate from the ONTAP written space shown
   per FSxN volume. Hovering or clicking an instance opens its drive panel beside the card: a tile map grouped by FSxN
   volume for many drives (a compact table for six or fewer), the drives over 75% (amber) or 90% (red) listed worst
