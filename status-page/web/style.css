@@ -330,7 +330,7 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .chip.role-source { color: var(--source); } .chip.role-drill { color: var(--drill); } .chip.role-recovery { color: var(--recovery); }
 
 /* ------------------------------------------------ pipeline */
-.pipe { display: flex; align-items: center; flex-wrap: wrap; gap: 0; margin-top: 4px; }
+.pipe { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0; margin-top: 4px; }
 .step { display: flex; flex-direction: column; align-items: center; min-width: 74px; text-align: center; font-size: 12px; color: var(--dim); }
 .step .ball { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #2a4372; display: grid; place-items: center;
   font: 700 12px var(--mono); color: var(--dim); background: #0a1426; margin-bottom: 4px; transition: all .3s; }
@@ -339,7 +339,7 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .step.Failed .ball, .step.TimedOut .ball, .step.Cancelled .ball { border-color: var(--red); color: var(--red); box-shadow: 0 0 12px #f8717188; }
 .step.Skipped { opacity: .35; }
 .step.Success, .step.InProgress { color: var(--text); }
-.link { flex: 1; min-width: 10px; height: 2px; background: #1b2a45; margin-bottom: 18px; }
+.link { flex: 1; min-width: 10px; height: 2px; background: #1b2a45; margin-top: 12px; }
 .link.done { background: linear-gradient(90deg, var(--green), #34d39955); }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 #22d3ee88; } 100% { box-shadow: 0 0 0 12px #22d3ee00; } }
 .flow-head { display: flex; gap: 10px; align-items: baseline; font: 12px var(--mono); color: var(--dim); margin-bottom: 8px; }
