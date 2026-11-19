@@ -290,10 +290,9 @@ class ChartHoverTest(unittest.TestCase):
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
-        for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=27", html)
-        self.assertIn("summary.js?v=27", html)
-        self.assertNotIn("?v=23", html)
+        for name in ("style.css", "demo.js", "summary.js", "drives.js", "app.js"):
+            self.assertIn(f"{name}?v=28", html)
+        self.assertNotIn("?v=27", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
