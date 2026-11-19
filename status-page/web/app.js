@@ -268,12 +268,14 @@
   ui.firstSeen = new Map();
   ui.cleared = [];
   ui.seenMem = [];
+  // stored ids plus this visit's memory: storage may read but refuse writes (quota, policy), and then only memory has them
   function loadSeen() {
+    let stored = [];
     try {
       const v = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]");
-      if (Array.isArray(v)) return v.filter((x) => typeof x === "string");
-    } catch { /* storage blocked or corrupt: fall back to this visit's memory */ }
-    return ui.seenMem.slice();
+      if (Array.isArray(v)) stored = v.filter((x) => typeof x === "string");
+    } catch { /* storage blocked or corrupt: this visit's memory only */ }
+    return [...new Set([...stored, ...ui.seenMem])];
   }
   function saveSeen(ids) {
     const active = new Set(bell.notes ? allAlerts(bell.notes).map((a) => a.id) : []);
