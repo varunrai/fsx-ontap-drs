@@ -291,7 +291,7 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "summary.js", "drives.js", "app.js"):
-            self.assertIn(f"{name}?v=28", html)
+            self.assertIn(f"{name}?v=29", html)
         self.assertNotIn("?v=27", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
