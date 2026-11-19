@@ -230,6 +230,10 @@ def main(argv):
         r["dataPlaneRouting"] = opt(a, "--data-plane-routing", r["dataPlaneRouting"])
         if "--no-create-public-ip" in a:
             r["createPublicIP"] = False
+        if "--no-auto-replicate-new-disks" in a:
+            r["autoReplicateNewDisks"] = False
+        elif "--auto-replicate-new-disks" in a:
+            r["autoReplicateNewDisks"] = True
         out({"stagingAreaSubnetId": r["stagingAreaSubnetId"], "dataPlaneRouting": r["dataPlaneRouting"]})
     elif (svc, op) == ("drs", "get-launch-configuration"):
         out(LT if q == "ec2LaunchTemplateID" else {**st["launch_cfg"], "ec2LaunchTemplateID": LT,

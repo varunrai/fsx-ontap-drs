@@ -72,7 +72,10 @@ resource "aws_instance" "source" {
 resource "aws_drs_replication_configuration_template" "lab" {
   count = var.manage_drs_replication_template ? 1 : 0
 
-  associate_default_security_group        = true
+  associate_default_security_group = true
+  # Off: "boot disk only" is a one-time choice at agent install. With the default (on) the agent adopts disks attached later, and a LUN
+  # added to a protected host was replicated like a boot disk (issue 131). onboard.sh also sets this per source server.
+  auto_replicate_new_disks                = false
   bandwidth_throttling                    = 0
   create_public_ip                        = false
   data_plane_routing                      = "PRIVATE_IP"

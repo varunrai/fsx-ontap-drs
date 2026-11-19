@@ -78,7 +78,7 @@ ALLOWED = {"drs:DescribeSourceServers", "drs:DescribeRecoveryInstances", "drs:De
            "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSubnets", "fsx:DescribeFileSystems",
            "cloudwatch:GetMetricData", "secretsmanager:GetSecretValue",
            # readiness checks (status page Onboarding & readiness view)
-           "drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions",
+           "drs:GetLaunchConfiguration", "drs:GetReplicationConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions",
            # several file systems: orchestrator deployments are discovered by tag
            "tag:GetResources"}
 RES_OK = {"aws_iam_role", "aws_iam_role_policy", "aws_iam_role_policy_attachment"}
@@ -241,8 +241,8 @@ if [ -n "$F" ]; then
 fi
 
 lint "$REAL"; fail=$?
-# The readiness checks read the DRS launch settings and the EC2 launch template (read-only actions).
-for a in drs:GetLaunchConfiguration drs:ListLaunchActions ec2:DescribeLaunchTemplateVersions; do
+# The readiness checks read the DRS launch and replication settings and the EC2 launch template (read-only actions).
+for a in drs:GetLaunchConfiguration drs:GetReplicationConfiguration drs:ListLaunchActions ec2:DescribeLaunchTemplateVersions; do
   if grep -q "\"$a\"" "$REAL"; then echo "PASS readiness action $a granted"; else echo "FAIL MISSING_READINESS: $a not granted"; fail=1; fi
 done
 

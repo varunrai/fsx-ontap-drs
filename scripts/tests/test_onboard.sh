@@ -30,7 +30,7 @@ FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "launch_cfg":{"copyPrivateIp":true,"copyTags":false,"launchDisposition":"STOPPED","targetInstanceTypeRightSizingMethod":"BASIC","postLaunchEnabled":false},
   "lt_data":{"InstanceType":"c5.xlarge","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0cccccccccccccccc","Groups":["sg-0dddddddddddddddd"]}]},
   "lt_version":1,"actions":[],
-  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true}}'
+  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true,"autoReplicateNewDisks":true}}'
 ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
   "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
@@ -38,7 +38,7 @@ ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
     "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
   "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
     "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
-  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false}}'
+  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false,"autoReplicateNewDisks":false}}'
 MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ec2 create-tags|ssm send-command .*AwsReplicationWindowsInstaller)'
 
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; : >"$LOG.ontap"; }
@@ -212,14 +212,24 @@ reset "$(jq -c '.server_iid = "i-0cccccccccccccccc"' <<<"$ONBOARDED")"; run onbo
   && ok "same hostname, other instance id: aborts (rc=$RC) before any mutating call" || bad "ambiguous hostname (rc=$RC)"
 
 # Finding 2: replication settings are enforced even when the agent install is skipped
-reset "$(jq -c '.repl = {stagingAreaSubnetId:"subnet-0cccccccccccccccc",dataPlaneRouting:"PUBLIC_IP",createPublicIP:true}' <<<"$ONBOARDED")"
+reset "$(jq -c '.repl = {stagingAreaSubnetId:"subnet-0cccccccccccccccc",dataPlaneRouting:"PUBLIC_IP",createPublicIP:true,autoReplicateNewDisks:true}' <<<"$ONBOARDED")"
 run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 && $(grep -cE "$MUTATING" "$LOG") -eq 1 && $(grep -c '^drs update-replication-configuration' "$LOG") -eq 1 ]] \
-  && ! grep -q AwsReplicationWindowsInstaller "$LOG" && grep -q 'update-replication-configuration .*subnet-0aaaaaaaaaaaaaaaa.*PRIVATE_IP' "$LOG" \
+  && ! grep -q AwsReplicationWindowsInstaller "$LOG" && grep -q 'update-replication-configuration .*subnet-0aaaaaaaaaaaaaaaa.*PRIVATE_IP.*--no-auto-replicate-new-disks' "$LOG" \
   && ok "agent present, replication settings differ: one update-replication-configuration, no install" || bad "replication fix (rc=$RC)"
 reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 ]] && grep -q '^drs get-replication-configuration' "$LOG" && ! grep -q '^drs update-replication-configuration' "$LOG" \
   && ok "replication settings already correct: read, no update" || bad "replication already correct (rc=$RC)"
+
+# Issue 131: DRS adopts disks attached after the agent install while autoReplicateNewDisks is on, which replicated 20 iSCSI LUNs in the
+# lab. Everything else is right here and only that flag is on: the server must still be fixed (an early return would leave it exposed).
+reset "$(jq -c '.repl.autoReplicateNewDisks = true' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -c '^drs update-replication-configuration' "$LOG") -eq 1 ]] && grep -q 'update-replication-configuration .*--no-auto-replicate-new-disks' "$LOG" \
+  && ! grep -q AwsReplicationWindowsInstaller "$LOG" && [[ "$(jq -r '.repl.autoReplicateNewDisks' "$STATE")" == "false" ]] \
+  && ok "only autoReplicateNewDisks wrong: one update turns it off, no agent install" || bad "autoReplicateNewDisks not enforced (rc=$RC)"
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && ! grep -q '^drs update-replication-configuration' "$LOG" \
+  && ok "autoReplicateNewDisks already off: no update" || bad "autoReplicateNewDisks already off (rc=$RC)"
 
 # Finding 3: generic HOST/SRC from the environment are ignored (Terraform default stays)
 reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1 HOST=wrongname SRC=i-0dddddddddddddddd" run configure-drs.sh

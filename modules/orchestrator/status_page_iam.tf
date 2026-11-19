@@ -54,9 +54,10 @@ data "aws_iam_policy_document" "status" {
     resources = ["*"]
   }
   statement {
-    # Readiness checks: DRS launch settings and the launch template's default version, per source server.
+    # Readiness checks: DRS launch and replication settings (is auto-replication of new disks off?) and the launch template's default
+    # version, per source server.
     sid       = "LaunchSettingsRead"
-    actions   = ["drs:GetLaunchConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions"]
+    actions   = ["drs:GetLaunchConfiguration", "drs:GetReplicationConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions"]
     resources = ["*"]
   }
 

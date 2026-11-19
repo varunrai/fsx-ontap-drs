@@ -80,6 +80,7 @@ def ready_inputs():
                          "targetInstanceTypeRightSizingMethod": "NONE", "ec2LaunchTemplateID": "lt-0123456789abcdef0"},
         "launchActions": [{"name": "FSxN attach LUNs", "active": True, "optional": False,
                            "actionCode": "drs-fsxn-PostLaunchTrigger"}],
+        "replicationConfig": {"autoReplicateNewDisks": False},
         "launchTemplate": {"NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": DR_SUBNET, "Groups": ["sg-iso"]}],
                            "IamInstanceProfile": {"Name": "drs-fsxn-recovery"}, "MetadataOptions": {"HttpTokens": "required"}},
         "drillJobs": [drill_job(3)],
@@ -93,6 +94,41 @@ def run(inp=None, cfg=None):
 
 def check(res, cid):
     return next(c for c in res["checks"] if c["id"] == cid)
+
+
+class AutoReplicateNewDisksTest(unittest.TestCase):
+    """Issue 131: with autoReplicateNewDisks on, a LUN attached after the agent install is replicated like a boot disk."""
+
+    def test_flag_on_warns_with_the_command_that_turns_it_off(self):
+        inp = ready_inputs()
+        inp["replicationConfig"] = {"autoReplicateNewDisks": True}
+        c = check(run(inp), "agent")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("new disks", c["text"])
+        self.assertIn(f"--source-server-id {SID} --no-auto-replicate-new-disks", c["fix"])
+
+    def test_flag_off_passes(self):
+        self.assertEqual(check(run(), "agent")["status"], "pass")
+
+    def test_unreadable_configuration_is_not_a_warning(self):
+        """No data is not 'on': a failed read must not raise a false alarm."""
+        for cfg in (None, {}, {"autoReplicateNewDisks": None}):
+            inp = ready_inputs()
+            inp["replicationConfig"] = cfg
+            self.assertEqual(check(run(inp), "agent")["status"], "pass", cfg)
+
+    def test_extra_disks_already_replicating_stay_critical(self):
+        inp = ready_inputs()
+        inp["replicationConfig"] = {"autoReplicateNewDisks": True}
+        inp["sourceServer"]["dataReplicationInfo"]["replicatedDisks"] = [{"deviceName": "c:0"}, {"deviceName": "f:0"}]
+        c = check(run(inp), "agent")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("install-drs-agent.sh", c["fix"])  # the reinstall remedy, not the flag
+
+    def test_host_state_is_warn_not_ready(self):
+        inp = ready_inputs()
+        inp["replicationConfig"] = {"autoReplicateNewDisks": True}
+        self.assertEqual(run(inp)["state"], "warn")
 
 
 class ReadinessTest(unittest.TestCase):

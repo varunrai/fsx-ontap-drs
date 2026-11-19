@@ -28,6 +28,7 @@ READY_SETTINGS = {  # launch settings of a correctly onboarded host (readiness: 
                      "targetInstanceTypeRightSizingMethod": "NONE", "ec2LaunchTemplateID": "lt-0123456789abcdef0"},
     "launchActions": [{"name": "FSxN attach LUNs", "active": True, "optional": False,
                        "actionCode": "drs-fsxn-PostLaunchTrigger"}],
+    "replicationConfig": {"autoReplicateNewDisks": False},
     "launchTemplate": {"NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-0bbbbbbbbbbbbbbbb", "Groups": ["sg-iso"]}],
                        "IamInstanceProfile": {"Name": "drs-fsxn-recovery"}, "MetadataOptions": {"HttpTokens": "required"}}}
 
@@ -406,6 +407,14 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertEqual(len(r["checks"]), 9)
         self.assertEqual(st["readiness"]["counts"], {"ready": 1})
 
+    def test_auto_replicate_new_disks_on_shows_as_an_agent_warning_in_the_status(self):
+        raw = base_raw()
+        raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["replicationConfig"] = {"autoReplicateNewDisks": True}
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        agent = next(c for c in host["readiness"]["checks"] if c["id"] == "agent")
+        self.assertEqual(agent["status"], "warn")
+        self.assertEqual(host["readiness"]["state"], "warn")
+
     def test_drift_raises_alert(self):
         raw = base_raw()
         raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["launchTemplate"]["NetworkInterfaces"][0]["Groups"] = ["sg-prod"]
@@ -563,9 +572,9 @@ class FinalReviewTest(unittest.TestCase):
         f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
         f.get(["s-1"], version=("running", 2))
         f.get(["s-1"], version=("running", 2))
-        self.assertEqual(len(cli.calls), 3)
+        self.assertEqual(len(cli.calls), 4)
         f.get(["s-1"], version=("done", 4))
-        self.assertEqual(len(cli.calls), 6)
+        self.assertEqual(len(cli.calls), 8)
 
     def test_fetch_raw_passes_progress_version(self):
         class Stub:
@@ -606,6 +615,8 @@ class RecordingCli:
             return {"items": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb"}]}
         if (service, op) == ("drs", "get-launch-configuration"):
             return {"postLaunchEnabled": True, "ec2LaunchTemplateID": "lt-0123456789abcdef0"}
+        if (service, op) == ("drs", "get-replication-configuration"):
+            return {"autoReplicateNewDisks": False, "stagingAreaSubnetId": "subnet-0aaaaaaaaaaaaaaaa"}
         if (service, op) == ("drs", "list-launch-actions"):
             return {"items": [{"name": "FSxN attach LUNs"}]}
         if (service, op) == ("ec2", "describe-launch-template-versions"):
@@ -634,19 +645,29 @@ class ReadinessFetchTest(unittest.TestCase):
         self.assertTrue(got["launchConfig"]["postLaunchEnabled"])
         self.assertEqual(got["launchActions"], [{"name": "FSxN attach LUNs"}])
         self.assertEqual(got["launchTemplate"], {"MetadataOptions": {"HttpTokens": "required"}})
+        self.assertIn(("drs", "get-replication-configuration", ("--source-server-id", "s-0bbbbbbbbbbbbbbbb")), cli.calls)
+        self.assertFalse(got["replicationConfig"]["autoReplicateNewDisks"])
         self.assertEqual(raw["errors"], [])
+
+    def test_an_unreadable_replication_configuration_leaves_only_that_value_none(self):
+        cli = RecordingCli(fail={("drs", "get-replication-configuration")})
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        got = raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]
+        self.assertIsNone(got["replicationConfig"])
+        self.assertTrue(got["launchConfig"])  # the other reads are untouched
+        self.assertTrue(any("get-replication-configuration" in e for e in raw["readiness"]["errors"]))
 
     def test_readiness_fetcher_caches(self):
         cli, now = RecordingCli(), [1000.0]
         f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
         f.get(["s-1"])
         f.get(["s-1"])
-        self.assertEqual(len(cli.calls), 3)
+        self.assertEqual(len(cli.calls), 4)  # four reads per source server: launch and replication configuration, actions, template
         f.get(["s-1", "s-2"])  # changed id set refetches
-        self.assertEqual(len(cli.calls), 9)
+        self.assertEqual(len(cli.calls), 12)
         now[0] += 301
         f.get(["s-1", "s-2"])
-        self.assertEqual(len(cli.calls), 15)
+        self.assertEqual(len(cli.calls), 20)
 
     def test_readiness_read_error_is_partial(self):
         cli = RecordingCli(fail={("ec2", "describe-launch-template-versions")})
