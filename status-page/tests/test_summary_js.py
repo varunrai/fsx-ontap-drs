@@ -165,6 +165,18 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual((g["type"], g["count"], g["hosts"]), ("group", 3, 2))
         self.assertEqual(got["count"], 3)
 
+    def test_readiness_groups_are_labelled_by_check(self):
+        def rd(level, label, ref):
+            return alert(level, "readiness: %s: something is off" % label, "readiness", ref, "readiness", "check")
+        hosts = [host(n, alerts="[%s,%s]" % (rd("warn", "Last drill", "lastDrill"), rd("crit", "Launch template", "launchTemplate"))) for n in ("A", "B")]
+        got = self.n(hosts)
+        self.assertEqual([(i["type"], i["label"]) for i in got["items"]], [("group", "Launch template"), ("group", "Last drill")])
+
+    def test_single_readiness_item_has_no_prefix(self):
+        a = alert("crit", "readiness: Launch template: security groups sg-1", "readiness", "launchTemplate", "readiness", "check")
+        got = self.n([host("A", alerts="[%s]" % a)])
+        self.assertEqual(got["items"][0]["text"], "Launch template: security groups sg-1")
+
     def test_healthy_and_empty(self):
         for got in (run("S.notifications({})"), self.n([host("A"), host("B")])):
             self.assertEqual((got["count"], got["worst"], got["items"], got["unseen"]), (0, None, [], 0))

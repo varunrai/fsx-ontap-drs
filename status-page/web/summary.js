@@ -43,8 +43,11 @@
       const key = h.key || h.hostname;
       if (h.readiness && ["syncing", "onboarding"].includes(h.readiness.state)) setup.push({ host: h.hostname, key, state: h.readiness.state });
       for (const a of h.alerts || []) {
-        const text = String(a.text).replace(/^i-[0-9a-f]+: /, "");
-        const kind = a.kind || "other", ref = a.kind ? (a.ref == null ? null : a.ref) : text;
+        const kind = a.kind || "other";
+        // the host is named already (no instance id), and a readiness alert reads "<check>: <text>" (no "readiness: " prefix)
+        let text = String(a.text).replace(/^i-[0-9a-f]+: /, "");
+        if (kind === "readiness") text = text.replace(/^readiness: /, "");
+        const ref = a.kind ? (a.ref == null ? null : a.ref) : text;
         const id = `${key}|${kind}|${ref ?? ""}`;
         alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
       }
