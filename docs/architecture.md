@@ -13,7 +13,7 @@ does, see [workflow.md](./workflow.md).
 | S1 | A Windows Server EC2 instance with C: on EBS (replicated by DRS) and every data disk an iSCSI LUN on FSxN |
 | S2 | FSxN **Multi-AZ** in one Region; the DR target is **another AZ** of that Region |
 | S3 | Native MPIO (MSDSM, ALUA) with two sessions to each of the two iSCSI LIFs (one per FSxN node) |
-| S4 | DRS replicates **only the boot disk** (the agent's `--devices` is set to it, [G-04](validation/evidence.md#g-04)) |
+| S4 | DRS replicates **only the boot disk** (the agent's `--devices` is set to it, [G-04](validation/evidence.md#g-04)) and does not adopt disks attached later (`autoReplicateNewDisks` is off, [L-36](validation/evidence.md#l-36)) |
 | S5 | N LUNs across M volumes per host (several volumes need an ONTAP consistency group); one host per IQN |
 
 **Not covered:** application-consistent snapshots ([G-18](validation/evidence.md#g-18)), Region or FSxN-level failure ([G-20](validation/evidence.md#g-20)), WSFC and shared

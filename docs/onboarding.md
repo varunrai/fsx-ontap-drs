@@ -143,7 +143,8 @@ the optional overrides. Each step reads the current state first, so a rerun with
 
 1. **Preflight**, aborting on any `FAIL` before anything is changed.
 2. **DRS agent**, boot disk only, installed over SSM, with per-server replication settings (staging in the DR
-   subnet, private routing, no public IP). An existing source server for this instance is reused. It stops if that
+   subnet, private routing, no public IP, and automatic replication of new disks turned off so a LUN added later is
+   not copied, [L-36](validation/evidence.md#l-36)). An existing source server for this instance is reused. It stops if that
    server replicates more than one disk.
 3. **Host record** `<prefix>/host/<HOSTNAME>`, written through the Lambda's `register_source` action and validated
    against ONTAP. `--settings '{"allowFenceStop":true}'` adds host-record settings.

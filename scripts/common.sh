@@ -129,16 +129,18 @@ source_server_by_instance() { # by EC2 instance id (unique), excluding disconnec
       | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0].sourceServerID // empty'
 }
 
-ensure_replication_settings() { # <source-server-id> <dr-subnet-id>: staging in the DR subnet, private routing, no public IP
+# autoReplicateNewDisks must be off: "boot disk only" is just a choice made when the agent is installed. With the DRS default (on) the agent
+# adopts any disk attached later, and a LUN added to a protected host was replicated like a boot disk (issue 131: 20 iSCSI LUNs, replication stalled).
+ensure_replication_settings() { # <source-server-id> <dr-subnet-id>: staging in the DR subnet, private routing, no public IP, no new disks
   local cur
   cur="$(aws drs get-replication-configuration --source-server-id "$1" --output json)"
-  if jq -e --arg s "$2" '.stagingAreaSubnetId == $s and .dataPlaneRouting == "PRIVATE_IP" and .createPublicIP == false' \
+  if jq -e --arg s "$2" '.stagingAreaSubnetId == $s and .dataPlaneRouting == "PRIVATE_IP" and .createPublicIP == false and .autoReplicateNewDisks == false' \
       <<<"$cur" >/dev/null; then
-    log "replication settings already set ($1: staging $2, private routing)"; return 0
+    log "replication settings already set ($1: staging $2, private routing, new disks not replicated)"; return 0
   fi
-  log "per-server replication settings: staging in the DR subnet, private routing ($1)"
+  log "per-server replication settings: staging in the DR subnet, private routing, new disks not replicated ($1)"
   aws drs update-replication-configuration --source-server-id "$1" \
-    --staging-area-subnet-id "$2" --data-plane-routing PRIVATE_IP --no-create-public-ip \
+    --staging-area-subnet-id "$2" --data-plane-routing PRIVATE_IP --no-create-public-ip --no-auto-replicate-new-disks \
     --associate-default-security-group --replication-server-instance-type t3.medium \
     --default-large-staging-disk-type GP3 --query '{staging:stagingAreaSubnetId,routing:dataPlaneRouting}' --output json
 }

@@ -39,6 +39,8 @@ _OPS = {
     # readiness checks: per source server launch settings
     ("drs", "get-launch-configuration"): ("get_launch_configuration", False,
                                           {"--source-server-id": ("sourceServerID", "str")}),
+    ("drs", "get-replication-configuration"): ("get_replication_configuration", False,
+                                               {"--source-server-id": ("sourceServerID", "str")}),
     ("drs", "list-launch-actions"): ("list_launch_actions", True, {"--resource-id": ("resourceId", "str")}),
     ("ec2", "describe-launch-template-versions"): ("describe_launch_template_versions", False, {
         "--launch-template-id": ("LaunchTemplateId", "str"), "--versions": ("Versions", "list")}),
