@@ -63,6 +63,13 @@ class RedactTest(unittest.TestCase):
         alert = redact_mod.redact({"alerts": [{"text": f"{tc.DRILL}: MPIO 2/4 paths"}]}, KEY)["alerts"][0]["text"]
         self.assertRegex(alert, r"^i-[0-9a-f]{8}: MPIO 2/4 paths$")
 
+    def test_alert_ref_is_masked_like_the_text(self):
+        host = redact_mod.redact(full_status(), KEY)["hosts"][0]
+        mpio = next(a for a in host["alerts"] if a["kind"] == "mpio")
+        self.assertRegex(mpio["ref"], r"^i-[0-9a-f]{8}$")
+        self.assertNotIn(tc.DRILL, json.dumps(host["alerts"]))
+        self.assertTrue(mpio["text"].startswith(mpio["ref"] + ":"))
+
     def test_no_identifier_pattern_survives(self):
         out = json.dumps(redact_mod.redact(full_status(), KEY))
         for m in ID_RE.findall(out):

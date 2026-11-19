@@ -108,7 +108,6 @@
   function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
   function applyView() {
     const v = view();
-    document.body.dataset.view = v;  // the strip's problem chips are for the status tab: the readiness tab lists them in full
     $("#view-status").hidden = v !== "status";
     $("#view-readiness").hidden = v !== "readiness";
     $("#tab-status").setAttribute("aria-selected", String(v === "status"));
@@ -247,18 +246,183 @@
     render(data);
   }
 
-  // The state strip: up to three active problems, worst first (click one to select its host). The strip's sentence is its
-  // aria-label for screen readers; nothing is drawn when all is well.
+  // The state strip: no longer drawn (the bell lists the problems); its sentence stays as the aria-label of the
+  // status region, and its class carries the overall tone.
   function renderStateBar(d) {
-    const el = $("#statebar"), s = Summary.stateLine(d), probs = Summary.problems(d);
-    const sig = JSON.stringify([s, probs]);
+    const el = $("#statebar"), s = Summary.stateLine(d);
+    const sig = JSON.stringify(s);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.className = s.tone;
     el.setAttribute("aria-label", s.text);
-    el.innerHTML = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
-    el.querySelectorAll("[data-attn-host]").forEach((b) => b.addEventListener("click", () => { ui.selected = b.dataset.attnHost; if (ui.data) render(ui.data); }));
+    el.innerHTML = "";
   }
+
+  // ------------------------------------------------------------ notification bell (#132)
+  // Every active alert in one header panel, worst first, the same problem on several hosts grouped. Seen ids live in
+  // this browser only (localStorage, optional); "appeared / cleared while you were watching" lives in memory only.
+  const SEEN_KEY = "drs-status-seen", SEEN_MAX = 500;
+  const FOCUS_EL = { instance: "#arch", replication: "#flow", clones: "#storage" };
+  const ICON = { crit: "%23f87171", warn: "%23fbbf24", ok: "%2322d3ee" };
+  const bell = { notes: null, byId: new Map(), html: "", open: new Set(), prev: null, prevInfo: new Map(), icon: "" };
+  ui.firstSeen = new Map();
+  ui.cleared = [];
+  ui.seenMem = [];
+  // stored ids plus this visit's memory: storage may read but refuse writes (quota, policy), and then only memory has them
+  function loadSeen() {
+    let stored = [];
+    try {
+      const v = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]");
+      if (Array.isArray(v)) stored = v.filter((x) => typeof x === "string");
+    } catch { /* storage blocked or corrupt: this visit's memory only */ }
+    return [...new Set([...stored, ...ui.seenMem])];
+  }
+  function saveSeen(ids) {
+    const active = new Set(bell.notes ? allAlerts(bell.notes).map((a) => a.id) : []);
+    const keep = [...new Set(ids)].filter((id) => active.has(id)).slice(-SEEN_MAX);
+    ui.seenMem = keep;
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(keep)); } catch { /* memory only */ }
+  }
+  const allAlerts = (n) => n.items.flatMap((i) => (i.type === "group" ? i.members : [i]));
+  function resetBellMemory() { bell.prev = null; bell.prevInfo = new Map(); ui.firstSeen = new Map(); ui.cleared = []; }
+
+  // the per-visit notes; the first payload is the baseline, so nothing on it counts as appearing or clearing
+  function trackLive(alerts, at) {
+    const now = new Map(alerts.map((a) => [a.id, a]));
+    if (bell.prev) {
+      for (const id of now.keys()) if (!bell.prev.has(id) && !ui.firstSeen.has(id)) ui.firstSeen.set(id, at);
+      for (const id of bell.prev) {
+        if (now.has(id)) continue;
+        const a = bell.prevInfo.get(id) || {};
+        ui.firstSeen.delete(id);
+        ui.cleared = [{ id, host: a.host, text: a.text, at }, ...ui.cleared.filter((c) => c.id !== id)].slice(0, 5);
+      }
+      ui.cleared = ui.cleared.filter((c) => !now.has(c.id));
+    }
+    bell.prev = new Set(now.keys());
+    bell.prevInfo = now;
+  }
+
+  function noteTime(a) {
+    if (a.since) return `<time class="bn-time" datetime="${esc(a.since)}">${a.kind === "lag" ? "~" : ""}${esc(hhmm(a.since))} · ${esc(Summary.bellAge(a.since, Date.now()))} ago</time>`;
+    if (ui.firstSeen.has(a.id)) return `<span class="bn-time">appeared ${esc(hhmm(ui.firstSeen.get(a.id)))} (while you were watching)</span>`;
+    return "";
+  }
+  const noteItem = (a) => `<button type="button" class="bn-item ${esc(a.level)}${a.seen ? "" : " unseen"}" data-nid="${esc(a.id)}">
+      <i class="bn-lvl" aria-hidden="true"></i><span class="bn-body"><span class="bn-line"><b>${esc(a.host)}</b> ${esc(a.text)}</span>${noteTime(a)}</span>
+      ${a.seen ? "" : `<i class="bn-new" title="new"><span class="sr">new</span></i>`}</button>`;
+  function noteGroup(g) {
+    const what = `${g.label} on ${g.hosts} hosts${g.count !== g.hosts ? ` · ${g.count} alerts` : ""}`;
+    return `<details class="bn-group ${esc(g.level)}${g.seen ? "" : " unseen"}" data-gid="${esc(g.id)}"${bell.open.has(g.id) ? " open" : ""}>
+      <summary><i class="bn-lvl" aria-hidden="true"></i><span class="bn-line">${esc(what)}</span>${g.seen ? "" : `<i class="bn-new" title="new"><span class="sr">new</span></i>`}</summary>
+      <div class="bn-members">${g.members.map(noteItem).join("")}</div></details>`;
+  }
+
+  function renderBell(d) {
+    const n = Summary.notifications(d, loadSeen()), alerts = allAlerts(n);
+    trackLive(alerts, d.generatedAt || new Date().toISOString());
+    bell.notes = n;
+    bell.byId = new Map(alerts.map((a) => [a.id, a]));
+    const tone = n.worst || "ok";
+    const btn = $("#bell"), cnt = $("#bell-count");
+    btn.className = `bell ${tone}${n.unseen ? " has-new" : ""}`;
+    btn.setAttribute("aria-label", n.count ? `Notifications: ${n.count} active${n.unseen ? `, ${n.unseen} new` : ""}` : "Notifications: nothing needs attention");
+    cnt.textContent = String(n.count);
+    cnt.hidden = !n.count;
+    // tab dots: a tab holds a problem when an active alert points at it (no target: an older collector, the status tab)
+    for (const v of ["status", "readiness"]) {
+      const here = alerts.filter((a) => (a.target?.view === "readiness" ? "readiness" : "status") === v);
+      const dot = $(`#tab-dot-${v}`);
+      dot.hidden = !here.length;
+      dot.className = `tab-dot ${here.some((a) => a.level === "crit") ? "crit" : "warn"}`;
+    }
+    const title = "DRS × FSxN · DR Status";
+    document.title = n.count ? `(${n.count}) ${title}` : title;
+    if (bell.icon !== tone) {
+      bell.icon = tone;
+      $("#favicon").setAttribute("href", `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='${ICON[tone]}'/></svg>`);
+    }
+    const setup = n.setup.map((s) => `<button type="button" class="bn-item setup" data-setup="${esc(s.key)}"><i class="bn-lvl" aria-hidden="true"></i>
+      <span class="bn-body"><span class="bn-line"><b>${esc(s.host)}</b> ${esc(s.state === "syncing" ? "initial sync in progress" : "onboarding in progress")}</span></span></button>`).join("");
+    const html = `<div class="bn-head"><span class="bn-title">Notifications</span>${n.unseen ? `<span class="bn-count">${n.unseen} new</span>` : ""}
+        <button type="button" class="bn-seen" data-act="seen-all"${n.unseen ? "" : ` aria-disabled="true"`}>Mark all seen</button></div>
+      <div class="bn-scroll">
+      ${n.count ? `<h4>Needs attention</h4><div class="bn-list">${n.items.map((i) => (i.type === "group" ? noteGroup(i) : noteItem(i))).join("")}</div>`
+        : `<div class="bn-clear">Nothing needs attention.</div>`}
+      ${setup ? `<h4>Setting up</h4><div class="bn-list">${setup}</div>` : ""}
+      ${ui.cleared.length ? `<h4>Cleared while you were watching</h4><ul class="bn-cleared">${ui.cleared.map((c) =>
+        `<li><b>${esc(c.host)}</b> ${esc(c.text)} <span class="dim">${esc(hhmm(c.at))}</span></li>`).join("")}</ul>` : ""}
+      </div>`;
+    if (html === bell.html) return;
+    const panel = $("#bell-panel");
+    const focused = panel.contains(document.activeElement) ? document.activeElement : null;
+    const refocus = focused && (focused.dataset?.nid ? `[data-nid="${CSS.escape(focused.dataset.nid)}"]`
+      : focused.dataset?.act ? `[data-act="${focused.dataset.act}"]` : focused.closest?.("[data-gid]") ? `[data-gid="${CSS.escape(focused.closest("[data-gid]").dataset.gid)}"] > summary` : null);
+    bell.html = html;
+    panel.innerHTML = html;
+    if (refocus) (panel.querySelector(refocus) || $("#bell")).focus();
+  }
+
+  function bellOpen(on) {
+    const btn = $("#bell"), panel = $("#bell-panel");
+    panel.hidden = !on;
+    btn.setAttribute("aria-expanded", String(on));
+  }
+  const bellIsOpen = () => !$("#bell-panel").hidden;
+
+  function pulse(el) {
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("pulse");
+    void el.getBoundingClientRect();  // restart the animation when the same element pulses twice
+    el.classList.add("pulse");
+    clearTimeout(el._pulse);
+    el._pulse = setTimeout(() => el.classList.remove("pulse"), 1500);
+  }
+
+  // Deep link: the alert's tab, its host selected, the panel that shows the problem scrolled into view and pulsed.
+  function openAlert(entry) {
+    const t = entry.target || { view: "status", focus: "instance" };
+    bellOpen(false);
+    if (entry.id) saveSeen([...loadSeen(), entry.id]);
+    const want = t.view === "readiness" ? "readiness" : "status";
+    if (view() !== want) location.hash = `#${want}`;
+    if (t.view === "readiness") ui.rdSelected = entry.key; else ui.selected = entry.key;
+    applyView();
+    bell.html = "";  // the seen state changed
+    if (ui.data) render(ui.data);
+    pulse($(t.view === "readiness" ? "#rd-detail" : FOCUS_EL[t.focus] || "#arch"));
+  }
+
+  $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen()); });
+  $("#bell-panel")?.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (!b) return;
+    if (b.dataset.act === "seen-all") {
+      if (b.getAttribute("aria-disabled") === "true") return;
+      saveSeen([...loadSeen(), ...bell.byId.keys()]);
+      bell.html = "";
+      if (ui.data) render(ui.data);
+      $("#bell-panel").querySelector(".bn-seen")?.focus();  // the button was replaced (and Safari does not focus on click)
+    } else if (b.dataset.nid && bell.byId.has(b.dataset.nid)) {
+      openAlert(bell.byId.get(b.dataset.nid));
+    } else if (b.dataset.setup) {
+      openAlert({ key: b.dataset.setup, target: { view: "readiness", focus: "check" } });
+    }
+  });
+  // remember which groups the reader opened, so a re-render keeps them open (toggle does not bubble: capture it)
+  $("#bell-panel")?.addEventListener("toggle", (e) => {
+    const g = e.target.dataset?.gid;
+    if (g) { if (e.target.open) bell.open.add(g); else bell.open.delete(g); }
+  }, true);
+  document.addEventListener("click", (e) => {
+    // the event path, not contains(): a click inside the panel can re-render it ("Mark all seen"), detaching the target
+    const path = e.composedPath ? e.composedPath() : [];
+    if (bellIsOpen() && e.target.isConnected !== false && !path.includes($("#bell-panel")) && !path.includes($("#bell"))) bellOpen(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && bellIsOpen()) { bellOpen(false); $("#bell").focus(); }
+  });
 
   function banner(html) {
     const b = $("#banner");
@@ -286,6 +450,7 @@
     renderEvents(d.events || []);
     renderReadiness(d);
     renderStateBar(d);
+    renderBell(d);
     ui.data = d;
     if (tip.key) showTip(tip.key);
   }
@@ -1110,6 +1275,7 @@
     sel.innerHTML = Demo.scenarios.map((s) => `<option value="${s.id}">${esc(s.title)}</option>`).join("");
     sel.value = Demo.current();
     sel.addEventListener("change", () => { Demo.set(sel.value); ui.sig = ""; tick(); });
+    Demo.onChange(resetBellMemory);  // a new scenario is a new baseline, not a burst of "appeared" and "cleared"
     const tour = $("#tour");
     tour.checked = params.has("tour");
     Demo.tour(tour.checked);

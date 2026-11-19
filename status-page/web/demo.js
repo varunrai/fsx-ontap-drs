@@ -186,21 +186,27 @@ window.Demo = (() => {
 
   function finishHost(hostname, state, instances, replication, volumes, nowIso, rd) {
     const alerts = [];
+    const alert = (level, text, kind, ref, view, focus, since) => ({
+      level, text, kind, ref: ref ?? null, target: { view: view || "status", focus: focus || "instance" }, ...(since ? { since } : {}),
+    });
     rd = rd || readinessFor(hostname, state);
     instances.filter((i) => i.state === "running" || i.state === "pending").forEach((i) => {
       if ((i.production || i.role === "drill") && !/InProgress|Pending/.test(i.workflow?.status || "")) {
         const up = i.paths.filter((p) => p.state === "up").reduce((a, p) => a + p.sessions, 0);
         const exp = i.paths.reduce((a, p) => a + p.expected, 0);
-        if (i.luns.length && up < exp) alerts.push({ level: up ? "warn" : "crit", text: `${i.instanceId}: MPIO ${up}/${exp} paths` });
+        if (i.luns.length && up < exp) alerts.push(alert(up ? "warn" : "crit", `${i.instanceId}: MPIO ${up}/${exp} paths`, "mpio", i.instanceId));
       }
-      if (i.workflow?.status === "Failed") alerts.push({ level: "crit", text: `${i.instanceId}: post-launch failed (fail-closed)` });
+      if (i.workflow?.status === "Failed") alerts.push(alert("crit", `${i.instanceId}: post-launch failed (fail-closed)`, "postlaunch", i.instanceId, null, null, i.workflow.started));
       delete i._done;
     });
-    if (replication?.lagSeconds > 300) alerts.push({ level: "warn", text: `replication lag ${Math.round(replication.lagSeconds)}s` });
-    const expired = volumes.filter((v) => v.kind === "clone" && v.host === hostname && v.expiresAt < nowIso).length;
-    if (expired) alerts.push({ level: "warn", text: `${expired} drill clone(s) past TTL` });
+    if (replication?.lagSeconds > 300) {
+      alerts.push(alert("warn", `replication lag ${Math.round(replication.lagSeconds)}s`, "lag", null, null, "replication",
+        new Date(Math.floor((Date.parse(nowIso) - replication.lagSeconds * 1000) / 60000) * 60000).toISOString()));  // to the minute, like the collector
+    }
+    const expiredAt = volumes.filter((v) => v.kind === "clone" && v.host === hostname && v.expiresAt < nowIso).map((v) => v.expiresAt);
+    if (expiredAt.length) alerts.push(alert("warn", `${expiredAt.length} drill clone(s) past TTL`, "clones", null, null, "clones", expiredAt.sort()[0]));
     rd.checks.forEach((c) => {
-      if (c.status === "crit" || (c.status === "warn" && c.id === "lastDrill")) alerts.push({ level: c.status, text: `readiness: ${c.label}: ${c.text}` });
+      if (c.status === "crit" || (c.status === "warn" && c.id === "lastDrill")) alerts.push(alert(c.status, `readiness: ${c.label}: ${c.text}`, "readiness", c.id, "readiness", "check"));
     });
     const prod = instances.find((i) => i.production);
     return {

@@ -433,6 +433,14 @@ def _gib(b):
     return round((b or 0) / 1024 ** 3, 1)
 
 
+def _alert(level, text, kind, ref=None, view="status", focus="instance", since=None):
+    """A host alert tagged for the status page's notification bell; `since` is omitted when unknown."""
+    a = {"level": level, "text": text, "kind": kind, "ref": ref, "target": {"view": view, "focus": focus}}
+    if since:
+        a["since"] = since
+    return a
+
+
 def _iso(value):
     """Epoch or ISO-8601 (any offset) -> UTC ISO-8601, so string comparison/sorting is valid."""
     if value is None or value == "":
@@ -718,20 +726,25 @@ def build_status(raw, cfg, now=None):
                 up = sum(p["sessions"] for p in i["paths"] if p["state"] == "up")
                 exp = sum(p["expected"] for p in i["paths"])
                 if i["luns"] and up < exp:
-                    alerts.append({"level": "crit" if up == 0 else "warn",
-                                   "text": f"{i['instanceId']}: MPIO {up}/{exp} paths"})
+                    alerts.append(_alert("crit" if up == 0 else "warn",
+                                         f"{i['instanceId']}: MPIO {up}/{exp} paths", "mpio", i["instanceId"]))
             if (i["workflow"] or {}).get("status") in ("Failed", "TimedOut"):
-                alerts.append({"level": "crit", "text": f"{i['instanceId']}: post-launch failed (fail-closed)"})
+                alerts.append(_alert("crit", f"{i['instanceId']}: post-launch failed (fail-closed)", "postlaunch",
+                                     i["instanceId"], since=i["workflow"].get("started")))
         for i in live:
             if i["fenced"]:
-                alerts.append({"level": "warn", "text": f"{i['instanceId']}: old {i['role']} still running, "
-                                                        "fenced by IQN rotation (no LUNs) - stop it"})
+                alerts.append(_alert("warn", f"{i['instanceId']}: old {i['role']} still running, "
+                                             "fenced by IQN rotation (no LUNs) - stop it", "fenced", i["instanceId"]))
         if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
-            alerts.append({"level": "warn", "text": f"replication lag {int(replication['lagSeconds'])}s"})
-        expired = sum(1 for v in volumes if v["kind"] == "clone" and v["host"] == host
-                      and v["expiresAt"] and v["expiresAt"] < now.isoformat())
-        if expired:
-            alerts.append({"level": "warn", "text": f"{expired} drill clone(s) past TTL"})
+            alerts.append(_alert("warn", f"replication lag {int(replication['lagSeconds'])}s", "lag",
+                                 focus="replication",
+                                 since=_iso((now - dt.timedelta(seconds=replication["lagSeconds"]))
+                                            .replace(second=0, microsecond=0).timestamp())))
+        expired_at = [v["expiresAt"] for v in volumes if v["kind"] == "clone" and v["host"] == host
+                      and v["expiresAt"] and v["expiresAt"] < now.isoformat()]
+        if expired_at:
+            alerts.append(_alert("warn", f"{len(expired_at)} drill clone(s) past TTL", "clones",
+                                 focus="clones", since=min(expired_at)))
         sid = (ss or {}).get("sourceServerID")
         settings = rd_by_source.get(sid) or {}
         sid_failed = bool(sid) and (sid not in rd_by_source or any(f"readiness {sid} " in e for e in rd_errors))
@@ -760,9 +773,11 @@ def build_status(raw, cfg, now=None):
         host_readiness = readiness_mod.evaluate(rd_inputs, cfg, now)
         for c in host_readiness["checks"]:
             if c["status"] == "crit":
-                alerts.append({"level": "crit", "text": f"readiness: {c['label']}: {c['text']}"})
+                alerts.append(_alert("crit", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
+                                     view="readiness", focus="check"))
             elif c["status"] == "warn" and c["id"] == "lastDrill":
-                alerts.append({"level": "warn", "text": f"readiness: {c['label']}: {c['text']}"})
+                alerts.append(_alert("warn", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
+                                     view="readiness", focus="check"))
         health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
 
         hosts.append({

@@ -52,7 +52,7 @@ class StateStripTest(unittest.TestCase):
         html, css, js = read("index.html"), read("style.css"), read("app.js")
         self.assertRegex(html, r'id="statebar"[^>]*role="status"')
         self.assertLess(html.index("summary.js"), html.index("app.js"))
-        for needle in ("Summary.stateLine", "Summary.problems"):
+        for needle in ("Summary.stateLine", "Summary.notifications"):
             self.assertIn(needle, js)
         self.assertNotIn("kpi", js + css)  # the headline tiles were removed
         self.assertRegex(css, r"\.host\.h-crit")
@@ -62,6 +62,17 @@ class StateStripTest(unittest.TestCase):
         js = read("app.js")
         self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
         self.assertNotIn("class=\"sb-text\"", js)
+
+
+class BellPanelTest(unittest.TestCase):
+    def test_outside_click_ignores_clicks_from_inside_a_re_rendered_panel(self):
+        """#132: "Mark all seen" re-renders the panel, so the clicked button is detached when the click reaches the
+        document; panel.contains(target) is then false and the panel closed. The event path is fixed at dispatch time."""
+        js = read("app.js")
+        start = js.index("bellIsOpen() && ")
+        handler = js[js.rindex("document.addEventListener(\"click\"", 0, start):js.index("});", start)]
+        self.assertIn("composedPath()", handler)
+        self.assertNotIn(".contains(e.target)", handler)
 
 
 class DrivePanelTest(unittest.TestCase):
@@ -227,8 +238,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=26", html)
-        self.assertIn("summary.js?v=26", html)
+            self.assertIn(f"{name}?v=27", html)
+        self.assertIn("summary.js?v=27", html)
         self.assertNotIn("?v=23", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):

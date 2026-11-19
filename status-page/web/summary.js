@@ -32,6 +32,62 @@
     return out.sort((a, b) => (a.level === "crit" ? 0 : 1) - (b.level === "crit" ? 0 : 1) || a.host.localeCompare(b.host));
   }
 
+  const GROUP_LABELS = { mpio: "MPIO degraded", postlaunch: "Post-launch failed", fenced: "Old instance still running", lag: "Replication lag", clones: "Drill clones past TTL" };
+
+  // The bell's list: every alert with a stable id, worst first, and the same problem on several hosts folded into one group.
+  // count is alerts (group members), not entries; setup hosts are neutral and not counted; seenIds is an array or undefined.
+  function notifications(d, seenIds) {
+    const seen = new Set(Array.isArray(seenIds) ? seenIds : []);
+    const alerts = [], setup = [];
+    for (const h of (d && d.hosts) || []) {
+      const key = h.key || h.hostname;
+      if (h.readiness && ["syncing", "onboarding"].includes(h.readiness.state)) setup.push({ host: h.hostname, key, state: h.readiness.state });
+      for (const a of h.alerts || []) {
+        const kind = a.kind || "other";
+        // the host is named already (no instance id), and a readiness alert reads "<check>: <text>" (no "readiness: " prefix)
+        let text = String(a.text).replace(/^i-[0-9a-f]+: /, "");
+        if (kind === "readiness") text = text.replace(/^readiness: /, "");
+        // the bell shows lag coarsely ("replication lag ~8m"), so its markup holds within a minute; the host card keeps the seconds
+        if (kind === "lag") text = text.replace(/(\d+)s$/, (m, sec) => { const c = coarse(Number(sec)); return c === "<1m" ? c : `~${c}`; });
+        const ref = a.kind ? (a.ref == null ? null : a.ref) : text;
+        const id = `${key}|${kind}|${ref ?? ""}`;
+        alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
+      }
+    }
+    const lvl = (x) => (x === "crit" ? 0 : 1);
+    const order = (a, b) => lvl(a.level) - lvl(b.level) || a.host.localeCompare(b.host);
+    alerts.sort(order);
+    const buckets = new Map();
+    for (const a of alerts) {
+      // readiness and legacy "other" alerts only fold when they are the same check or the same text, not just the same kind
+      const gk = `${a.level}|${["readiness", "other"].includes(a.kind) ? `${a.kind}:${a.ref ?? ""}` : a.kind}`;
+      if (!buckets.has(gk)) buckets.set(gk, []);
+      buckets.get(gk).push(a);
+    }
+    const items = [];
+    for (const [gk, members] of buckets) {
+      const hosts = new Set(members.map((m) => m.key)).size;
+      if (hosts < 2) { items.push(...members); continue; }
+      const first = members[0];
+      const label = first.kind === "readiness" ? first.text.split(":")[0] : first.kind === "other" ? first.text : GROUP_LABELS[first.kind] || first.kind;
+      items.push({ type: "group", id: `group|${gk}`, level: first.level, kind: first.kind, label, count: members.length, hosts, members, seen: members.every((m) => m.seen), host: first.host });
+    }
+    items.sort(order);
+    const worst = alerts.length ? (alerts.some((a) => a.level === "crit") ? "crit" : "warn") : null;
+    for (const g of items) if (g.type === "group") delete g.host;
+    return { items, setup, count: alerts.length, worst, unseen: alerts.filter((a) => !a.seen).length };
+  }
+
+  // The age shown on a bell item: whole minutes, hours or days, "<1m" under a minute, so the panel's markup only
+  // changes once a minute (a rebuild between mousedown and mouseup loses the click). "" when the time is missing or bad.
+  function bellAge(iso, nowMs) {
+    const s = (nowMs - Date.parse(iso)) / 1000;
+    return iso == null || !Number.isFinite(s) ? "" : coarse(s);
+  }
+  function coarse(s) {
+    return s < 60 ? "<1m" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  }
+
   const RANK = { crit: 0, warn: 1, unknown: 1 };
   function attention(hosts) {
     const out = [];
@@ -51,5 +107,5 @@
     return `${label}: now ${r(v[v.length - 1])}${u}, min ${r(Math.min(...v))}, max ${r(Math.max(...v))} over the last ${v.length} samples`;
   }
 
-  return { stateLine, problems, attention, describeSeries };
+  return { stateLine, problems, notifications, bellAge, attention, describeSeries };
 });
