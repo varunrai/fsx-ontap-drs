@@ -54,16 +54,18 @@
     alerts.sort(order);
     const buckets = new Map();
     for (const a of alerts) {
-      const gk = `${a.level}|${a.kind === "readiness" ? `readiness:${a.ref ?? ""}` : a.kind}`;
+      // readiness and legacy "other" alerts only fold when they are the same check or the same text, not just the same kind
+      const gk = `${a.level}|${["readiness", "other"].includes(a.kind) ? `${a.kind}:${a.ref ?? ""}` : a.kind}`;
       if (!buckets.has(gk)) buckets.set(gk, []);
       buckets.get(gk).push(a);
     }
     const items = [];
     for (const [gk, members] of buckets) {
-      if (new Set(members.map((m) => m.key)).size < 2) { items.push(...members); continue; }
+      const hosts = new Set(members.map((m) => m.key)).size;
+      if (hosts < 2) { items.push(...members); continue; }
       const first = members[0];
-      const label = first.kind === "readiness" ? first.text.split(":")[0] : GROUP_LABELS[first.kind] || first.kind;
-      items.push({ type: "group", id: `group|${gk}`, level: first.level, kind: first.kind, label, count: members.length, members, seen: members.every((m) => m.seen), host: first.host });
+      const label = first.kind === "readiness" ? first.text.split(":")[0] : first.kind === "other" ? first.text : GROUP_LABELS[first.kind] || first.kind;
+      items.push({ type: "group", id: `group|${gk}`, level: first.level, kind: first.kind, label, count: members.length, hosts, members, seen: members.every((m) => m.seen), host: first.host });
     }
     items.sort(order);
     const worst = alerts.length ? (alerts.some((a) => a.level === "crit") ? "crit" : "warn") : null;

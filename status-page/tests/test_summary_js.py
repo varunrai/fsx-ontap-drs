@@ -151,6 +151,20 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual(got["items"][0]["ref"], "something odd")
         self.assertEqual(got["count"], 1)
 
+    def test_legacy_alerts_with_different_text_do_not_group(self):
+        got = self.n([host("A", alerts="[%s]" % alert("warn", "disk nearly full")),
+                      host("B", alerts="[%s]" % alert("warn", "clock skew detected"))])
+        self.assertEqual([i["type"] for i in got["items"]], ["alert", "alert"])
+        self.assertEqual(got["count"], 2)
+
+    def test_group_hosts_counts_distinct_hosts(self):
+        a = "[%s,%s]" % (alert("warn", "i-1: MPIO 2/4", "mpio", "i-1"), alert("warn", "i-2: MPIO 2/4", "mpio", "i-2"))
+        got = self.n([host("A", alerts=a), host("B", alerts="[%s]" % alert("warn", "i-3: MPIO 2/4", "mpio", "i-3"))])
+        self.assertEqual(len(got["items"]), 1)
+        g = got["items"][0]
+        self.assertEqual((g["type"], g["count"], g["hosts"]), ("group", 3, 2))
+        self.assertEqual(got["count"], 3)
+
     def test_healthy_and_empty(self):
         for got in (run("S.notifications({})"), self.n([host("A"), host("B")])):
             self.assertEqual((got["count"], got["worst"], got["items"], got["unseen"]), (0, None, [], 0))
