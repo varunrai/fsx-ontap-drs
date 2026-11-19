@@ -488,3 +488,15 @@ svg .gap-crit { fill: var(--red); }
 @media (prefers-reduced-motion: reduce) { .dt.miss.pending { animation: none; } }
 .dp-table td, .dp-table th { white-space: normal; } .dp-table .fullcol { min-width: 0; }
 .dp-read { overflow-wrap: anywhere; }
+
+/* tiers: SSD and capacity pool (a file system's data, and a volume's data) */
+.tsplit { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); margin: 6px 0; }
+.tsplit i { display: block; height: 100%; } .tsplit .ssd { background: #5b7aa6; } .tsplit .pool { background: #b9c8de; }
+.tleg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; align-items: center; }
+.tleg .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.tleg .sw.ssd { background: #5b7aa6; } .tleg .sw.pool { background: #b9c8de; }
+.tleg .pol { margin-left: auto; padding: 1px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--text); font-weight: 600; }
+.tile.tier { display: block; } .tile.tier .tcol { min-width: 0; }
+.dp-tier { margin: 2px 0 10px; }
+.dp-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--dim); margin-top: 4px; }
+.tsplit.mini { height: 3px; margin: 3px 0 0; border-radius: 2px; grid-column: span 2; }

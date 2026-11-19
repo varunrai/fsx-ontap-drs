@@ -772,6 +772,19 @@
     }));
   }
 
+  // The file system's data across its two tiers: the SSD tier (provisioned) and the capacity pool (grows on demand). Nothing is drawn
+  // when no pool figure was reported.
+  // a thin SSD | capacity pool split under a volume row's usage bar; drawn only when part of the volume has tiered out
+  const tierRow = (v) => { const t = Drives.tier(v);
+    return t.has && t.poolGiB > 0 ? `<div class="tsplit mini" title="${esc(`${gib(t.ssdGiB)} on SSD · ${gib(t.poolGiB)} in the capacity pool (${Math.round(t.poolPct * 100)}%)`)}"><i class="ssd" style="width:${((1 - t.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolPct * 100).toFixed(1)}%"></i></div>` : ""; };
+  function poolTile(cap) {
+    const t = Drives.fsTier(cap);
+    if (t.poolUsedGiB == null) return "";
+    return `<div class="tile wide tier" title="Data stored on the SSD tier and in the capacity pool">
+      <div class="tcol"><div class="k">Capacity pool</div><div class="v">${gib(t.poolUsedGiB)} <small>in use</small></div>
+        <div class="tsplit" role="img" aria-label="${esc(`${gib(t.ssdUsedGiB)} on SSD, ${gib(t.poolUsedGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - t.poolShare) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolShare * 100).toFixed(1)}%"></i></div>
+        <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(t.ssdUsedGiB)}</span><span><b class="sw pool"></b>Pool ${gib(t.poolUsedGiB)}</span><span class="dim">${Math.round(t.poolShare * 100)}% tiered</span></div></div></div>`;
+  }
   function fsPanelBody(d, host, f, volumes) {
     const cap = f.capacity || {}, m = f.metrics || {};
     const pct = cap.totalGiB ? Math.min(100, (cap.usedGiB / cap.totalGiB) * 100) : 0;
@@ -787,6 +800,7 @@
           <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
             <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
         </div>
+        ${poolTile(cap)}
         ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
           .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
             return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
@@ -807,7 +821,7 @@
         return `<div class="r" data-tip="${volTipKey(v)}" style="${mine ? "" : "opacity:.55"}">
           <span class="mono nm" title="${esc(v.name)}">${v.kind === "clone" ? `↳ clone of ${esc(v.parent)}` : esc(v.name)}<span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></span>
           <span class="mono dim">${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms</span>
-          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>
+          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>${tierRow(v)}
           ${chips ? `<div class="lchips">${chips}</div>` : ""}
           ${ttl != null ? `<span class="dim" style="font-size:10px">TTL ${expired ? "<b style='color:var(--red)'>expired</b>" : `expires in ${dur((Date.parse(v.expiresAt) - now) / 1000)}`} · owner ${esc(v.owner || "?")}</span><span></span>
             <div class="bar ttl ${expired ? "expired" : ""}"><span style="width:${ttl}%"></span></div>` : ""}
@@ -844,7 +858,7 @@
   }
 
   // ------------------------------------------------------------ floating detail panel
-  const tip = { key: null, pinned: false, x: 0, y: 0, anchor: null, html: "", timer: 0 };
+  const tip = { key: null, pinned: false, x: 0, y: 0, anchor: null, src: null, html: "", timer: 0 };
   const tipEl = $("#tip");
   const bar = (f) => `<div class="tbar ${level(f.pct)} ${f.src === "ontap" ? "est" : ""}"><span style="width:${Math.min(100, f.pct * 100).toFixed(1)}%"></span></div>`;
 
@@ -865,6 +879,8 @@
     return `<button type="button" class="dt ${esc(role)} ${t.level} ${t.kind === "clone" ? "clone" : ""} ${t.src === "ontap" ? "est" : ""} ${sel ? "on" : ""}" data-drive="${k}"
       aria-label="${esc(`${dpName(t)} ${t.label || ""}, ${dpPct(t.pct)} full`)}"><i style="height:${Math.max(2, Math.round(t.pct * 100))}%"></i><span>${esc(t.letter || "•")}</span></button>`;
   }
+  const dpSeg = (mode) => `<span class="seg" role="group" aria-label="What the fill measures">${Object.entries(DP_MEASURE).map(([k, v]) => `<button type="button" data-mode="${k}" aria-pressed="${mode === k}"
+      title="${k === "windows" ? "Space the Windows file system has allocated (the guest's view)" : "Blocks ONTAP has actually written to the thin LUN (what the FSxN volume consumes)"}">${v}</button>`).join("")}</span>`;
   function instTip(d, inst) {
     const m = driveModel(d, inst), role = inst.role, instId = inst.instanceId;
     const state = m.missingState;
@@ -875,8 +891,7 @@
     const gap = m.expected > m.attached;
     const fresh = !m.report.has ? `<span class="fresh warn" title="No guest disk report yet: drive letters are unknown and the fill shows ONTAP usage">No guest report</span>`
       : `<span class="fresh ${m.report.stale ? "warn" : ""}" title="${m.report.stale ? "The guest report refreshes every 30 minutes; letters and Windows usage may be out of date" : "When the guest last reported its disks"}">Reported ${dur(m.report.ageMin * 60)} ago</span>`;
-    const seg = `<span class="seg" role="group" aria-label="What the fill measures">${Object.entries(DP_MEASURE).map(([k, v]) => `<button type="button" data-mode="${k}" aria-pressed="${m.mode === k}"
-      title="${k === "windows" ? "Space the Windows file system has allocated (the guest's view)" : "Blocks ONTAP has actually written to the thin LUN (what the FSxN volume consumes)"}">${v}</button>`).join("")}</span>`;
+    const seg = dpSeg(m.mode);
     const over = m.over.length ? `<div class="dp-over" title="Over 75% is amber, over 90% is red">${m.over.map((t) => `<button type="button" class="ov ${t.level}" data-pick="${esc(t.key)}">${esc(dpName(t))} ${dpPct(t.pct)}</button>`).join("")}</div>` : "";
     let body;
     if (m.layout === "map") {
@@ -901,24 +916,27 @@
       ${over}${body}<div class="dp-read" aria-live="polite">${read}</div></div>`;
   }
 
+  // Volume popup: the same header, controls and drive badges as the instance drive panel, plus where the data lives (SSD or capacity pool).
   function volTip(d, v) {
-    const owners = {};
+    const owners = {}, mode = ui.drv.mode, tr = Drives.tier(v);
     (d.hosts || []).filter((h) => !v.fsId || fsIdsOf(h, d).includes(v.fsId)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
+    const pct = v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0;
+    const meta = v.kind === "clone" ? `<div class="dp-meta"><span>clone of <b class="mono">${esc(v.parent)}</b></span>${v.owner ? `<span>owner <span class="mono">${esc(v.owner)}</span></span>` : ""}${v.qos ? `<span>QoS <span class="mono">${esc(v.qos)}</span></span>` : ""}</div>` : "";
+    const tierHtml = tr.has ? `<div class="dp-tier"><div class="tsplit" role="img" aria-label="${esc(`${gib(tr.ssdGiB)} on SSD, ${gib(tr.poolGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - tr.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(tr.poolPct * 100).toFixed(1)}%"></i></div>
+      <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(tr.ssdGiB)}</span><span><b class="sw pool"></b>Capacity pool ${gib(tr.poolGiB)}</span>${tr.policyLabel ? `<span class="pol" title="${esc(tr.policyTip || "")}">${esc(tr.policyLabel)}</span>` : ""}</div></div>` : "";
     const rows = (v.luns || []).map((l) => {
-      const f = fullness(l);
-      const o = { pct: ontapPct(l), src: "ontap-solid" };
-      return `<tr><td class="mono">${esc(l.name)}</td><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
-        <td>${esc(owners[l.lun] || (l.igroups || []).join(", ") || "unmapped")}</td><td class="num">${gib(l.sizeGiB)}</td>
-        <td class="fullcol">${bar(o)}<span class="dim">${(o.pct * 100).toFixed(0)}% · ${gib(l.usedGiB)}</span></td>
-        <td class="num dim">${l.fsSizeGiB ? `${Math.round(f.pct * 100)}%` : "—"}</td>
-        <td class="mono dim">${esc(l.serial || "")}</td></tr>`;
+      const f = Drives.measure(l, mode), lvl = Drives.level(f.pct);
+      const text = mode === "storage" || !l.fsSizeGiB ? `${gib(l.usedGiB)} of ${gib(l.sizeGiB)}` : `${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}`;
+      return `<tr><td><span class="drv ${lvl}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
+        <td class="mono" title="${esc(`serial ${l.serial || "?"}`)}">${esc(l.name)}</td><td>${esc(owners[l.lun] || (l.igroups || []).join(", ") || "unmapped")}</td><td class="num">${gib(l.sizeGiB)}</td>
+        <td class="fullcol"><div class="tbar ${lvl} ${f.src === "ontap" && mode !== "storage" ? "est" : ""}"><span style="width:${Math.round(f.pct * 100)}%"></span></div><span class="dim">${text}</span></td></tr>`;
     }).join("");
-    return `<div class="tip-h"><b class="mono">${esc(v.name)}</b><span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></div>
-      <div class="tip-sub">${v.kind === "clone" ? `clone of <b>${esc(v.parent)}</b> · owner ${esc(v.owner)}${v.qos ? ` · QoS ${esc(v.qos)}` : ""}<br>` : ""}
-      volume ${gib(v.usedGiB)} used of ${gib(v.sizeGiB)} (${v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0}%, incl. snapshots) · ${v.iops ?? "—"} IOPS · ${v.latencyMs ?? "—"} ms · ${(v.luns || []).length} LUN</div>
-      <table class="tip-t"><thead><tr><th>LUN</th><th>Drive</th><th>Mapped to</th><th>Size</th><th>Written (ONTAP)</th><th>NTFS</th><th>Serial</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="dim">no LUNs</td></tr>'}</tbody></table>${LAYERS}`;
+    return `<div class="dp"><div class="tip-h"><b class="mono">${esc(v.name)}</b><span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span>
+        ${tip.pinned ? `<button type="button" class="dp-x" aria-label="Close volume panel">✕</button>` : ""}</div>${meta}
+      <div class="dp-sum"><span class="cnt" title="Volume space used, including snapshots">${gib(v.usedGiB)} of ${gib(v.sizeGiB)}</span><span class="dim">${pct}% · ${v.iops ?? "—"} IOPS · ${v.latencyMs ?? "—"} ms</span>${dpSeg(mode)}</div>
+      ${tierHtml}
+      <table class="tip-t dp-table"><thead><tr><th>Drive</th><th>LUN</th><th>Mapped to</th><th>Size</th><th>${mode === "storage" ? "Written" : "Used"}</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">no LUNs</td></tr>'}</tbody></table></div>`;
   }
-
   function showTip(key) {
     const d = ui.data;
     const [kind, id, fsId] = key.split("|");
@@ -933,13 +951,15 @@
     } else if (d && kind === "vol") {
       const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
       if (v) html = volTip(d, v);
+      const src = tip.src && document.contains(tip.src) ? tip.src : document.querySelector(`[data-tip="${CSS.escape(key)}"]`);
+      if (src) tip.anchor = src.getBoundingClientRect();
     }
     if (!html) return hideTip();
     tip.key = key;
-    const full = html + (kind === "inst" && tip.pinned ? "" : `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`);
+    const full = html + (tip.pinned && (kind === "inst" || kind === "vol") ? "" : `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`);
     tipEl.classList.add("show");
     tipEl.classList.toggle("pinned", tip.pinned);
-    tipEl.classList.toggle("live", kind === "inst");  // the drive panel has controls, so it takes the pointer
+    tipEl.classList.toggle("live", kind === "inst" || kind === "vol");  // both panels have controls, so they take the pointer
     if (tip.html !== full) {  // redraw only on change: a refresh must not reset scroll position or keyboard focus
       const had = tipEl.contains(document.activeElement) ? document.activeElement.dataset.drive || document.activeElement.dataset.mode : null, keep = tipEl.scrollTop;
       tipEl.innerHTML = full;
@@ -984,7 +1004,7 @@
     }
     clearTimeout(tip.timer); tip.timer = 0;
     tip.x = e.clientX; tip.y = e.clientY;
-    if (tip.key !== t.dataset.tip) showTip(t.dataset.tip); else placeTip();
+    if (tip.key !== t.dataset.tip) { tip.src = t; showTip(t.dataset.tip); } else placeTip();
   });
   document.addEventListener("click", (e) => {
     const inTip = e.target.closest("#tip");
@@ -994,11 +1014,12 @@
       if (mode) { ui.drv.mode = mode.dataset.mode; redrawTip(); tipEl.querySelector(`[data-mode="${mode.dataset.mode}"]`)?.focus(); return; }
       if (pick) return dpPick(pick.dataset.pick, true);
       if (drive) { tip.pinned = true; return dpPick(drive.dataset.drive, true); }
-      if (tip.key?.startsWith("inst|")) { tip.pinned = true; redrawTip(); }  // any click in the panel pins it
+      if (tip.key?.startsWith("inst|") || tip.key?.startsWith("vol|")) { tip.pinned = true; redrawTip(); }  // any click in a panel pins it
       return;
     }
     const t = e.target.closest("[data-tip]");
     if (!t) return hideTip();
+    tip.src = t;
     tip.pinned = !(tip.pinned && tip.key === t.dataset.tip);
     tip.x = e.clientX; tip.y = e.clientY;
     tip.pinned ? showTip(t.dataset.tip) : hideTip();

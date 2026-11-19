@@ -137,7 +137,8 @@ def _ontap_batch(cli, cfg):
                                             "fields": "name,ip.address,state,location.home_node.name,location.node.name"}),
         "sessions": ("/protocols/san/iscsi/sessions", {**svm, "fields": "initiator,connections,igroups"}),
         "volumes": ("/storage/volumes", {**svm, "is_svm_root": "false",
-                                         "fields": "name,space.size,space.used,clone,comment,qos.policy.name,metric,create_time"}),
+                                         "fields": "name,space.size,space.used,space.performance_tier_footprint,"
+                                                    "space.capacity_tier_footprint,tiering.policy,clone,comment,qos.policy.name,metric,create_time"}),
         "igroups": ("/protocols/san/igroups", {**svm, "fields": "name,initiators"}),
         "luns": ("/storage/luns", {**svm, "fields": "name,serial_number,space.size,space.used,location.volume.name"}),
         "lunMaps": ("/protocols/san/lun-maps", {**svm, "fields": "lun.name,igroup.name"}),
@@ -166,6 +167,10 @@ def _metrics(cli, cfg, now):
                 [{"Name": "StorageTier", "Value": "SSD"}, {"Name": "DataType", "Value": "All"}])
     used["ReturnData"] = True
     queries.append(used)
+    pool = stat("pool", "StorageUsed", "Average",  # the capacity pool: no data when the file system has none
+                [{"Name": "StorageTier", "Value": "StandardCapacityPool"}, {"Name": "DataType", "Value": "All"}])
+    pool["ReturnData"] = True
+    queries.append(pool)
     res = cli.call("cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries),
                    "--start-time", (now - dt.timedelta(hours=2)).isoformat(),
                    "--end-time", now.isoformat(), "--scan-by", "TimestampAscending")
@@ -510,8 +515,13 @@ def build_status(raw, cfg, now=None):
         meta = parse_drill_comment(v.get("comment"))
         metric = v.get("metric") or {}
         is_clone = v["name"].startswith(DRILL_PREFIX) and clone.get("is_flexclone") and meta is not None
+        space = v.get("space") or {}
+        perf, cap = space.get("performance_tier_footprint"), space.get("capacity_tier_footprint")
         volumes.append({
             "name": v["name"], "kind": "clone" if is_clone else "prod",
+            # where the volume's data lives: None when ONTAP did not report footprints (never a made-up zero)
+            "tier": None if perf is None and cap is None else {
+                "ssdGiB": _gib(perf or 0), "poolGiB": _gib(cap or 0), "policy": (v.get("tiering") or {}).get("policy")},
             "parent": (clone.get("parent_volume") or {}).get("name") if is_clone else None,
             "sizeGiB": _gib((v.get("space") or {}).get("size")), "usedGiB": _gib((v.get("space") or {}).get("used")),
             "iops": (metric.get("iops") or {}).get("total"),
@@ -525,6 +535,7 @@ def build_status(raw, cfg, now=None):
 
     m = raw.get("metrics") or {}
     used_bytes = (m.get("used") or [None])[-1]
+    pool_bytes = (m.get("pool") or [None])[-1]
     fsxn = {
         "id": fs.get("FileSystemId") or cfg.get("fsxId"),
         "name": next((t["Value"] for t in fs.get("Tags", []) if t["Key"] == "Name"), None),
@@ -532,7 +543,9 @@ def build_status(raw, cfg, now=None):
         "lifecycle": fs.get("Lifecycle"), "azs": azs, "nodes": nodes, "lifs": lifs,
         "capacity": {"totalGiB": fs.get("StorageCapacity"),
                      "usedGiB": _gib(used_bytes) if used_bytes is not None
-                     else round(sum(v["usedGiB"] for v in volumes), 1)},
+                     else round(sum(v["usedGiB"] for v in volumes), 1),
+                     # capacity pool in use (no provisioned size: it grows on demand); None = no data, e.g. no pool in use
+                     "poolUsedGiB": _gib(pool_bytes) if pool_bytes is not None else None},
         "throughputCapMBps": (fs.get("OntapConfiguration") or {}).get("ThroughputCapacity"),
         "metrics": {k: [round(x, 2) for x in m.get(k, [])] for k in ("throughput", "iops", "latency")},
     }

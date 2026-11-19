@@ -64,5 +64,28 @@
     };
   }
 
-  return { model, measure, level, WARN, CRIT, TABLE_MAX, STALE_MIN };
+  // ONTAP tiering policies, in the page's short words. Unknown policies are shown as ONTAP names them.
+  const POLICY = { none: "SSD only", "snapshot-only": "Snapshots → pool", auto: "Auto → pool", all: "All → pool" };
+  const POLICY_TIP = {
+    none: "Data stays on the SSD tier", "snapshot-only": "Only snapshot blocks move to the capacity pool",
+    auto: "Cold data, including snapshot blocks, moves to the capacity pool", all: "All data moves to the capacity pool",
+  };
+
+  // where a volume's data lives; has=false when ONTAP did not report footprints (no made-up split)
+  function tier(v) {
+    const t = v && v.tier;
+    if (!t) return { has: false, ssdGiB: null, poolGiB: null, totalGiB: null, poolPct: null, policy: null, policyLabel: null, policyTip: null };
+    const total = (t.ssdGiB || 0) + (t.poolGiB || 0);
+    return { has: true, ssdGiB: t.ssdGiB || 0, poolGiB: t.poolGiB || 0, totalGiB: total, poolPct: total ? (t.poolGiB || 0) / total : 0,
+      policy: t.policy || null, policyLabel: t.policy ? POLICY[t.policy] || t.policy : null, policyTip: t.policy ? POLICY_TIP[t.policy] || "" : null };
+  }
+
+  // the same split for a whole file system: SSD tier against its provisioned size, and the capacity pool (which has no size)
+  function fsTier(cap) {
+    const c = cap || {}, ssd = c.usedGiB || 0, pool = typeof c.poolUsedGiB === "number" ? c.poolUsedGiB : null;
+    return { ssdUsedGiB: ssd, ssdTotalGiB: c.totalGiB || 0, ssdPct: c.totalGiB ? ssd / c.totalGiB : 0, poolUsedGiB: pool,
+      dataGiB: ssd + (pool || 0), poolShare: pool == null ? null : ssd + pool ? pool / (ssd + pool) : 0 };
+  }
+
+  return { model, measure, level, tier, fsTier, WARN, CRIT, TABLE_MAX, STALE_MIN };
 });

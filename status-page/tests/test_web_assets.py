@@ -60,7 +60,7 @@ class DrivePanelTest(unittest.TestCase):
     def test_the_panel_uses_the_drive_model_and_has_its_controls(self):
         html, js, css = read("index.html"), read("app.js"), read("style.css")
         self.assertLess(html.index("drives.js"), html.index("app.js"))
-        for needle in ("Drives.model", "expectedDrives", 'aria-pressed="${m.mode === k}"', "data-pick", 'aria-label="Close drive panel"',
+        for needle in ("Drives.model", "expectedDrives", 'aria-pressed="${mode === k}"', "data-pick", 'aria-label="Close drive panel"',
                        "ArrowDown", "tip.anchor", "tip.html !== full", "dpReads"):
             self.assertIn(needle, js)
         for sel in (".dt.miss.missing", ".dt.miss.pending", ".dp-over", ".seg", ".fresh.warn", "#tip.live"):
@@ -77,6 +77,32 @@ class DrivePanelTest(unittest.TestCase):
         body = js[js.index("function expectedDrives"):js.index("const driveModel")]
         self.assertIn("host.volumes", body)
         self.assertNotIn("v.host ===", body)
+
+
+class TierViewTest(unittest.TestCase):
+    def test_volume_popup_uses_the_drive_panel_language_and_shows_the_tier_split(self):
+        js, css = read("app.js"), read("style.css")
+        body = js[js.index("function volTip"):js.index("function showTip")]
+        for needle in ("Drives.tier", "dpSeg(mode)", "dp-x", "tsplit", "Capacity pool", "tr.policyLabel"):
+            self.assertIn(needle, body)
+        self.assertNotIn("LAYERS", body)  # the paragraph is gone: the switch's tooltips explain the two measures
+        for sel in (".tsplit .ssd", ".tsplit .pool", ".tleg .pol", ".tsplit.mini", ".dp-meta"):
+            self.assertIn(sel, css)
+
+    def test_both_popups_sit_beside_what_opened_them_and_take_the_pointer(self):
+        js = read("app.js")
+        self.assertIn("tip.src", js)
+        self.assertIn('kind === "inst" || kind === "vol"', js)
+
+    def test_file_system_shows_the_capacity_pool_only_when_it_was_reported(self):
+        js = read("app.js")
+        body = js[js.index("function poolTile"):js.index("function fsPanelBody")]
+        self.assertIn("Drives.fsTier", body)
+        self.assertIn('poolUsedGiB == null) return ""', body)
+        self.assertIn("poolTile(cap)", js)
+
+    def test_volume_rows_say_how_much_is_in_the_pool(self):
+        self.assertIn("tierRow(v)", read("app.js"))
 
 
 class PathColoursTest(unittest.TestCase):

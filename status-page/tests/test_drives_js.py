@@ -142,5 +142,45 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(got["ageMin"], 4)
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TierTest(unittest.TestCase):
+    """Where a volume's data lives (SSD vs capacity pool) and the same split for a whole file system."""
+
+    def test_volume_split_and_share(self):
+        got = run("D.tier({tier:{ssdGiB:30,poolGiB:10,policy:'auto'}})")
+        self.assertEqual((got["has"], got["totalGiB"], got["poolPct"], got["policy"]), (True, 40, 0.25, "auto"))
+        self.assertEqual(got["policyLabel"], "Auto → pool")
+
+    def test_every_ontap_policy_has_a_short_label_and_unknown_ones_pass_through(self):
+        labels = run("['none','snapshot-only','auto','all','custom'].map((p) => D.tier({tier:{ssdGiB:1,poolGiB:1,policy:p}}).policyLabel)")
+        self.assertEqual(labels, ["SSD only", "Snapshots → pool", "Auto → pool", "All → pool", "custom"])
+
+    def test_no_tier_data_is_not_a_zero_split(self):
+        for v in ("{}", "{tier:null}", "undefined"):
+            got = run("D.tier(%s)" % v)
+            self.assertFalse(got["has"], v)
+            self.assertIsNone(got["poolPct"])
+
+    def test_everything_on_ssd_is_zero_percent_pool_and_an_empty_volume_never_divides_by_zero(self):
+        self.assertEqual(run("D.tier({tier:{ssdGiB:40,poolGiB:0,policy:'none'}})")["poolPct"], 0)
+        self.assertEqual(run("D.tier({tier:{ssdGiB:0,poolGiB:0,policy:'auto'}})")["poolPct"], 0)
+
+    def test_file_system_split(self):
+        got = run("D.fsTier({totalGiB:4096,usedGiB:1100,poolUsedGiB:2300})")
+        self.assertEqual((got["ssdUsedGiB"], got["ssdTotalGiB"], got["poolUsedGiB"], got["dataGiB"]), (1100, 4096, 2300, 3400))
+        self.assertAlmostEqual(got["poolShare"], 2300 / 3400, places=4)
+        self.assertAlmostEqual(got["ssdPct"], 1100 / 4096, places=4)
+
+    def test_file_system_without_a_capacity_pool(self):
+        for cap in ("{totalGiB:1024,usedGiB:200,poolUsedGiB:null}", "{totalGiB:1024,usedGiB:200}", "undefined"):
+            got = run("D.fsTier(%s)" % cap)
+            self.assertIsNone(got["poolUsedGiB"], cap)
+            self.assertIsNone(got["poolShare"], cap)
+
+    def test_a_pool_with_nothing_in_it_is_zero_not_missing(self):
+        got = run("D.fsTier({totalGiB:1024,usedGiB:200,poolUsedGiB:0})")
+        self.assertEqual((got["poolUsedGiB"], got["poolShare"]), (0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

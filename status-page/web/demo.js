@@ -116,9 +116,13 @@ window.Demo = (() => {
     });
   }
 
+  // where a volume's data lives: tiering policy and the share that has cooled into the capacity pool
+  const TIERING = { file01_arch: ["auto", 0.65], file01_share: ["auto", 0.25], web01_data: ["auto", 0.3], app01_data: ["snapshot-only", 0.1], app01_logs: ["snapshot-only", 0.05] };
+  const tierOf = (v, used) => { const [policy, share] = TIERING[v] || ["none", 0]; return { ssdGiB: +(used * (1 - share)).toFixed(1), poolGiB: +(used * share).toFixed(1), policy }; };
   function clones(h, ageSec, ttlH = 72) {
     return HOSTS[h].vols.map(([v, size, used]) => ({
       name: cloneName(h, v), kind: "clone", parent: v, sizeGiB: size, usedGiB: +(used * 0.02 + ageSec / 36000).toFixed(1),
+      tier: { ssdGiB: +(used * 0.02 + ageSec / 36000).toFixed(1), poolGiB: 0, policy: "none" },
       iops: Math.round(150 + Math.abs(wobble(v.length, 120))), latencyMs: +(0.5 + Math.abs(wobble(v.length, 0.2))).toFixed(2),
       throughputMBps: 4, qos: "drs-fsxn-drill", owner: DRILL[h], host: h,
       createdAt: iso(ageSec), expiresAt: iso(ageSec - ttlH * 3600), luns: volLuns(h, cloneName(h, v), "clone"),
@@ -127,7 +131,7 @@ window.Demo = (() => {
 
   function prodVolumes(withExtra = false) {
     return Object.entries(HOSTS).filter(([, d]) => withExtra || !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
-      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used,
+      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used, tier: tierOf(v, used),
       iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
       throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
       luns: volLuns(h, v, "prod"),
@@ -139,7 +143,7 @@ window.Demo = (() => {
       id: "fs-0cccccccccccccccc", name: "drs-fsxn-lab", svm: "svm_dr", deployment: "MULTI_AZ_1", lifecycle: "AVAILABLE", azs: AZ,
       nodes: NODES.map((n, i) => ({ name: n, az: AZ[i], state: "up", takeover: "not_attempted" })),
       lifs: LIF.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: NODES[i], node: NODES[i], az: AZ[i], state: "up", home: true })),
-      capacity: { totalGiB: 4096, usedGiB: 1148 }, throughputCapMBps: 256, metrics: {},
+      capacity: { totalGiB: 4096, usedGiB: 1148, poolUsedGiB: 2380 }, throughputCapMBps: 256, metrics: {},
     };
   }
 
@@ -213,7 +217,7 @@ window.Demo = (() => {
       const id = `fs-0${c.repeat(16)}`, node = `FsxId0${c.repeat(12)}`;
       Object.assign(fs, { id, name, backend, health, svm: "svm_dr",
         nodes: [1, 2].map((n, i) => ({ name: `${node}-0${n}`, az: AZ[i], state: "up", takeover: "not_attempted" })),
-        capacity: { totalGiB: total, usedGiB: used } });
+        capacity: { totalGiB: total, usedGiB: used, poolUsedGiB: used > 500 ? Math.round(used * 0.8) : null } });
       fs.lifs = ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: fs.nodes[i].name, node: fs.nodes[i].name, az: AZ[i], state: "up", home: true }));
       fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0);
       return fs;

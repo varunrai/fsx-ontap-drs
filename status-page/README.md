@@ -121,9 +121,9 @@ file systems, backend discovery and the hosted requirements are described in [..
 { generatedAt, source: "live"|"demo", region, errors[],
   fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment
   fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
-          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB},
+          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
           throughputCapMBps, metrics{throughput[], iops[], latency[]} },
-  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
+  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },

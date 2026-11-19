@@ -143,7 +143,7 @@ class BuildStatusTest(unittest.TestCase):
         self.assertEqual([l["az"] for l in f["lifs"]], ["ap-southeast-1a", "ap-southeast-1b"])
         self.assertEqual([(n["state"], n["takeover"]) for n in f["nodes"]], [("up", None), ("up", None)])
 
-        self.assertEqual(f["capacity"], {"totalGiB": 1024, "usedGiB": 200.0})
+        self.assertEqual(f["capacity"], {"totalGiB": 1024, "usedGiB": 200.0, "poolUsedGiB": None})
         clone = next(v for v in st["volumes"] if v["kind"] == "clone")
         self.assertEqual((clone["parent"], clone["owner"], clone["host"], clone["qos"]),
                          ("app01_data", DRILL, "APP01", "drill-qos"))
@@ -396,6 +396,58 @@ class FetchRawTest(unittest.TestCase):
             self.assertIn(key, raw)
         self.assertEqual(raw["luns"], [{"n": 4}])
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
+
+
+class TieringTest(unittest.TestCase):
+    """SSD tier and capacity pool: per file system (CloudWatch StorageUsed by tier) and per volume (ONTAP footprints)."""
+
+    def test_the_capacity_pool_is_read_from_cloudwatch_by_tier(self):
+        cli = RecordingCli()
+        collector.fetch_raw(cli, CFG, NOW)
+        call = next(a for s, o, a in cli.calls if o == "get-metric-data")
+        queries = {q["Id"]: q for q in json.loads(call[1])}
+        for qid, tier in (("used", "SSD"), ("pool", "StandardCapacityPool")):
+            dims = {d["Name"]: d["Value"] for d in queries[qid]["MetricStat"]["Metric"]["Dimensions"]}
+            self.assertEqual((dims["StorageTier"], dims["DataType"]), (tier, "All"))
+            self.assertTrue(queries[qid]["ReturnData"])
+            self.assertEqual(queries[qid]["MetricStat"]["Metric"]["MetricName"], "StorageUsed")
+
+    def test_file_system_capacity_pool_in_the_payload(self):
+        raw = base_raw()
+        self.assertIsNone(collector.build_status(raw, CFG, NOW)["fsxn"]["capacity"]["poolUsedGiB"])  # no data: not configured
+        raw["metrics"]["pool"] = [3 * 1024 ** 3]
+        cap = collector.build_status(raw, CFG, NOW)["fsxn"]["capacity"]
+        self.assertEqual(cap["poolUsedGiB"], 3.0)
+        self.assertEqual(cap["usedGiB"], 200.0)  # the SSD figure is unchanged
+
+    def test_ontap_is_asked_for_the_volume_footprints_and_tiering_policy(self):
+        seen = {}
+
+        class Cli:
+            def ontap_get(self, reqs):
+                seen["fields"] = next(r["params"]["fields"] for r in reqs if r["path"] == "/storage/volumes")
+                return [{} for _ in reqs]
+        collector._ontap_batch(Cli(), {"svm": "svm1"})
+        for field in ("space.performance_tier_footprint", "space.capacity_tier_footprint", "tiering.policy"):
+            self.assertIn(field, seen["fields"])
+
+    def test_volume_tier_split(self):
+        raw = base_raw()
+        raw["volumes"][0]["space"].update({"performance_tier_footprint": 30 * 1024 ** 3, "capacity_tier_footprint": 10 * 1024 ** 3})
+        raw["volumes"][0]["tiering"] = {"policy": "auto"}
+        v = {x["name"]: x for x in collector.build_status(raw, CFG, NOW)["volumes"]}
+        self.assertEqual(v["app01_data"]["tier"], {"ssdGiB": 30.0, "poolGiB": 10.0, "policy": "auto"})
+
+    def test_volume_without_footprints_has_no_tier_never_a_fake_zero(self):
+        v = {x["name"]: x for x in collector.build_status(base_raw(), CFG, NOW)["volumes"]}
+        self.assertIsNone(v["app01_data"]["tier"])
+
+    def test_a_volume_with_everything_on_ssd_reports_zero_pool(self):
+        raw = base_raw()
+        raw["volumes"][0]["space"].update({"performance_tier_footprint": 40 * 1024 ** 3, "capacity_tier_footprint": 0})
+        raw["volumes"][0]["tiering"] = {"policy": "none"}
+        tier = {x["name"]: x for x in collector.build_status(raw, CFG, NOW)["volumes"]}["app01_data"]["tier"]
+        self.assertEqual((tier["ssdGiB"], tier["poolGiB"], tier["policy"]), (40.0, 0.0, "none"))
 
 
 class ReadinessStatusTest(unittest.TestCase):
