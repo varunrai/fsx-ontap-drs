@@ -102,6 +102,10 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     fixed = null;
     await tick();
     const mp = noteOf("mpio", "i-0eeeeeeeeeeeeeeee");
+    // two MPIO rows on SQL01 (production and drill instance) say which instance each is about
+    const sqlRows = store["#bell-panel"].innerHTML.split('class="bn-item').filter((r) => r.includes("<b>SQL01</b> MPIO"));
+    if (sqlRows.length !== 2 || !sqlRows.some((r) => r.includes('<span class="bn-role">(drill)</span>')) || !sqlRows.some((r) => r.includes('<span class="bn-role">(source)</span>')))
+      failures.push(`bell: SQL01's two MPIO rows do not name their instance roles (${sqlRows.length} rows)`);
     clickNote(mp.id);
     const u1 = urls[urls.length - 1] || "";
     if (!/[?&]host=SQL01(&|#|$)/.test(u1)) failures.push(`deep link (mpio): the URL ${JSON.stringify(u1)} does not select SQL01`);

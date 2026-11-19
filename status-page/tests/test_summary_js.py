@@ -125,6 +125,25 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual([i["type"] for i in got["items"]], ["alert", "alert"])
         self.assertEqual(got["count"], 2)
 
+    def test_instance_alerts_carry_the_instance_role(self):
+        """#137: two MPIO rows on one host differ only by instance; the entry carries that instance's role (source,
+        drill, recovery) so the bell can say which. Alerts not about an instance (lag, readiness, legacy) carry none."""
+        a = "[%s,%s,%s,%s,%s]" % (alert("warn", "i-1: MPIO 1/2 paths", "mpio", "i-1"), alert("warn", "i-2: MPIO 1/2 paths", "mpio", "i-2"),
+                                  alert("warn", "replication lag 431s", "lag"), alert("crit", "readiness: Tag: missing", "readiness", "tag"),
+                                  alert("warn", "i-1: something old"))
+        h = ("{hostname:'SQL01',state:'drill',health:'warn',alerts:%s,readiness:{state:'ready',checks:[]},"
+             "instances:[{instanceId:'i-1',role:'source',production:true},{instanceId:'i-2',role:'drill'}]}") % a
+        got = run("S.notifications({hosts:[%s]},[])" % h)
+        roles = {(i["kind"], i["ref"]): i.get("role") for i in got["items"]}
+        self.assertEqual(roles[("mpio", "i-1")], "source")
+        self.assertEqual(roles[("mpio", "i-2")], "drill")
+        self.assertIsNone(roles[("lag", None)])
+        self.assertIsNone(roles[("readiness", "tag")])
+        self.assertIsNone(roles[("other", "something old")])
+        self.assertEqual(got["items"][0]["text"], "Tag: missing")  # the text itself is unchanged; the role is its own field
+        unknown = run("S.notifications({hosts:[{hostname:'A',alerts:[%s]}]},[])" % alert("warn", "i-9: MPIO 1/2 paths", "mpio", "i-9"))
+        self.assertIsNone(unknown["items"][0]["role"])  # an instance missing from instances[]: no role, no throw
+
     def test_id_survives_text_change(self):
         one = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 2/4 paths", "mpio", "i-1"))])
         two = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 3/4 paths", "mpio", "i-1"))])

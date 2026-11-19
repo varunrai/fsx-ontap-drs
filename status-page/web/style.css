@@ -94,6 +94,7 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 .bn-line { overflow-wrap: anywhere; flex: 1; }
 .bn-line b { font-family: var(--mono); font-weight: 600; }
 .bn-time { font: 12px var(--mono); color: var(--dim); }
+.bn-role { color: var(--dim); }
 .bn-new { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--cyan); }
 .bn-group > summary::after { content: "▸"; color: var(--dim); font-size: 12px; margin-top: 2px; }
 .bn-group[open] > summary::after { content: "▾"; }

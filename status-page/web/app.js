@@ -296,7 +296,7 @@
         if (now.has(id)) continue;
         const a = bell.prevInfo.get(id) || {};
         ui.firstSeen.delete(id);
-        ui.cleared = [{ id, host: a.host, text: a.text, at }, ...ui.cleared.filter((c) => c.id !== id)].slice(0, 5);
+        ui.cleared = [{ id, host: a.host, text: a.text, role: a.role, at }, ...ui.cleared.filter((c) => c.id !== id)].slice(0, 5);
       }
       ui.cleared = ui.cleared.filter((c) => !now.has(c.id));
     }
@@ -309,8 +309,10 @@
     if (ui.firstSeen.has(a.id)) return `<span class="bn-time">appeared ${esc(hhmm(ui.firstSeen.get(a.id)))} (while you were watching)</span>`;
     return "";
   }
+  // which instance an instance alert is about (two MPIO rows on one host are otherwise identical), whenever its role is known
+  const roleTag = (a) => (a.role ? ` <span class="bn-role">(${esc(a.role)})</span>` : "");
   const noteItem = (a) => `<button type="button" class="bn-item ${esc(a.level)}${a.seen ? "" : " unseen"}" data-nid="${esc(a.id)}">
-      <i class="bn-lvl" aria-hidden="true"></i><span class="bn-body"><span class="bn-line"><b>${esc(a.host)}</b> ${esc(a.text)}</span>${noteTime(a)}</span>
+      <i class="bn-lvl" aria-hidden="true"></i><span class="bn-body"><span class="bn-line"><b>${esc(a.host)}</b> ${esc(a.text)}${roleTag(a)}</span>${noteTime(a)}</span>
       ${a.seen ? "" : `<i class="bn-new" title="new"><span class="sr">new</span></i>`}</button>`;
   function noteGroup(g) {
     const what = `${g.label} on ${g.hosts} hosts${g.count !== g.hosts ? ` · ${g.count} alerts` : ""}`;
@@ -352,7 +354,7 @@
         : `<div class="bn-clear">Nothing needs attention.</div>`}
       ${setup ? `<h4>Setting up</h4><div class="bn-list">${setup}</div>` : ""}
       ${ui.cleared.length ? `<h4>Cleared while you were watching</h4><ul class="bn-cleared">${ui.cleared.map((c) =>
-        `<li><b>${esc(c.host)}</b> ${esc(c.text)} <span class="dim">${esc(hhmm(c.at))}</span></li>`).join("")}</ul>` : ""}
+        `<li><b>${esc(c.host)}</b> ${esc(c.text)}${roleTag(c)} <span class="dim">${esc(hhmm(c.at))}</span></li>`).join("")}</ul>` : ""}
       </div>`;
     if (html === bell.html) return;
     const panel = $("#bell-panel");

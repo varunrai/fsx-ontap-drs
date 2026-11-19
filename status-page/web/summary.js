@@ -41,6 +41,7 @@
     const alerts = [], setup = [];
     for (const h of (d && d.hosts) || []) {
       const key = h.key || h.hostname;
+      const roleOf = new Map((h.instances || []).map((i) => [i.instanceId, i.role]));
       if (h.readiness && ["syncing", "onboarding"].includes(h.readiness.state)) setup.push({ host: h.hostname, key, state: h.readiness.state });
       for (const a of h.alerts || []) {
         const kind = a.kind || "other";
@@ -51,7 +52,9 @@
         if (kind === "lag") text = text.replace(/(\d+)s$/, (m, sec) => { const c = coarse(Number(sec)); return c === "<1m" ? c : `~${c}`; });
         const ref = a.kind ? (a.ref == null ? null : a.ref) : text;
         const id = `${key}|${kind}|${ref ?? ""}`;
-        alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
+        // the role of the instance an instance alert is about, so two same-kind rows on one host can be told apart
+        const role = a.kind && kind !== "readiness" && ref != null ? roleOf.get(ref) || null : null;
+        alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, role, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
       }
     }
     const lvl = (x) => (x === "crit" ? 0 : 1);
