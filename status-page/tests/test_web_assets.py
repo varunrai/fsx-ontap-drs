@@ -60,6 +60,31 @@ class PathColoursTest(unittest.TestCase):
         self.assertEqual(len({m.group(1).strip() for m in patterns.values()}), 3)
 
 
+class TypeScaleTest(unittest.TestCase):
+    def rules(self):
+        css = re.sub(r"/\*.*?\*/", "", read("style.css"), flags=re.S)
+        return [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)]
+
+    def test_no_text_under_11px_outside_the_diagram(self):
+        """Diagram (svg) text scales with the viewBox; everything else is real screen size and must stay readable."""
+        small = []
+        for sel, body in self.rules():
+            if sel.lstrip().startswith("svg") or sel.startswith("@"):
+                continue
+            for m in re.finditer(r"font(?:-size)?\s*:\s*(?:[a-z0-9 ]*?\s)?(\d+(?:\.\d+)?)px", body):
+                if float(m.group(1)) < 11:
+                    small.append((sel, m.group(1)))
+        self.assertEqual(small, [])
+
+    def test_no_uppercase_labels(self):
+        self.assertNotIn("text-transform: uppercase", read("style.css"))
+        self.assertNotIn("text-transform:uppercase", read("style.css"))
+
+    def test_headline_numbers_are_large(self):
+        css = read("style.css")
+        self.assertRegex(css, r"\.tile \.v\s*\{[^}]*font:\s*700 2[4-9]px")
+
+
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
