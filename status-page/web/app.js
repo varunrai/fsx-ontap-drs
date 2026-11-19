@@ -7,7 +7,7 @@
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
   const LIVE_MS = 10000, DEMO_MS = 1000;
-  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
+  const ui = { drv: { mode: "windows", sel: null }, selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
   const hk = (h) => h.key || h.hostname;
   const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
@@ -266,7 +266,9 @@
     b.classList.toggle("show", !!html);
   }
 
+  let cur = null;  // the payload being rendered (the diagram helpers below read volumes from it)
   function render(d) {
+    cur = d;
     $("#mode").className = `pill ${d.source === "demo" ? "demo" : "live"}`;
     $("#mode").textContent = d.source === "demo" ? "DEMO" : "LIVE";
     const fss = fileSystemsOf(d);
@@ -651,10 +653,24 @@
   const diskRows = (inst) => Math.max(1, Math.ceil((inst.luns || []).length / TILE_COLS));
   const cardH = (inst) => 114 + diskRows(inst) * ROW_H + 20;
 
+  // The drives an instance should carry are its host's production drives: a drill or recovery instance that is missing one
+  // shows it as a gap, which a plain list of what did attach cannot.
+  function expectedDrives(d, inst) {
+    const host = (d.hosts || []).find((h) => h.instances.includes(inst));
+    if (!host) return [];
+    const names = new Set(host.volumes || []), fsIds = fsIdsOf(host, d);  // the host record lists its volumes (a prod volume has no owner field)
+    return (d.volumes || []).filter((v) => v.kind === "prod" && names.has(v.name) && (!v.fsId || fsIds.includes(v.fsId)))
+      .flatMap((v) => (v.luns || []).map((l) => ({ letter: l.letter, label: l.label, lun: l.lun, volume: v.name })));
+  }
+  const driveModel = (d, inst) => Drives.model(inst, expectedDrives(d, inst), d.volumes, Date.now(), ui.drv.mode);
+
   function diskStrip(inst, x, y) {
     const luns = inst.luns || [];
     const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
-    const head = `<text x="${x}" y="${y}" font-size="9" class="t-dim" letter-spacing=".5">${luns.length} DATA DISK${luns.length === 1 ? "" : "S"} · ${gib(total)}</text>
+    const dm = cur ? driveModel(cur, inst) : { expected: 0, attached: luns.length, missingState: null };
+    const gap = dm.expected > dm.attached;
+    const headText = gap ? `${dm.attached} OF ${dm.expected} DATA DISKS${dm.missingState === "pending" ? " · ATTACHING" : ""}` : `${luns.length} DATA DISK${luns.length === 1 ? "" : "S"} · ${gib(total)}`;
+    const head = `<text x="${x}" y="${y}" font-size="9" class="${gap ? (dm.missingState === "pending" ? "attaching" : "gap-crit") : "t-dim"}" letter-spacing=".5">${headText}</text>
       <text x="${x + CARD_W - 20}" y="${y}" font-size="10" text-anchor="end" class="disk-more">⧉</text>`;
     const tiles = luns.map((l, i) => {
       const tx = x + (i % TILE_COLS) * TILE, ty = y + 5 + Math.floor(i / TILE_COLS) * ROW_H;
@@ -688,7 +704,7 @@
       <text x="${x + 10}" y="${y + 51}" font-size="9.5" class="t-dim">${esc(inst.instanceId)}</text>
       <text x="${x + 10}" y="${y + 64}" font-size="9" class="t-dim">${esc(fit(shortIqn(inst.iqn), 32))}<title>${esc(inst.iqn || "")}</title></text>
       ${ebs ? `${cylinder(x + 17, y + 82, 7, 13, "ebs")}<text x="${x + 30}" y="${y + 85}" font-size="9.5">EBS C: ${ebs.sizeGiB ?? ""} GiB ${esc(ebs.type || "")}${inst.ebs.length > 1 ? ` +${inst.ebs.length - 1}` : ""}</text>` : ""}
-      ${(inst.luns || []).length ? diskStrip(inst, x + 10, y + 106)
+      ${(inst.luns || []).length || (cur && live(inst) && !inst.fenced && driveModel(cur, inst).expected) ? diskStrip(inst, x + 10, y + 106)
         : live(inst) ? `<text x="${x + 10}" y="${y + 112}" font-size="9" class="${attaching ? "attaching" : "t-dim"}">${attaching ? "⏳ post-launch running…" : "no FSxN data disks"}</text>` : ""}
       ${m.exp && live(inst) && !inst.fenced ? `<rect class="badge" x="${x + w - 62}" y="${y + h - 16}" width="58" height="14" rx="7"/>
         <circle class="${badgeCls}" cx="${x + w - 54}" cy="${y + h - 9}" r="3"/>
@@ -828,27 +844,61 @@
   }
 
   // ------------------------------------------------------------ floating detail panel
-  const tip = { key: null, pinned: false, x: 0, y: 0 };
+  const tip = { key: null, pinned: false, x: 0, y: 0, anchor: null, html: "", timer: 0 };
   const tipEl = $("#tip");
   const bar = (f) => `<div class="tbar ${level(f.pct)} ${f.src === "ontap" ? "est" : ""}"><span style="width:${Math.min(100, f.pct * 100).toFixed(1)}%"></span></div>`;
 
+  // ---- instance drive panel: a tile map for many drives, a compact table for a few, always with the same controls
+  const dpReads = {};  // readout HTML per drive key, so hovering a tile updates the readout line without redrawing the panel
+  const DP_MEASURE = { windows: "Windows", storage: "Storage" };
+  const dpPct = (p) => `${Math.round(p * 100)}%`;
+  const dpName = (t) => (t.letter ? `${t.letter}:` : "•");
+  function dpReadout(t, mode) {
+    if (t.missing) return `<b>${esc(dpName(t))}</b> ${esc(t.label || "")} <span class="dim mono">${esc(t.short || "")}</span> · not attached`;
+    const win = t.fsSizeGiB ? `${dpPct(t.winPct)} <span class="dim">${gib(t.fsUsedGiB)} of ${gib(t.fsSizeGiB)}</span>` : `<span class="dim">no guest report</span>`;
+    return `<b>${esc(dpName(t))}</b> ${esc(t.label || "—")} <span class="dim mono">${esc(t.short)}</span>${t.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}
+      · ${gib(t.sizeGiB)} · Windows ${win} · Storage ${dpPct(t.ontapPct)} <span class="dim">${gib(t.usedGiB)} written</span>`;
+  }
+  function dpTile(t, instId, role) {
+    const sel = ui.drv.sel === `${instId}|${t.key}`, k = esc(t.key);
+    if (t.missing) return `<button type="button" class="dt miss ${esc(t.state)} ${sel ? "on" : ""}" data-drive="${k}" aria-label="${esc(`${dpName(t)} not attached`)}"><i></i><span>${esc(t.letter || "•")}</span></button>`;
+    return `<button type="button" class="dt ${esc(role)} ${t.level} ${t.kind === "clone" ? "clone" : ""} ${t.src === "ontap" ? "est" : ""} ${sel ? "on" : ""}" data-drive="${k}"
+      aria-label="${esc(`${dpName(t)} ${t.label || ""}, ${dpPct(t.pct)} full`)}"><i style="height:${Math.max(2, Math.round(t.pct * 100))}%"></i><span>${esc(t.letter || "•")}</span></button>`;
+  }
   function instTip(d, inst) {
-    const luns = inst.luns || [];
-    const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
-    const reported = luns.some((l) => l.fsSizeGiB);
-    const rows = luns.map((l) => {
-      const f = fullness(l);
-      return `<tr><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",").join(": ") + ":" : "?")}</span></td>
-        <td>${esc(l.label || "—")}</td>
-        <td class="mono">${esc(l.volume)}<span class="dim">/${esc(l.lun.split("/").pop())}</span>${l.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}</td>
-        <td class="num">${gib(l.sizeGiB)}</td>
-        <td class="fullcol">${bar(f)}<span class="dim">${(f.pct * 100).toFixed(0)}%${l.fsSizeGiB ? ` · ${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}` : " (ONTAP)"}</span></td>
-        <td class="num dim">${gib(l.usedGiB)}</td></tr>`;
-    }).join("");
-    return `<div class="tip-h"><b>${esc(inst.name || inst.instanceId)}</b><span class="chip role-${inst.role}">${esc(inst.role)}</span><span class="dim mono">${esc(inst.instanceId)}</span></div>
-      <div class="tip-sub">${luns.length} data disk${luns.length === 1 ? "" : "s"} · ${gib(total)} · IQN <span class="mono">${esc(shortIqn(inst.iqn))}</span><br>
-      ${reported ? `drive letters reported by the guest ${ago(inst.diskReportAt)} ago` : "⚠ no guest disk report yet: letters unknown, fill shows ONTAP usage"}</div>
-      <table class="tip-t"><thead><tr><th>Drive</th><th>Label</th><th>LUN</th><th>Size</th><th>Allocated (NTFS)</th><th>Written (ONTAP)</th></tr></thead><tbody>${rows}</tbody></table>${LAYERS}`;
+    const m = driveModel(d, inst), role = inst.role, instId = inst.instanceId;
+    const state = m.missingState;
+    for (const t of m.missing) t.state = state;
+    for (const key of Object.keys(dpReads)) delete dpReads[key];
+    [...m.tiles, ...m.missing].forEach((t) => { dpReads[t.key] = dpReadout(t, m.mode); });
+    const sel = ui.drv.sel && ui.drv.sel.startsWith(`${instId}|`) ? ui.drv.sel.slice(instId.length + 1) : null;
+    const gap = m.expected > m.attached;
+    const fresh = !m.report.has ? `<span class="fresh warn" title="No guest disk report yet: drive letters are unknown and the fill shows ONTAP usage">No guest report</span>`
+      : `<span class="fresh ${m.report.stale ? "warn" : ""}" title="${m.report.stale ? "The guest report refreshes every 30 minutes; letters and Windows usage may be out of date" : "When the guest last reported its disks"}">Reported ${dur(m.report.ageMin * 60)} ago</span>`;
+    const seg = `<span class="seg" role="group" aria-label="What the fill measures">${Object.entries(DP_MEASURE).map(([k, v]) => `<button type="button" data-mode="${k}" aria-pressed="${m.mode === k}"
+      title="${k === "windows" ? "Space the Windows file system has allocated (the guest's view)" : "Blocks ONTAP has actually written to the thin LUN (what the FSxN volume consumes)"}">${v}</button>`).join("")}</span>`;
+    const over = m.over.length ? `<div class="dp-over" title="Over 75% is amber, over 90% is red">${m.over.map((t) => `<button type="button" class="ov ${t.level}" data-pick="${esc(t.key)}">${esc(dpName(t))} ${dpPct(t.pct)}</button>`).join("")}</div>` : "";
+    let body;
+    if (m.layout === "map") {
+      const vol = (name) => (d.volumes || []).find((v) => v.name === name) || (d.volumes || []).find((v) => v.parent === name);
+      body = `<div class="dp-map" role="group" aria-label="Drives by volume">${m.groups.map((g) => {
+        const v = vol(g.name), vp = v && v.sizeGiB ? Math.min(100, ((v.usedGiB || 0) / v.sizeGiB) * 100) : null;
+        return `<div class="dp-grp"><div class="dp-gh"><b class="mono">${esc(g.name)}</b><span class="dim">${g.count === g.tiles.length ? `${g.count} drive${g.count === 1 ? "" : "s"} · ${gib(g.sizeGiB)}` : `${g.count} of ${g.tiles.length} drives`}</span>${vp == null ? "" : `<span class="gbar" title="Volume ${Math.round(vp)}% full"><i style="width:${vp}%"></i></span>`}</div>
+          <div class="dp-tiles">${g.tiles.map((t) => dpTile(t, instId, role)).join("")}</div></div>`;
+      }).join("")}</div>`;
+    } else {
+      const rows = [...m.tiles, ...m.missing].map((t) => t.missing
+        ? `<tr class="miss ${esc(state)}" data-drive="${esc(t.key)}"><td><span class="drv">${esc(dpName(t))}</span></td><td>${esc(t.label || "—")}</td><td class="mono dim">${esc(t.short || "")}</td><td class="dim">not attached</td></tr>`
+        : `<tr data-drive="${esc(t.key)}" class="${sel === t.key ? "on" : ""}"><td><span class="drv ${t.level}">${esc(dpName(t))}</span></td><td>${esc(t.label || "—")}${t.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}</td>
+          <td class="mono dim">${esc(t.short)}</td><td class="fullcol"><div class="tbar ${t.level} ${t.src === "ontap" ? "est" : ""}"><span style="width:${Math.round(t.pct * 100)}%"></span></div>
+          <span class="dim">${t.src === "ontap" ? `${gib(t.usedGiB)} of ${gib(t.sizeGiB)}` : `${gib(t.fsUsedGiB)} of ${gib(t.fsSizeGiB)}`}</span></td></tr>`).join("");
+      body = `<table class="tip-t dp-table"><thead><tr><th>Drive</th><th>Label</th><th>LUN</th><th>${m.mode === "storage" ? "Written" : "Used"}</th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    const read = sel && dpReads[sel] ? dpReads[sel] : "";
+    return `<div class="dp" data-inst="${esc(instId)}"><div class="tip-h"><b>${esc(inst.name || instId)}</b><span class="chip role-${esc(role)}">${esc(role)}</span><span class="dim mono">${esc(instId)}</span>
+        ${tip.pinned ? `<button type="button" class="dp-x" aria-label="Close drive panel">✕</button>` : ""}</div>
+      <div class="dp-sum"><span class="cnt ${gap ? (state === "pending" ? "pend" : "bad") : ""}">${gap ? `${m.attached} of ${m.expected} drives` : `${m.attached} drive${m.attached === 1 ? "" : "s"} · ${gib(m.totalGiB)}`}</span>${fresh}${seg}</div>
+      ${over}${body}<div class="dp-read" aria-live="polite">${read}</div></div>`;
   }
 
   function volTip(d, v) {
@@ -873,50 +923,121 @@
     const d = ui.data;
     const [kind, id, fsId] = key.split("|");
     let html = "";
+    tip.anchor = null;
     if (d && kind === "inst") {
       const inst = (d.hosts || []).flatMap((h) => h.instances).find((i) => i.instanceId === id);
       if (inst) html = instTip(d, inst);
+      // the drive panel sits beside the instance card, never over it
+      const card = document.querySelector(`svg g.inst[data-k="inst-${CSS.escape(id)}"] rect.card`);
+      if (card) tip.anchor = card.getBoundingClientRect();
     } else if (d && kind === "vol") {
       const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
       if (v) html = volTip(d, v);
     }
     if (!html) return hideTip();
     tip.key = key;
-    tipEl.innerHTML = html + `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`;
+    const full = html + (kind === "inst" && tip.pinned ? "" : `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`);
     tipEl.classList.add("show");
     tipEl.classList.toggle("pinned", tip.pinned);
+    tipEl.classList.toggle("live", kind === "inst");  // the drive panel has controls, so it takes the pointer
+    if (tip.html !== full) {  // redraw only on change: a refresh must not reset scroll position or keyboard focus
+      const had = tipEl.contains(document.activeElement) ? document.activeElement.dataset.drive || document.activeElement.dataset.mode : null, keep = tipEl.scrollTop;
+      tipEl.innerHTML = full;
+      tip.html = full;
+      tipEl.scrollTop = keep;
+      if (had) (tipEl.querySelector(`[data-drive="${CSS.escape(had)}"]`) || tipEl.querySelector(`[data-mode="${CSS.escape(had)}"]`))?.focus();
+    }
     placeTip();
   }
   function placeTip() {
     const r = tipEl.getBoundingClientRect(), pad = 14;
-    let x = tip.x + pad, y = tip.y + pad;
-    if (x + r.width > innerWidth - 8) x = Math.max(8, tip.x - r.width - pad);
-    if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+    let x, y;
+    if (tip.anchor) {  // beside the card: right of it, else left; top-aligned with it and kept on screen
+      const a = tip.anchor, gap = 26;  // clear of the card's security-group outline
+      x = a.right + gap;
+      if (x + r.width > innerWidth - 8) x = Math.max(8, a.left - r.width - gap);
+      y = Math.min(Math.max(8, a.top - 12), Math.max(8, innerHeight - r.height - 8));
+    } else {
+      x = tip.x + pad; y = tip.y + pad;
+      if (x + r.width > innerWidth - 8) x = Math.max(8, tip.x - r.width - pad);
+      if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+    }
     tipEl.style.left = `${x}px`;
     tipEl.style.top = `${y}px`;
   }
-  function hideTip() { tip.key = null; tip.pinned = false; tipEl.classList.remove("show", "pinned"); }
+  function hideTip() { clearTimeout(tip.timer); tip.key = null; tip.pinned = false; tip.html = ""; tipEl.classList.remove("show", "pinned", "live"); }
+  const redrawTip = () => { tip.html = ""; if (tip.key) showTip(tip.key); };
+  const dpPick = (key, focus) => {
+    const instId = tip.key.split("|")[1];
+    ui.drv.sel = `${instId}|${key}`;
+    redrawTip();
+    if (focus) tipEl.querySelector(`[data-drive="${CSS.escape(key)}"]`)?.focus();
+  };
 
   document.addEventListener("mousemove", (e) => {
     if (tip.pinned) return;
+    if (e.target.closest?.("#tip")) { clearTimeout(tip.timer); return; }  // the drive panel can be entered
     const t = e.target.closest?.("[data-tip]");
-    if (!t) { if (tip.key) hideTip(); return; }
+    if (!t) {
+      if (tip.key && !tip.timer) tip.timer = setTimeout(() => { tip.timer = 0; if (!tip.pinned) hideTip(); }, 250);  // a short grace to cross the gap to the panel
+      return;
+    }
+    clearTimeout(tip.timer); tip.timer = 0;
     tip.x = e.clientX; tip.y = e.clientY;
     if (tip.key !== t.dataset.tip) showTip(t.dataset.tip); else placeTip();
   });
   document.addEventListener("click", (e) => {
-    if (e.target.closest("#tip")) return;
+    const inTip = e.target.closest("#tip");
+    if (inTip) {  // the drive panel's own controls
+      const x = e.target.closest(".dp-x"), mode = e.target.closest("[data-mode]"), pick = e.target.closest("[data-pick]"), drive = e.target.closest("[data-drive]");
+      if (x) return hideTip();
+      if (mode) { ui.drv.mode = mode.dataset.mode; redrawTip(); tipEl.querySelector(`[data-mode="${mode.dataset.mode}"]`)?.focus(); return; }
+      if (pick) return dpPick(pick.dataset.pick, true);
+      if (drive) { tip.pinned = true; return dpPick(drive.dataset.drive, true); }
+      if (tip.key?.startsWith("inst|")) { tip.pinned = true; redrawTip(); }  // any click in the panel pins it
+      return;
+    }
     const t = e.target.closest("[data-tip]");
     if (!t) return hideTip();
     tip.pinned = !(tip.pinned && tip.key === t.dataset.tip);
     tip.x = e.clientX; tip.y = e.clientY;
     tip.pinned ? showTip(t.dataset.tip) : hideTip();
+    if (tip.pinned) redrawTip();  // the pinned panel carries a close button
+  });
+  // hovering a drive reads its details into the line under the map, without redrawing the panel
+  tipEl.addEventListener("mouseover", (e) => {
+    const t = e.target.closest("[data-drive]"), line = tipEl.querySelector(".dp-read");
+    if (t && line && dpReads[t.dataset.drive]) line.innerHTML = dpReads[t.dataset.drive];
+  });
+  tipEl.addEventListener("mouseout", (e) => {
+    const line = tipEl.querySelector(".dp-read"), instId = tip.key?.split("|")[1], sel = ui.drv.sel?.startsWith(`${instId}|`) ? ui.drv.sel.slice(instId.length + 1) : null;
+    if (line && e.target.closest("[data-drive]") && !e.relatedTarget?.closest?.("[data-drive]")) line.innerHTML = sel && dpReads[sel] ? dpReads[sel] : "";
+  });
+  // arrow keys move between drives (nearest tile in the next row for up/down)
+  tipEl.addEventListener("keydown", (e) => {
+    const k = e.key;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(k)) return;
+    const cur = e.target.closest?.(".dt"), all = [...tipEl.querySelectorAll(".dt")];
+    if (!cur) return;
+    e.preventDefault();
+    const i = all.indexOf(cur), r = cur.getBoundingClientRect();
+    let next = k === "ArrowLeft" ? all[i - 1] : k === "ArrowRight" ? all[i + 1] : k === "Home" ? all[0] : k === "End" ? all[all.length - 1] : null;
+    if (!next) {
+      const dir = k === "ArrowDown" ? 1 : -1, cx = r.left + r.width / 2;
+      const rows = all.filter((t) => (t.getBoundingClientRect().top - r.top) * dir > 4);
+      const nearestRow = rows.length ? rows.reduce((m, t) => (Math.abs(t.getBoundingClientRect().top - r.top) < Math.abs(m.getBoundingClientRect().top - r.top) ? t : m)) : null;
+      if (nearestRow) {
+        const top = nearestRow.getBoundingClientRect().top;
+        next = rows.filter((t) => Math.abs(t.getBoundingClientRect().top - top) < 4).reduce((m, t) => (Math.abs(t.getBoundingClientRect().left + 14 - cx) < Math.abs(m.getBoundingClientRect().left + 14 - cx) ? t : m));
+      }
+    }
+    if (next) { next.focus(); const line = tipEl.querySelector(".dp-read"); if (line && dpReads[next.dataset.drive]) line.innerHTML = dpReads[next.dataset.drive]; }
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hideTip();
     if (e.key === "Enter" && e.target.dataset?.tip) {
       const r = e.target.getBoundingClientRect();
-      tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip);
+      tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip); redrawTip();
     }
   });
 

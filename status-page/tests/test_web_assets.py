@@ -15,6 +15,15 @@ def read(name):
         return f.read()
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class ScriptsParseTest(unittest.TestCase):
+    def test_every_script_is_valid_javascript(self):
+        """A duplicate declaration or a stray brace stops the whole page; no browser is needed to catch it."""
+        for name in ("app.js", "demo.js", "summary.js", "drives.js"):
+            out = subprocess.run(["node", "--check", os.path.join(WEB, name)], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, f"{name}: {out.stderr}")
+
+
 class HiddenViewsTest(unittest.TestCase):
     def test_id_display_rules_cannot_override_the_hidden_attribute(self):
         """#106: `#view-readiness { display: flex }` beats `main[hidden] { display: none }` (an id outranks an
@@ -45,6 +54,29 @@ class StateStripTest(unittest.TestCase):
         js = read("app.js")
         self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
         self.assertNotIn("class=\"sb-text\"", js)
+
+
+class DrivePanelTest(unittest.TestCase):
+    def test_the_panel_uses_the_drive_model_and_has_its_controls(self):
+        html, js, css = read("index.html"), read("app.js"), read("style.css")
+        self.assertLess(html.index("drives.js"), html.index("app.js"))
+        for needle in ("Drives.model", "expectedDrives", 'aria-pressed="${m.mode === k}"', "data-pick", 'aria-label="Close drive panel"',
+                       "ArrowDown", "tip.anchor", "tip.html !== full", "dpReads"):
+            self.assertIn(needle, js)
+        for sel in (".dt.miss.missing", ".dt.miss.pending", ".dp-over", ".seg", ".fresh.warn", "#tip.live"):
+            self.assertIn(sel, css)
+
+    def test_the_card_strip_counts_attached_against_expected(self):
+        js = read("app.js")
+        self.assertIn("DATA DISKS", js[js.index("function diskStrip"):js.index("function card(")])
+        self.assertIn("OF ${dm.expected}", js)
+
+    def test_prod_volumes_are_found_through_the_host_record_not_an_owner_field(self):
+        """Prod volumes carry no `host` (only clones do), so the expected drives come from host.volumes."""
+        js = read("app.js")
+        body = js[js.index("function expectedDrives"):js.index("const driveModel")]
+        self.assertIn("host.volumes", body)
+        self.assertNotIn("v.host ===", body)
 
 
 class PathColoursTest(unittest.TestCase):
@@ -116,8 +148,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=24", html)
-        self.assertIn("summary.js?v=24", html)
+            self.assertIn(f"{name}?v=25", html)
+        self.assertIn("summary.js?v=25", html)
         self.assertNotIn("?v=23", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):

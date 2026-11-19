@@ -244,6 +244,7 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
   font-size: 12px; pointer-events: none; animation: tipin .15s ease-out; }
 #tip.show { display: block; }
 #tip.pinned { pointer-events: auto; border-color: var(--cyan); }
+#tip.live { pointer-events: auto; }
 @keyframes tipin { from { opacity: 0; transform: translateY(4px); } }
 .tip-h { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .tip-h .chip { margin: 0; }
@@ -444,3 +445,46 @@ svg .other-vols { font-style: italic; }
 #rd-all > summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 4px; }
 #rd-all[open] > summary { margin-bottom: 10px; }
 .tile svg[data-spark] { cursor: crosshair; }
+
+/* ------------------------------------------------ instance drive panel */
+svg .gap-crit { fill: var(--red); }
+.dp { min-width: min(500px, 88vw); }
+.dp .tip-h { align-items: center; }
+.dp-x { margin-left: auto; background: none; border: 0; color: var(--dim); font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.dp-x:hover, .dp-x:focus-visible { color: var(--text); outline: 2px solid var(--cyan); }
+.dp-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 8px 0 10px; font-size: 13px; }
+.dp-sum .cnt { font-weight: 600; } .dp-sum .cnt.bad { color: var(--red); } .dp-sum .cnt.pend { color: var(--amber); }
+.fresh { color: var(--dim); font-size: 12.5px; } .fresh.warn { color: var(--amber); }
+.seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 99px; overflow: hidden; }
+.seg button { background: transparent; color: var(--dim); border: 0; padding: 3px 12px; font: 600 12.5px var(--sans); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: #22d3ee1f; color: var(--text); }
+.seg button:hover, .seg button:focus-visible { color: var(--text); outline: none; background: #22d3ee14; }
+.dp-over { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ov { font: 600 12.5px var(--mono); padding: 2px 10px; border-radius: 99px; cursor: pointer; background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+.ov.warn { border-color: #fbbf2488; color: var(--amber); } .ov.crit { border-color: #f8717199; color: var(--red); background: #f8717114; }
+.ov:hover, .ov:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.dp-grp + .dp-grp { margin-top: 10px; }
+.dp-gh { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 12.5px; }
+.gbar { width: 56px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-left: auto; }
+.gbar i { display: block; height: 100%; background: #5b7aa6; }
+.dp-tiles { display: flex; flex-wrap: wrap; gap: 5px; }
+.dt { --rc: var(--source); --rcf: #4f8cf070; --fill: var(--rcf); position: relative; width: 32px; height: 36px; padding: 0; border-radius: 6px; cursor: pointer;
+  background: #060d1a; border: 1px solid var(--rc); overflow: hidden; color: #fff; font: 700 13px var(--mono); }
+.dt.drill { --rc: var(--drill); --rcf: #d65db170; } .dt.recovery { --rc: var(--recovery); --rcf: #dc6d3270; }
+.dt.warn { --fill: #fbbf24bb; } .dt.crit { --fill: #f87171cc; }
+.dt.clone { border-style: dashed; }
+.dt i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--fill); }
+.dt.est i { opacity: .6; }
+.dt span { position: relative; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.dt:hover, .dt.on, .dt:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.dt.miss { background: transparent; border: 1px dashed var(--dim); color: var(--dim); }
+.dt.miss.missing { border-color: var(--red); color: var(--red); background: #f8717110; }
+.dt.miss.pending { animation: blink 1.4s infinite; }
+.dp-read { min-height: 22px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
+.dp-read:empty { border-top-color: transparent; }
+.dp-table td, .dp-table th { vertical-align: middle; }
+.dp-table tbody tr { cursor: pointer; } .dp-table tr.on { background: #22d3ee14; }
+.dp-table tr.miss td { border-bottom-style: dashed; color: var(--dim); } .dp-table tr.miss.missing td { color: var(--red); }
+@media (prefers-reduced-motion: reduce) { .dt.miss.pending { animation: none; } }
+.dp-table td, .dp-table th { white-space: normal; } .dp-table .fullcol { min-width: 0; }
+.dp-read { overflow-wrap: anywhere; }

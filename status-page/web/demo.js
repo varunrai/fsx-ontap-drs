@@ -368,7 +368,9 @@ window.Demo = (() => {
       hosts.APP01 = ["protected", steady("APP01"), rep("APP01")];
       volumes = volumes.concat(clones("SQL01", 75 * 3600));
       const sqlWf = { executionId: "demo-sql", status: "Success", started: iso(75 * 3600), steps: STEPS.map((name) => ({ name, status: "Success" })) };
-      hosts.SQL01 = ["drill", [...steady("SQL01"), drillInst("SQL01", fsxn, sqlWf)], rep("SQL01", { lagSeconds: 420 + t * 4 })];
+      const sqlDrill = drillInst("SQL01", fsxn, sqlWf);
+      sqlDrill.luns = sqlDrill.luns.filter((l) => l.letter !== "T");  // one drive did not attach: the drive panel shows the gap
+      hosts.SQL01 = ["drill", [...steady("SQL01"), sqlDrill], rep("SQL01", { lagSeconds: 420 + t * 4 })];
       const fd = drillInst("FILE01", fsxn, 60, { failAt: "VerifySessions" });
       volumes = volumes.concat(clones("FILE01", 50)); // kept until teardown for investigation
       // FILE01 source lost 1 of 4 sessions to node 01: partial MPIO degradation (3/4)

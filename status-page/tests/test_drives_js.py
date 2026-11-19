@@ -1,0 +1,146 @@
+"""Unit tests for web/drives.js (pure logic behind the instance drive panel)."""
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+DRIVES = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web", "drives.js"))
+
+
+def run(expr):
+    script = "const D=require(process.argv[1]);console.log(JSON.stringify(%s))" % expr
+    out = subprocess.run(["node", "-e", script, DRIVES], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def lun(letter, vol="share", used=50, size=300, fs=True, kind="prod", label=None, n=0):
+    fields = "lun:'%s/lun%d',volume:'%s',kind:'%s',letter:'%s',label:'%s',sizeGiB:%s,usedGiB:%s" % (
+        vol, n, vol, kind, letter, label or ("L" + letter), size, used)
+    if fs:
+        fields += ",fsSizeGiB:%s,fsUsedGiB:%s" % (size - 1, used)
+    return "{%s}" % fields
+
+
+def inst(luns, **kw):
+    base = {"state": "'running'", "fenced": "false", "role": "'source'", "production": "true", "diskReportAt": "null"}
+    base.update({k: v for k, v in kw.items()})
+    return "{%s,luns:[%s]}" % (",".join("%s:%s" % kv for kv in base.items()), ",".join(luns))
+
+
+def expected(*letters, vol="share"):
+    return "[%s]" % ",".join("{letter:'%s',label:'L%s',lun:'%s/lun%d',volume:'%s'}" % (l, l, vol, i, vol) for i, l in enumerate(letters))
+
+
+NOW = "Date.parse('2026-11-19T12:00:00Z')"
+AT = lambda mins: "'%s'" % __import__("datetime").datetime(2026, 11, 19, 12, 0, 0, tzinfo=__import__("datetime").timezone.utc).__sub__(
+    __import__("datetime").timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class LayoutTest(unittest.TestCase):
+    def test_six_or_fewer_drives_get_a_table_more_get_the_map(self):
+        for n, want in ((1, "table"), (6, "table"), (7, "map"), (22, "map")):
+            luns = [lun(chr(68 + i), n=i) for i in range(n)]
+            got = run("D.model(%s,[],[],%s,'windows')" % (inst(luns), NOW))
+            self.assertEqual(got["layout"], want, n)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class GroupingTest(unittest.TestCase):
+    def test_groups_by_volume_in_letter_order_and_clones_group_under_their_parent(self):
+        luns = [lun("E", vol="drl_x_share", kind="clone", n=1), lun("D", vol="drl_x_share", kind="clone", n=0), lun("O", vol="drl_x_arch", kind="clone", n=0)]
+        vols = "[{name:'drl_x_share',parent:'share'},{name:'drl_x_arch',parent:'arch'}]"
+        got = run("D.model(%s,[],%s,%s,'windows')" % (inst(luns), vols, NOW))
+        self.assertEqual([(g["name"], [t["letter"] for t in g["tiles"]]) for g in got["groups"]], [("share", ["D", "E"]), ("arch", ["O"])])
+
+    def test_the_short_lun_path_is_the_parent_volume_and_lun_name(self):
+        """A clone's volume name is long (drl_<instance>_<volume>); the panel shows <volume>/lunN so a row fits."""
+        luns = ["{lun:'/vol/drl_x_share/lun7',volume:'drl_x_share',kind:'clone',letter:'D',label:'A',sizeGiB:10,usedGiB:1}"]
+        got = run("D.model(%s,[],[{name:'drl_x_share',parent:'share'}],%s,'windows')" % (inst(luns), NOW))
+        self.assertEqual(got["tiles"][0]["short"], "share/lun7")
+
+    def test_a_drive_with_no_letter_is_kept_and_sorted_last(self):
+        luns = [lun("", n=0, label="X"), lun("D", n=1)]
+        got = run("D.model(%s,[],[],%s,'windows')" % (inst(luns), NOW))
+        self.assertEqual([t["letter"] for t in got["tiles"]], ["D", ""])
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class MeasureTest(unittest.TestCase):
+    def test_thresholds_are_75_warn_and_90_crit_and_over_is_worst_first(self):
+        # fsSize = size - 1 = 299, so used 224 -> 74.9%, 225 -> 75.3%, 270 -> 90.3%, 290 -> 97%
+        luns = [lun("D", used=224, n=0), lun("E", used=225, n=1), lun("F", used=270, n=2), lun("G", used=290, n=3), lun("H", used=10, n=4)]
+        got = run("D.model(%s,[],[],%s,'windows')" % (inst(luns), NOW))
+        self.assertEqual({t["letter"]: t["level"] for t in got["tiles"]}, {"D": "ok", "E": "warn", "F": "crit", "G": "crit", "H": "ok"})
+        self.assertEqual([o["letter"] for o in got["over"]], ["G", "F", "E"])
+
+    def test_the_switch_changes_which_measure_drives_the_fill(self):
+        # NTFS 10% full, but ONTAP has 95% of the LUN written (a thin LUN that was filled once, then cleaned up)
+        l = "{lun:'v/lun0',volume:'v',kind:'prod',letter:'D',label:'X',sizeGiB:100,usedGiB:95,fsSizeGiB:99,fsUsedGiB:10}"
+        win = run("D.model(%s,[],[],%s,'windows')" % (inst([l]), NOW))["tiles"][0]
+        sto = run("D.model(%s,[],[],%s,'storage')" % (inst([l]), NOW))["tiles"][0]
+        self.assertAlmostEqual(win["pct"], 10 / 99, places=3)
+        self.assertEqual(win["level"], "ok")
+        self.assertAlmostEqual(sto["pct"], 0.95, places=3)
+        self.assertEqual(sto["level"], "crit")
+
+    def test_without_a_guest_report_windows_falls_back_to_ontap_and_says_so(self):
+        l = "{lun:'v/lun0',volume:'v',kind:'prod',letter:'',label:'',sizeGiB:100,usedGiB:60}"
+        got = run("D.model(%s,[],[],%s,'windows')" % (inst([l]), NOW))
+        self.assertEqual(got["tiles"][0]["src"], "ontap")
+        self.assertAlmostEqual(got["tiles"][0]["pct"], 0.6, places=3)
+        self.assertFalse(got["report"]["has"])
+
+    def test_zero_size_never_divides_by_zero(self):
+        l = "{lun:'v/lun0',volume:'v',kind:'prod',letter:'D',label:'',sizeGiB:0,usedGiB:0}"
+        t = run("D.model(%s,[],[],%s,'windows')" % (inst([l]), NOW))["tiles"][0]
+        self.assertEqual(t["pct"], 0)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class MissingDrivesTest(unittest.TestCase):
+    def test_a_drive_that_did_not_come_back_is_a_missing_tile_and_the_count_says_so(self):
+        luns = [lun(chr(68 + i), n=i) for i in range(20)]
+        exp = expected(*[chr(68 + i) for i in range(22)])
+        got = run("D.model(%s,%s,[],%s,'windows')" % (inst(luns, role="'recovery'"), exp, NOW))
+        self.assertEqual((got["attached"], got["expected"]), (20, 22))
+        self.assertEqual([m["letter"] for m in got["missing"]], ["X", "Y"])
+        self.assertEqual(got["missingState"], "missing")  # nothing is attaching, so this is a problem
+
+    def test_while_the_post_launch_run_is_attaching_missing_is_pending_not_a_problem(self):
+        got = run("D.model(%s,%s,[],%s,'windows')" % (inst([], role="'drill'", workflow="{status:'InProgress'}"), expected("D", "E"), NOW))
+        self.assertEqual((got["attached"], got["expected"], got["missingState"]), (0, 2, "pending"))
+
+    def test_a_fenced_or_stopped_instance_is_not_expected_to_have_drives(self):
+        for kw in ({"fenced": "true"}, {"state": "'stopped'"}):
+            got = run("D.model(%s,%s,[],%s,'windows')" % (inst([], **kw), expected("D", "E"), NOW))
+            self.assertEqual((got["expected"], got["missing"]), (0, []), kw)
+
+    def test_everything_attached_means_no_missing(self):
+        got = run("D.model(%s,%s,[],%s,'windows')" % (inst([lun("D", n=0), lun("E", n=1)]), expected("D", "E"), NOW))
+        self.assertEqual((got["attached"], got["expected"], got["missing"], got["missingState"]), (2, 2, [], None))
+
+    def test_matching_falls_back_to_label_then_lun_when_there_is_no_letter(self):
+        got = run("D.model(%s,[{letter:'',label:'DATA',lun:'a/lun0',volume:'a'}],[],%s,'windows')"
+                  % (inst(["{lun:'b/lun0',volume:'b',kind:'clone',letter:'',label:'DATA',sizeGiB:10,usedGiB:1}"]), NOW))
+        self.assertEqual(got["missing"], [])
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class FreshnessTest(unittest.TestCase):
+    """The guest report is published by an SSM association every 30 minutes (docs/architecture.md): two missed cycles is stale."""
+
+    def test_fresh_stale_and_absent(self):
+        for at, want in ((AT(4), (True, False)), (AT(59), (True, False)), (AT(61), (True, True)), ("null", (False, False))):
+            got = run("D.model(%s,[],[],%s,'windows')" % (inst([lun("D")], diskReportAt=at), NOW))["report"]
+            self.assertEqual((got["has"], got["stale"]), want, at)
+
+    def test_age_in_minutes(self):
+        got = run("D.model(%s,[],[],%s,'windows')" % (inst([lun("D")], diskReportAt=AT(4)), NOW))["report"]
+        self.assertEqual(got["ageMin"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

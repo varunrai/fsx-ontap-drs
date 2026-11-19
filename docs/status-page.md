@@ -17,7 +17,11 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   path is red), the FSxN HA pair, production volumes with their drill
   FlexClones and QoS, DRS replication, and a fenced source greyed out.
 - **Data disks:** a tile per LUN with drive letter and NTFS usage, kept separate from the ONTAP written space shown
-  per FSxN volume.
+  per FSxN volume. Hovering or clicking an instance opens its drive panel beside the card: a tile map grouped by FSxN
+  volume for many drives (a compact table for six or fewer), the drives over 75% (amber) or 90% (red) listed worst
+  first, a Windows | Storage switch for what the fill measures (space the guest has allocated, or blocks ONTAP has
+  written), and how old the guest report is (amber after an hour: it refreshes every 30 minutes). On a drill or
+  recovery instance, a drive that did not come back shows as a dashed gap and the count reads "20 of 22 drives".
 - **The post-launch pipeline** step by step, an **FSxN panel** (capacity, throughput, IOPS, latency, endpoints,
   clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
 - **Several file systems:** one orchestrator deployment per file system, shown together and grouped ([below](#several-file-systems)).
