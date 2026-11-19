@@ -10,10 +10,11 @@ const el = (name) => store[name] || (store[name] = new Proxy({ innerHTML: "", te
   addEventListener: listen, querySelectorAll: () => [], querySelector: () => el("x"), setAttribute() {}, getBoundingClientRect: () => ({}), contains: () => false, checked: false, value: "" },
   { get: (t, k) => (k in t ? t[k] : typeof k === "symbol" ? undefined : () => el("fn")), set: (t, k, v) => { t[k] = v; return true; } }));
 const doc = { getElementById: (s) => el("#" + s), createElement: () => el("c"), querySelector: (s) => el(s), querySelectorAll: () => [], _l: {}, addEventListener: listen, body: { dataset: {} }, activeElement: null, contains: () => false };
-const urls = [];
+const urls = [], rootProps = {};
+doc.documentElement = { style: { setProperty: (k, v) => { rootProps[k] = v; } } };
 let tick = null;
 const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState: (st, t, url) => urls.push(url) }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
-  setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, addEventListener() {} };
+  setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, _l: {}, addEventListener: listen };
 ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
 // keep the payload app.js rendered (wrapped before app.js loads), to check the bell against it
 let last = null, fixed = null;
@@ -140,6 +141,16 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     if (!pulsed('#rd-detail [data-check="launchTemplate"]')) failures.push("deep link (readiness): the check row was not pulsed");
     ctx.location.hash = "";
   } catch (e) { failures.push(`deep links: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: on a phone the panel's height comes from the real header height (it wraps taller), kept in --hdr-h
+  try {
+    if (rootProps["--hdr-h"] !== undefined) failures.push(`header height: set to ${rootProps["--hdr-h"]} from a header with no size`);
+    el("header").getBoundingClientRect = () => ({ height: 96.4 });
+    await tick();
+    if (rootProps["--hdr-h"] !== "96px") failures.push(`header height: --hdr-h is ${JSON.stringify(rootProps["--hdr-h"])}, expected "96px"`);
+    el("header").getBoundingClientRect = () => ({ height: 131 });
+    (ctx._l.resize || []).forEach((fn) => fn({}));
+    if (rootProps["--hdr-h"] !== "131px") failures.push(`header height: a resize left --hdr-h at ${JSON.stringify(rootProps["--hdr-h"])}`);
+  } catch (e) { failures.push(`header height: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();

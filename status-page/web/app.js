@@ -377,6 +377,16 @@
     if (on && fromKeys) panel.querySelector("button, summary, a[href], [tabindex]:not([tabindex='-1'])")?.focus();
   }
   const bellIsOpen = () => !$("#bell-panel").hidden;
+  // On a phone the header wraps taller than one row, so the panel's height comes from its measured height (CSS --hdr-h);
+  // set on load, on resize and on every render (the header's content changes). Guarded for the node smoke harness.
+  let hdrH = null;
+  function syncHeaderHeight() {
+    const h = Math.round($("header")?.getBoundingClientRect?.().height);
+    if (!(h > 0) || h === hdrH || !document.documentElement?.style?.setProperty) return;
+    hdrH = h;
+    document.documentElement.style.setProperty("--hdr-h", `${h}px`);
+  }
+  window.addEventListener("resize", syncHeaderHeight);
 
   // The pulse remembers its selector: a poll can redraw the pulsed element mid-animation (the readiness detail is rebuilt
   // every poll), and the new element then carries on where the old one was, via a negative animation delay.
@@ -489,6 +499,7 @@
     renderBell(d);
     ui.data = d;
     keepPulse();
+    syncHeaderHeight();
     if (tip.key) showTip(tip.key);
   }
 

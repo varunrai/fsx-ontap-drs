@@ -100,6 +100,18 @@ class BellPanelTest(unittest.TestCase):
         self.assertIn('typeof matchMedia === "function"', js)  # guarded: no matchMedia in the node smoke harness
         self.assertNotIn('behavior: "smooth"', js)  # every scroll goes through the reduced-motion check
 
+    def test_phone_panel_height_follows_the_real_header(self):
+        """#137: the header wraps taller on a phone; the panel's height uses its measured height (--hdr-h) and dvh,
+        with a vh rule first for browsers without dvh."""
+        css, js = read("style.css"), read("app.js")
+        phone = css[css.index("@media (max-width: 600px)", css.index(".bell-panel")):]
+        phone = phone[:phone.index("\n}")]
+        vh = phone.index("max-height: calc(100vh - var(--hdr-h, 70px) - 16px)")
+        self.assertLess(vh, phone.index("max-height: calc(100dvh - var(--hdr-h, 70px) - 16px)"))
+        self.assertNotIn("100vh - 70px", css)
+        self.assertIn('"--hdr-h"', js)
+        self.assertIn('addEventListener("resize"', js)
+
     def test_deep_links_share_the_host_card_click_path(self):
         """#137: a deep link updates ?host= and reopens the host's file-system panels exactly like a host-card click,
         through one function, keeping the tab in the URL; the spot pulse has keyframes no later rule can replace."""

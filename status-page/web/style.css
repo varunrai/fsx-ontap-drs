@@ -119,7 +119,9 @@ svg g.pulse > rect.card { animation: cardpulse 1.5s ease-out; animation-delay: i
 }
 @media (max-width: 600px) {
   .bell-wrap { position: static; }
-  .bell-panel { left: 0; right: 0; width: auto; top: 100%; border-radius: 0 0 10px 10px; border-left: 0; border-right: 0; max-height: calc(100vh - 70px); }
+  /* --hdr-h: the header's measured height (app.js), as it wraps on a phone; dvh where supported, vh before it as the fallback */
+  .bell-panel { left: 0; right: 0; width: auto; top: 100%; border-radius: 0 0 10px 10px; border-left: 0; border-right: 0;
+    max-height: calc(100vh - var(--hdr-h, 70px) - 16px); max-height: calc(100dvh - var(--hdr-h, 70px) - 16px); }
 }
 
 /* ------------------------------------------------ layout */
