@@ -203,7 +203,7 @@
         <span class="meta">${esc(h.productionInstanceId || "")}</span></div>
       <div class="rd-progress">${progressLine(r.progress)}</div>
       <div class="rd-stepper">${stages}</div>
-      <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check">${glyph(c.status)}
+      <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check" data-check="${esc(c.id)}">${glyph(c.status)}
           <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}${progressBar(c.progress)}</span>
           ${c.fix && !["pass", "na", "pending", "running"].includes(c.status) ? `<div class="fix"><code>${esc(c.fix)}</code>
             <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`;
@@ -371,28 +371,56 @@
   }
   const bellIsOpen = () => !$("#bell-panel").hidden;
 
-  function pulse(el) {
+  // The pulse remembers its selector: a poll can redraw the pulsed element mid-animation (the readiness detail is rebuilt
+  // every poll), and the new element then carries on where the old one was, via a negative animation delay.
+  const PULSE_MS = 1500, pulsing = { sel: null, at: 0 };
+  function pulse(sel) {
+    const el = $(sel);
     if (!el) return;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
+    pulsing.sel = sel;
+    pulsing.at = Date.now();
+    markPulse(el, 0);
+  }
+  function markPulse(el, elapsed) {
     el.classList.remove("pulse");
     void el.getBoundingClientRect();  // restart the animation when the same element pulses twice
+    el.style.animationDelay = elapsed ? `-${elapsed}ms` : "";
     el.classList.add("pulse");
     clearTimeout(el._pulse);
-    el._pulse = setTimeout(() => el.classList.remove("pulse"), 1500);
+    el._pulse = setTimeout(() => el.classList.remove("pulse"), PULSE_MS - elapsed);
+  }
+  function keepPulse() {
+    if (!pulsing.sel) return;
+    const elapsed = Date.now() - pulsing.at, el = elapsed < PULSE_MS ? $(pulsing.sel) : null;
+    if (elapsed >= PULSE_MS) pulsing.sel = null;
+    else if (el && !el.classList.contains("pulse")) markPulse(el, elapsed);
+  }
+  // Where a deep link lands: the exact spot when it is drawn (the instance in the diagram, the check row in the readiness
+  // detail), else the panel that shows the problem. Lag and clones have no finer spot than their panel.
+  const INSTANCE_KINDS = ["mpio", "postlaunch", "fenced"];
+  function alertSpot(entry, t) {
+    const spot = t.view === "readiness"
+      ? (entry.kind === "readiness" && entry.ref ? `#rd-detail [data-check="${CSS.escape(entry.ref)}"]` : null)
+      : (INSTANCE_KINDS.includes(entry.kind) && entry.ref ? `#arch [data-k="inst-${CSS.escape(entry.ref)}"]` : null);
+    const panel = t.view === "readiness" ? "#rd-detail" : FOCUS_EL[t.focus] || "#arch";
+    return spot && $(spot) ? spot : panel;
   }
 
-  // Deep link: the alert's tab, its host selected, the panel that shows the problem scrolled into view and pulsed.
+  // Deep link: like a host-card click (selectHost: ?host=, its file systems' panels open again), on the alert's tab, then
+  // the spot that shows the problem scrolled into view and pulsed.
   function openAlert(entry) {
     const t = entry.target || { view: "status", focus: "instance" };
     bellOpen(false);
     if (entry.id) saveSeen([...loadSeen(), entry.id]);
     const want = t.view === "readiness" ? "readiness" : "status";
     if (view() !== want) location.hash = `#${want}`;
-    if (t.view === "readiness") ui.rdSelected = entry.key; else ui.selected = entry.key;
+    if (t.view === "readiness") ui.rdSelected = entry.key;
+    selectHost(entry.key, ui.data);
     applyView();
     bell.html = "";  // the seen state changed
     if (ui.data) render(ui.data);
-    pulse($(t.view === "readiness" ? "#rd-detail" : FOCUS_EL[t.focus] || "#arch"));
+    pulse(alertSpot(entry, t));
   }
 
   $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen()); });
@@ -453,6 +481,7 @@
     renderStateBar(d);
     renderBell(d);
     ui.data = d;
+    keepPulse();
     if (tip.key) showTip(tip.key);
   }
 
@@ -571,16 +600,21 @@
       if (ui.data) render(ui.data);
     }));
     document.querySelectorAll(".host").forEach((el) => el.addEventListener("click", () => {
-      ui.selected = el.dataset.host;
-      ui.sig = "";
-      const picked = findHost(ui.data?.hosts || hosts, ui.selected);
-      if (picked) fsIdsOf(picked, d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
-      const p = new URLSearchParams(location.search);
-      p.set("host", ui.selected);
-      history.replaceState(null, "", `?${p}`);
+      selectHost(el.dataset.host, d);
       if (ui.data) render(ui.data);  // show the selection now, even while a slow poll is in flight
       tick();
     }));
+  }
+  // Pick a host the way a host-card click does (a bell deep link too): its file systems' panels and groups open again, and
+  // ?host= records it. The tab (#readiness) stays in the URL: a deep link may have just switched to it.
+  function selectHost(key, d) {
+    ui.selected = key;
+    ui.sig = "";
+    const picked = findHost(ui.data?.hosts || d?.hosts || [], key);
+    if (picked) fsIdsOf(picked, ui.data || d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
+    const p = new URLSearchParams(location.search);
+    p.set("host", key);
+    history.replaceState(null, "", `?${p}${location.hash}`);
   }
 
   // ------------------------------------------------------------ diagram

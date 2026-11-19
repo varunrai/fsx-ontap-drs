@@ -3,12 +3,16 @@
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const WEB = path.join(__dirname, "..", "web");
 const store = {};
-const el = (name) => store[name] || (store[name] = new Proxy({ innerHTML: "", textContent: "", hidden: false, dataset: {}, style: {}, className: "", classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-  addEventListener() {}, querySelectorAll: () => [], querySelector: () => el("x"), setAttribute() {}, getBoundingClientRect: () => ({}), contains: () => false, checked: false, value: "" },
+// each element keeps its classes and listeners, so a test can dispatch a click to a handler and see what it marked
+const classes = () => { const s = new Set(); return { add: (c) => s.add(c), remove: (c) => s.delete(c), toggle() {}, contains: (c) => s.has(c) }; };
+function listen(type, fn) { (this._l[type] || (this._l[type] = [])).push(fn); }
+const el = (name) => store[name] || (store[name] = new Proxy({ innerHTML: "", textContent: "", hidden: false, dataset: {}, style: {}, className: "", classList: classes(), _l: {},
+  addEventListener: listen, querySelectorAll: () => [], querySelector: () => el("x"), setAttribute() {}, getBoundingClientRect: () => ({}), contains: () => false, checked: false, value: "" },
   { get: (t, k) => (k in t ? t[k] : typeof k === "symbol" ? undefined : () => el("fn")), set: (t, k, v) => { t[k] = v; return true; } }));
-const doc = { getElementById: (s) => el("#" + s), createElement: () => el("c"), querySelector: (s) => el(s), querySelectorAll: () => [], addEventListener() {}, body: { dataset: {} }, activeElement: null, contains: () => false };
+const doc = { getElementById: (s) => el("#" + s), createElement: () => el("c"), querySelector: (s) => el(s), querySelectorAll: () => [], _l: {}, addEventListener: listen, body: { dataset: {} }, activeElement: null, contains: () => false };
+const urls = [];
 let tick = null;
-const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState() {} }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
+const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState: (st, t, url) => urls.push(url) }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
   setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, addEventListener() {} };
 ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
 // keep the payload app.js rendered (wrapped before app.js loads), to check the bell against it
@@ -87,6 +91,33 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     if (bar.innerHTML !== `<span class="sr-only">${healthy}</span>` || healthy === ctx.Summary.stateLine(JSON.parse(base)).text) failures.push(`status region: did not follow a changed sentence (${JSON.stringify(bar.innerHTML)})`);
     fixed = null;
   } catch (e) { failures.push(`status region: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: a deep link from the bell behaves like a host-card click (?host= updated, the tab kept in the URL) and pulses the
+  // exact spot when there is one: the instance in the diagram, the check row in the readiness detail.
+  try {
+    const clickNote = (id) => store["#bell-panel"]._l.click.forEach((fn) => fn({ target: { closest: () => ({ dataset: { nid: id }, getAttribute: () => null }) } }));
+    const pulsed = (sel) => store[sel] && store[sel].classList.contains("pulse");
+    const noteOf = (kind, ref) => ctx.Summary.notifications(last, []).items.flatMap((i) => (i.type === "group" ? i.members : [i])).find((a) => a.kind === kind && (ref === undefined || a.ref === ref));
+    ctx.location.hash = "";
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const mp = noteOf("mpio", "i-0eeeeeeeeeeeeeeee");
+    clickNote(mp.id);
+    const u1 = urls[urls.length - 1] || "";
+    if (!/[?&]host=SQL01(&|#|$)/.test(u1)) failures.push(`deep link (mpio): the URL ${JSON.stringify(u1)} does not select SQL01`);
+    if (!pulsed('#arch [data-k="inst-i-0eeeeeeeeeeeeeeee"]')) failures.push("deep link (mpio): the drill instance in the diagram was not pulsed");
+    clickNote(noteOf("lag").id);
+    if (!pulsed("#flow")) failures.push("deep link (lag): the replication panel was not pulsed");
+    ctx.Demo.set("fleet");
+    await tick();
+    const rd = noteOf("readiness", "launchTemplate");
+    clickNote(rd.id);
+    const u2 = urls[urls.length - 1] || "";
+    if (ctx.location.hash !== "#readiness") failures.push(`deep link (readiness): the hash is ${JSON.stringify(ctx.location.hash)}`);
+    if (!u2.includes(`host=${encodeURIComponent(rd.key)}`) || !u2.endsWith("#readiness")) failures.push(`deep link (readiness): the URL ${JSON.stringify(u2)} lost the host or the tab`);
+    if (!pulsed('#rd-detail [data-check="launchTemplate"]')) failures.push("deep link (readiness): the check row was not pulsed");
+    ctx.location.hash = "";
+  } catch (e) { failures.push(`deep links: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();

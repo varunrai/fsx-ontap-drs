@@ -89,6 +89,22 @@ class BellPanelTest(unittest.TestCase):
         self.assertNotIn(".contains(e.target)", handler)
 
 
+    def test_deep_links_share_the_host_card_click_path(self):
+        """#137: a deep link updates ?host= and reopens the host's file-system panels exactly like a host-card click,
+        through one function, keeping the tab in the URL; the spot pulse has keyframes no later rule can replace."""
+        js, css = read("app.js"), read("style.css")
+        open_alert = js[js.index("function openAlert"):js.index("$(\"#bell\")?.addEventListener")]
+        self.assertIn("selectHost(entry.key", open_alert)
+        cards = js[js.index('querySelectorAll(".host").forEach'):js.index("function selectHost")]
+        self.assertIn("selectHost(el.dataset.host", cards)
+        body = js[js.index("function selectHost"):js.index("// ----", js.index("function selectHost"))]
+        for needle in ("ui.fsCollapsed.delete(id)", "delete ui.fsOpen[id]", 'p.set("host"', "${location.hash}"):
+            self.assertIn(needle, body)
+        self.assertIn('data-check="${esc(c.id)}"', js)
+        self.assertRegex(css, r"\.pulse\s*\{[^}]*animation\s*:\s*spotpulse")
+        self.assertEqual(len(re.findall(r"@keyframes spotpulse\b", css)), 1)
+
+
 class DrivePanelTest(unittest.TestCase):
     def test_the_panel_uses_the_drive_model_and_has_its_controls(self):
         html, js, css = read("index.html"), read("app.js"), read("style.css")

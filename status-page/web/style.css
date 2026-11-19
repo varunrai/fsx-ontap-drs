@@ -105,9 +105,17 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 .tab-dot.crit { background: var(--red); }
 .tab-dot[hidden] { display: none; }
 /* a deep link's landing spot */
-.pulse { animation: pulse 1.5s ease-out; }
-@keyframes pulse { 0%, 60% { outline: 2px solid var(--cyan); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 8px; } }
-@media (prefers-reduced-motion: reduce) { .pulse { animation: none; outline: 2px solid var(--cyan); outline-offset: 2px; } }
+/* its own keyframes name: the pipeline's later `@keyframes pulse` (a box-shadow ring) would otherwise replace these */
+.pulse { animation: spotpulse 1.5s ease-out; }
+@keyframes spotpulse { 0%, 60% { outline: 2px solid var(--cyan); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 8px; } }
+/* an instance in the diagram (an svg group, which draws no outline): its card's border lights up instead */
+svg g.pulse { animation: none; }
+svg g.pulse > rect.card { animation: cardpulse 1.5s ease-out; animation-delay: inherit; }
+@keyframes cardpulse { 0%, 60% { stroke: var(--cyan); stroke-width: 4px; } }
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; outline: 2px solid var(--cyan); outline-offset: 2px; }
+  svg g.pulse > rect.card { animation: none; stroke: var(--cyan); stroke-width: 4px; }
+}
 @media (max-width: 600px) {
   .bell-wrap { position: static; }
   .bell-panel { left: 0; right: 0; width: auto; top: 100%; border-radius: 0 0 10px 10px; border-left: 0; border-right: 0; max-height: calc(100vh - 70px); }
