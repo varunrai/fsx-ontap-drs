@@ -63,7 +63,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | Drill / recovery instances | `drs describe-recovery-instances` |
 | Events | `drs describe-jobs` (read for 31 days for the last-drill check; the feed shows 24 h), SSM Automation executions (24 h) |
 | Onboarding progress | SSM `get-parameters-by-path <prefix>/onboarding` (written by `onboard.sh`) |
-| Launch settings (readiness) | per source server: `drs get-launch-configuration`, `drs list-launch-actions`, `ec2 describe-launch-template-versions --versions $Default`; cached 300 s (`--readiness-ttl`) |
+| Launch settings (readiness) | per source server: `drs get-launch-configuration`, `drs get-replication-configuration`, `drs list-launch-actions`, `ec2 describe-launch-template-versions --versions $Default`; cached 300 s (`--readiness-ttl`) |
 | Instance state, AZ, IPs, SGs, EBS | `ec2 describe-instances`, `describe-volumes` |
 | FSxN capacity, throughput, AZs | `fsx describe-file-systems`, `ec2 describe-subnets`, CloudWatch `AWS/FSx` (`Data*Bytes/Operations/OperationTime`, `StorageUsed`) |
 | Drive letters, labels, NTFS size/free per LUN | Guest disk report in SSM `<prefix>/disks/<instance-id>` (see below) |
@@ -92,7 +92,7 @@ The pipeline and post-launch alerts only consider DRS-launched (drill/recovery) 
 A failing source does not blank the page: it appears in the red "Partial data" banner. Results are cached for 15 s (`--ttl`), and the page polls every 10 s.
 
 ### IAM for the operator running `server.py`
-`drs:Describe*`, `drs:GetLaunchConfiguration`, `drs:ListLaunchActions`, `ssm:GetParametersByPath` (host records, disk reports and onboarding progress), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
+`drs:Describe*`, `drs:GetLaunchConfiguration`, `drs:GetReplicationConfiguration`, `drs:ListLaunchActions`, `ssm:GetParametersByPath` (host records, disk reports and onboarding progress), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
 
 > ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills. For a wider audience use the hosted page, whose role has no `lambda:Invoke*` (see [Hosting](#hosting) and S-1); the local server always invokes the orchestrator with the operator's credentials.
 

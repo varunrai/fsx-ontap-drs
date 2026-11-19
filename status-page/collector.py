@@ -190,7 +190,7 @@ def _automations(cli, cfg, now):
 class ReadinessFetcher:
     """Per-source-server launch settings for the readiness checks, cached separately from the page's short TTL.
 
-    `get(ids)` returns {"bySource": {sid: {"launchConfig", "launchActions", "launchTemplate"}}, "errors": [...]}.
+    `get(ids)` returns {"bySource": {sid: {"launchConfig", "launchActions", "launchTemplate", "replicationConfig"}}, "errors": [...]}.
     The whole result is reused for `ttl` seconds unless the set of source server ids changes. A failing read
     leaves only that value None and adds "readiness <sid> <op>: <message>" to errors.
     """
@@ -221,6 +221,7 @@ class ReadinessFetcher:
 
         def one(sid):
             lc = read(sid, "drs", "get-launch-configuration", "--source-server-id", sid)
+            rc = read(sid, "drs", "get-replication-configuration", "--source-server-id", sid)
             actions = read(sid, "drs", "list-launch-actions", "--resource-id", sid)
             tpl = None
             if lc and lc.get("ec2LaunchTemplateID"):
@@ -228,7 +229,7 @@ class ReadinessFetcher:
                            lc["ec2LaunchTemplateID"], "--versions", "$Default")
                 tpl = ((res or {}).get("LaunchTemplateVersions") or [{}])[0].get("LaunchTemplateData") if res else None
             return sid, {"launchConfig": lc, "launchActions": (actions or {}).get("items") if actions else None,
-                         "launchTemplate": tpl}
+                         "launchTemplate": tpl, "replicationConfig": rc}
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
             by_source = dict(pool.map(one, ids))
@@ -747,7 +748,8 @@ def build_status(raw, cfg, now=None):
             "record": None if host.upper() in stubs else rec, "sourceServer": ss,
             "productionInstance": ec2_by_id.get(prod_id),
             "launchConfig": settings.get("launchConfig"), "launchActions": settings.get("launchActions"),
-            "launchTemplate": settings.get("launchTemplate"), "drillJobs": raw.get("jobs") or [],
+            "launchTemplate": settings.get("launchTemplate"), "replicationConfig": settings.get("replicationConfig"),
+            "drillJobs": raw.get("jobs") or [],
             "unknown": {k for k in ("launchConfig", "launchActions", "launchTemplate")
                         if sid_failed and settings.get(k) is None},
         }

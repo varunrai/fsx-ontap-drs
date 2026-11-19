@@ -21,7 +21,7 @@ unit-tested only.
 | <a id="g-01"></a>G-01 | The DR instance logs in to **production** LUNs (the replica carries the source's iSCSI config) | Isolated SG at launch, reboot while isolated, unique IQN, `verify_sessions` gate (lab, 5 drills in 2 accounts; the early incident is [L-17](#l-17)/[L-18](#l-18)) | [#22](https://github.com/varunrai/fsx-ontap-drs/issues/22) |
 | <a id="g-02"></a>G-02 | No fencing of the old source | Fail closed unless `allowFenceStop`; IQN rotation ([T-19](#t-19)) | [#81](https://github.com/varunrai/fsx-ontap-drs/issues/81) |
 | <a id="g-03"></a>G-03 | Same IQN on source and DR instance | Drill IQN, recovery IQN rotation ([T-05](#t-05), [T-19b](#t-19)) | |
-| <a id="g-04"></a>G-04 | DRS replicates the iSCSI disks | Agent `--devices \\?\PhysicalDrive<n>`: one disk ([T-02](#t-02)) | |
+| <a id="g-04"></a>G-04 | DRS replicates the iSCSI disks | Agent `--devices \\?\PhysicalDrive<n>`: one disk ([T-02](#t-02)). That choice is made only at install: with `autoReplicateNewDisks` on, disks attached later are adopted too, so it is turned off per source server ([L-36](#l-36)) | |
 | <a id="g-05"></a>G-05 | Wrong drill/recovery detection | Mode from `isDrill` plus `initiatedBy`, re-derived per step, fail closed ([T-06](#t-06)) | |
 | <a id="g-06"></a>G-06 | Applications start before LUNs | Services restarted after attach ([T-07](#t-07)) | Decide per workload |
 | <a id="g-07"></a>G-07 | Reachability of iSCSI, ONTAP management and SSM from the DR AZ | Route-table and NAT design ([T-08](#t-08)) | [#26](https://github.com/varunrai/fsx-ontap-drs/issues/26) ([L-3](#l-3), [L-33](#l-33)) |
@@ -135,6 +135,7 @@ Each was fixed or documented. Lessons for operators are also in the [lab guide](
 | <a id="l-33"></a>L-33 | **High.** With AZ-A cut off the Lambda could not reach the ONTAP management endpoint, which lives in FSxN's active AZ. ONTAP GETs now wait up to 150 s; writes never retry. If FSxN has not failed over, re-run the post-launch action after it has |
 | <a id="l-34"></a>L-34 | ONTAP keeps a partitioned but running host's sessions for ~12 min. Afterwards a recovery rotates the IQN without stopping it; stop the old source afterwards (the status page warns) |
 | <a id="l-35"></a>L-35 | `terraform apply -target=<lambda>` also applied its dependency, the FSx file system, and reverted a manual throughput change. Make manual changes through variables |
+| <a id="l-36"></a>L-36 | **High.** The agent's `--devices` is evaluated once, at install. With `autoReplicateNewDisks` on (the DRS default, also on the account template) the agent adopted 20 iSCSI LUNs that were mounted afterwards: 21 replicated disks, replication `STALLED`, a DRS staging volume per LUN. With it off for the source server, DRS did not adopt a newly mounted drive in 14 minutes; with it on, DRS adopted the 20 drives within about 7. Reinstalling the agent boot-disk-only restored a single disk ([L-23](#l-23)). The opposite control (turn it back on and watch the new drive get adopted) was not run on the same instance. `onboard.sh` and `install-drs-agent.sh` now run `update-replication-configuration --no-auto-replicate-new-disks`, the lab template sets `auto_replicate_new_disks = false`, and the readiness DRS agent check warns while it is on ([#131](https://github.com/varunrai/fsx-ontap-drs/issues/131)) |
 
 ## 5. Post-refactor re-validation (2026-11)
 

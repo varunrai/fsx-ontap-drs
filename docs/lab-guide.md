@@ -105,6 +105,23 @@ LUNs never move, so failback is a recovery in the other direction:
    production subnet (`LAUNCH_SUBNET_ID=<prod subnet> scripts/configure-drs.sh`) and start a recovery.
 4. The post-launch action fences the AZ-B instance and rotates the IQN again. If that instance still has iSCSI sessions the fence is a stop, so `allowFenceStop` must be true.
 
+## Adding a LUN to a protected host
+
+"Boot disk only" is chosen when the agent is installed, and DRS adopts any disk attached later unless
+`autoReplicateNewDisks` is off ([L-36](validation/evidence.md#l-36)). `onboard.sh` turns it off per source server; the lab
+template (`manage_drs_replication_template = true`) is created with it off, but an account template you created yourself may
+still have it on. Before you add a LUN to a host that is already onboarded, check:
+
+```bash
+aws drs get-replication-configuration --source-server-id <id> --query autoReplicateNewDisks   # must print false
+scripts/onboard.sh ...        # rerun it (or: aws drs update-replication-configuration --source-server-id <id> --no-auto-replicate-new-disks)
+```
+
+After mounting the new LUN, confirm DRS still replicates one disk: the status page **Onboarding & readiness** tab shows the DRS
+agent check as `pass` (it warns while the setting is on, and is `crit` if extra disks already replicate). If a disk was adopted,
+`scripts/install-drs-agent.sh <instance> <host>` reinstalls the agent boot-disk-only and restores one disk. The DRS staging volumes
+and snapshots made for the adopted disks can stay behind: look for them before you leave the lab up.
+
 ## Tear it down
 
 ```bash

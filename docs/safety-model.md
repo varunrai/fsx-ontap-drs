@@ -22,7 +22,7 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 | Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
 Also: drill clones are capped by a QoS policy so a drill cannot starve production ([G-08](validation/evidence.md#g-08)), and the DRS agent
-replicates only the boot disk ([G-04](validation/evidence.md#g-04)).
+replicates only the boot disk and does not adopt disks attached later: `autoReplicateNewDisks` is off per source server ([G-04](validation/evidence.md#g-04), [L-36](validation/evidence.md#l-36)).
 
 ## Mode detection
 

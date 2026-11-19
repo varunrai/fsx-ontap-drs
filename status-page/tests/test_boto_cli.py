@@ -56,7 +56,8 @@ def cli_for(session, **kw):
 class BotoCliTest(unittest.TestCase):
     def test_readiness_ops(self):
         drs = FakeClient(pages={"list_launch_actions": [{"items": [{"name": "a"}]}, {"items": [{"name": "b"}]}]},
-                         responses={"get_launch_configuration": {"postLaunchEnabled": True}})
+                         responses={"get_launch_configuration": {"postLaunchEnabled": True},
+                                    "get_replication_configuration": {"autoReplicateNewDisks": False}})
         ec2 = FakeClient(responses={"describe_launch_template_versions": {"LaunchTemplateVersions": [{"VersionNumber": 2}]}})
         cli = cli_for(FakeSession(drs=drs, ec2=ec2))
         self.assertEqual(cli.call("drs", "get-launch-configuration", "--source-server-id", "s-1"), {"postLaunchEnabled": True})
@@ -66,6 +67,8 @@ class BotoCliTest(unittest.TestCase):
         self.assertEqual(drs.calls[1], ("list_launch_actions", {"resourceId": "s-1"}, "paginate"))
         self.assertEqual(ec2.calls[0], ("describe_launch_template_versions",
                                         {"LaunchTemplateId": "lt-1", "Versions": ["$Default"]}, "call"))
+        self.assertEqual(cli.call("drs", "get-replication-configuration", "--source-server-id", "s-1"), {"autoReplicateNewDisks": False})
+        self.assertEqual(drs.calls[-1], ("get_replication_configuration", {"sourceServerID": "s-1"}, "call"))
         with self.assertRaises(RuntimeError):
             cli.call("drs", "get-launch-configuration", "--resource-id", "s-1")
 
@@ -265,7 +268,8 @@ class OntapGetTest(unittest.TestCase):
                                   "describe_recovery_instances": [{"items": []}],
                                   "describe_jobs": [{"items": []}],
                                   "list_launch_actions": [{"items": []}]},
-                           responses={"get_launch_configuration": {"postLaunchEnabled": True}}),
+                           responses={"get_launch_configuration": {"postLaunchEnabled": True},
+                                      "get_replication_configuration": {"autoReplicateNewDisks": False}}),
             fsx=FakeClient(responses={"describe_file_systems": {"FileSystems": [{"FileSystemId": "fs-fake"}]}}),
             cloudwatch=empty("get_metric_data", "MetricDataResults"),
             ec2=FakeClient(pages={"describe_instances": [{"Reservations": []}],

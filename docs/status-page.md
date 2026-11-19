@@ -137,7 +137,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 | Check | Pass | Warn | Crit |
 |---|---|---|---|
 | Preflight | the last `onboard.sh` preflight passed | it passed with warnings | it failed |
-| DRS agent | exactly one replicated disk (the boot disk) | no replicated disk reported yet | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
+| DRS agent | exactly one replicated disk (the boot disk) and `autoReplicateNewDisks` off | no replicated disk reported yet, or `autoReplicateNewDisks` on (a LUN added later would be copied; the fix is `aws drs update-replication-configuration --no-auto-replicate-new-disks`, [L-36](validation/evidence.md#l-36)) | no source server, or more than one disk (the LUNs would replicate, [G-04](validation/evidence.md#g-04)) |
 | Replication | `CONTINUOUS` | lag over 300 s, or a paused or unknown state | `STALLED` or `DISCONNECTED` |
 | Fencing tag | `drs-fsxn:host` on the production instance matches the host | | missing or different: a recovery cannot stop the old source as a fence |
 | Host record | exists and names the right instance | | missing or naming another instance |
@@ -308,7 +308,7 @@ Not tested: behaviour during an FSxN failover, timing on large clusters, and oth
 The status role is read-only, and `scripts/tests/test_status_page_iam.sh` guards its action list: DRS describe
 calls, `ssm:GetParametersByPath` (under the parameter prefix and `/<status_discovery_name_prefix>*`), SSM Automation describe and get calls, EC2
 describe calls for instances, volumes and subnets, the readiness reads `drs:GetLaunchConfiguration`,
-`drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`,
+`drs:GetReplicationConfiguration`, `drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`,
 `tag:GetResources` (discovery of other deployments) and `secretsmanager:GetSecretValue` on the status secret plus
 `status_discovery_secret_arns` only. It also carries the AWS-managed
 `AWSLambdaVPCAccessExecutionRole`. It has no `lambda:Invoke*`, so the hosted page cannot run any orchestrator action.

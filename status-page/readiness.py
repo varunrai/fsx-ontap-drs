@@ -114,7 +114,7 @@ def _disks(ss):
     return len(rep) if rep else len((ss.get("sourceProperties") or {}).get("disks") or [])
 
 
-def _agent(ss, fix):
+def _agent(ss, fix, repl=None):
     if not ss:
         return _c("agent", "crit", "no DRS source server for this host", fix["onboard"])
     n = _disks(ss)
@@ -123,7 +123,13 @@ def _agent(ss, fix):
                   fix["install"])
     if n == 0:
         return _c("agent", "warn", "source server reports no replicated disk yet")
-    return _c("agent", "pass", f"source server {ss.get('sourceServerID')}, boot disk only")
+    sid = ss.get("sourceServerID")
+    # "Boot disk only" is just a choice made at agent install. While DRS auto-replicates new disks, a LUN attached later is copied like a
+    # boot disk (issue 131: 20 iSCSI LUNs in the lab). Only an explicit True warns: an unreadable configuration is unknown, not "on".
+    if (repl or {}).get("autoReplicateNewDisks") is True:
+        return _c("agent", "warn", "boot disk only today, but DRS replicates new disks automatically: a LUN added later would be copied (issue 131)",
+                  f"aws drs update-replication-configuration --source-server-id {sid} --no-auto-replicate-new-disks")
+    return _c("agent", "pass", f"source server {sid}, boot disk only")
 
 
 def _sync_progress(dri):
@@ -366,7 +372,7 @@ def evaluate(inp, cfg, now):
 
     builders = {
         "preflight": lambda: _preflight(prog),
-        "agent": lambda: _agent(ss, fix),
+        "agent": lambda: _agent(ss, fix, inp.get("replicationConfig")),
         "replication": lambda: _replication(ss, now),
         "tag": lambda: _tag(host, inst, fix),
         "record": lambda: _record(rec, ss, inst, failed_over, fix),
