@@ -418,7 +418,7 @@
   }
 
   // ------------------------------------------------------------ diagram
-  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, FS_GAP = 298;
+  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, BASE_H = 70, FS_GAP = 298 + BASE_H;  // BASE_H: the tier base under each file system box
   // the file systems a host uses, in payload order (one box each in the diagram)
   const boxesOf = (d, host) => {
     const ids = fsIdsOf(host, d), all = fileSystemsOf(d);
@@ -439,10 +439,10 @@
 
     const vols = hostVolumes(d, host);
     const boxes = boxesOf(d, host);
-    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + (boxes.length - 1) * FS_GAP}`);
-    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
+    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + BASE_H + (boxes.length - 1) * FS_GAP}`);
+    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes, f.capacity]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
       i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
-      vols.map((v) => [v.name, v.kind, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
+      vols.map((v) => [v.name, v.kind, v.tier, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
       host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
     if (sig !== ui.sig) {
       ui.sig = sig;
@@ -470,7 +470,7 @@
     const extra = (boxes.length - 1) * FS_GAP, multiFs = fileSystemsOf(d).length > 1;
     const lifsAll = boxes.flatMap((f) => f.lifs || []);
     const out = [];
-    out.push(`<rect class="region" x="8" y="8" width="984" height="${624 + extra}" rx="16"/>
+    out.push(`<rect class="region" x="8" y="8" width="984" height="${616 + BASE_H + extra}" rx="16"/>
       <text x="22" y="28" class="t-dim" font-size="11">AWS · ${esc(d.region || "")} · VPC</text>
       <line class="divider" x1="500" y1="36" x2="500" y2="${630 + extra}"/>`);
     PANELS.forEach((p, k) => out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
@@ -541,7 +541,7 @@
         const luns = v.luns || [];
         const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
         out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
-          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`)}
+          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`, Drives.poolLayer(v))}
           ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
           <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
           <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
@@ -549,6 +549,7 @@
       });
       Object.assign(volPos, vp);
       if (!boxVols.length) out.push(`<text x="500" y="${FY + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
+      out.push(tierBase(fsxn, FY));
       if (multiFs && otherVols) out.push(`<text class="other-vols t-dim" x="${FSX.x + FSX.w - 16}" y="${FY + FSX.h - 10}" font-size="10" text-anchor="end">+ ${otherVols} other host${otherVols === 1 ? "" : "s"}' volumes on this file system</text>`);
     });
 
@@ -625,7 +626,26 @@
   const volTipKey = (v) => esc(v.fsId ? `vol|${v.name}|${v.fsId}` : `vol|${v.name}`);
 
   // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
-  function tank(x, y, rx, h, pct, kind, cls, id) {
+  // Under each file system box: the SSD tier as a bar against its provisioned size (the 85% critical line ticked) and the capacity pool
+  // as an open-ended pool with no edge, because it has no size. Shape only: the numbers are in the panel and on hover.
+  function tierBase(f, FY) {
+    const cap = f.capacity || {};
+    if (!cap.totalGiB) return "";
+    const t = Drives.fsTier(cap), y0 = FY + FSX.h, bx = FSX.x + 92, bw = FSX.w - 92, id = esc(f.id), pool = t.poolUsedGiB != null;
+    const crest = (y) => { let p = `M${bx} ${y}`; for (let i = 0; i < Math.ceil(bw / 20); i++) p += i ? " t20 0" : " q10 -3.5 20 0"; return p; };
+    return `<g class="tierbase" data-k="tiers-${id}" data-tip="fs|${id}" tabindex="0" role="img" aria-label="${esc(`SSD tier ${Math.round(t.ssdPct * 100)}% full${pool ? "; capacity pool in use" : ""}`)}">
+      <rect class="tb-hit" x="${FSX.x}" y="${y0 + 6}" width="${FSX.w}" height="${BASE_H - 10}" rx="8"/>
+      <text class="t-dim" x="${FSX.x + 6}" y="${y0 + 27}" font-size="10">SSD tier</text>
+      <rect class="tb-track" x="${bx}" y="${y0 + 18}" width="${bw}" height="11" rx="5.5"/>
+      <rect class="tb-fill ${t.ssdLevel}" x="${bx}" y="${y0 + 18}" width="${(Math.min(1, t.ssdPct) * bw).toFixed(1)}" height="11" rx="5.5"/>
+      <line class="tb-tick" x1="${bx + bw * Drives.SSD_CRIT}" x2="${bx + bw * Drives.SSD_CRIT}" y1="${y0 + 14}" y2="${y0 + 33}"/>
+      ${pool ? `<defs><linearGradient id="pf-${id}" gradientUnits="userSpaceOnUse" x1="${bx}" x2="${bx + bw}" y1="0" y2="0"><stop offset="0" stop-color="#b9c8de" stop-opacity=".5"/><stop offset="1" stop-color="#b9c8de" stop-opacity="0"/></linearGradient>
+        <linearGradient id="ps-${id}" gradientUnits="userSpaceOnUse" x1="${bx}" x2="${bx + bw}" y1="0" y2="0"><stop offset="0" stop-color="#b9c8de" stop-opacity=".95"/><stop offset="1" stop-color="#b9c8de" stop-opacity="0"/></linearGradient></defs>
+        <text class="t-dim" x="${FSX.x + 6}" y="${y0 + 56}" font-size="10">Capacity pool</text>
+        <path d="${crest(y0 + 48)} L${bx + bw} ${y0 + 64} L${bx} ${y0 + 64}Z" fill="url(#pf-${id})"/>
+        <path d="${crest(y0 + 48)}" fill="none" stroke="url(#ps-${id})" stroke-width="1.6"/>` : ""}</g>`;
+  }
+  function tank(x, y, rx, h, pct, kind, cls, id, poolFrac = 0) {
     const ry = rx * 0.32, top = y - h / 2, bot = y + h / 2 - ry;
     const body = `M${x - rx} ${top} L${x - rx} ${bot} A${rx} ${ry} 0 0 0 ${x + rx} ${bot} L${x + rx} ${top} A${rx} ${ry} 0 0 0 ${x - rx} ${top}Z`;
     const lvl = bot - (bot - top) * pct, lv = level(pct);
@@ -639,7 +659,9 @@
       ${pct > 0.002 ? `<g clip-path="url(#${id})">
         <path class="liquid ${kind} lv-${lv} back" d="${wave(1.5)}"/>
         <path class="liquid ${kind} lv-${lv}" d="${wave(0)}"/>
-        <ellipse class="liquid-top ${kind} lv-${lv}" cx="${x}" cy="${lvl}" rx="${rx}" ry="${ry}"/></g>` : ""}
+        <ellipse class="liquid-top ${kind} lv-${lv}" cx="${x}" cy="${lvl}" rx="${rx}" ry="${ry}"/>
+        ${poolFrac > 0.002 ? `<rect class="tier-pool" x="${x - rx}" y="${bot - (bot - top) * poolFrac}" width="${rx * 2}" height="${(bot - top) * poolFrac + ry + 2}"/>
+          <line class="tier-edge" x1="${x - rx}" x2="${x + rx}" y1="${bot - (bot - top) * poolFrac}" y2="${bot - (bot - top) * poolFrac}"/>` : ""}</g>` : ""}
       ${cylinder(x, y, rx, h, cls)}`;
   }
 

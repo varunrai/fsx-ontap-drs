@@ -519,3 +519,14 @@ svg .gap-crit { fill: var(--red); }
 .fsq.over { margin-left: auto; border-color: #f8717188; color: var(--red); }
 .dp.narrow { min-width: min(320px, 88vw); }
 .fssum .tok { white-space: nowrap; }
+
+/* tank: the part of a volume that has cooled out of the SSD tier sinks to the bottom, pale */
+svg .tier-pool { fill: #b9c8de; opacity: .8; }
+svg .tier-edge { stroke: #ffffff66; stroke-width: .8; }
+/* tier base under a file system box */
+svg .tierbase { cursor: default; outline: none; }
+svg .tb-hit { fill: transparent; stroke: transparent; transition: fill .2s, stroke .2s; }
+svg .tierbase:hover .tb-hit, svg .tierbase:focus .tb-hit { fill: #22d3ee0d; stroke: #22d3ee44; }
+svg .tb-track { fill: #1b2a45; }
+svg .tb-fill { fill: #5b7aa6; } svg .tb-fill.warn { fill: var(--amber); } svg .tb-fill.crit { fill: var(--red); }
+svg .tb-tick { stroke: #cfe0ff99; stroke-width: 1.6; }

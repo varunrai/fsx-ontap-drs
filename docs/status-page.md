@@ -25,7 +25,10 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   volume, a popup beside the volume shows how much is on SSD and how much is in the capacity pool, with its tiering policy
   (SSD only, Snapshots → pool, Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume row once part
   of it has tiered out. The volume figures come from ONTAP's volume space footprints, read through the same read-only
-  batch as everything else.
+  batch as everything else. In the diagram, each volume tank shows the part of the volume that has cooled into the
+  capacity pool as a pale layer sinking to the bottom, and each file system box has a tier base under it: the SSD tier
+  as a bar with the 85% line ticked, and the capacity pool drawn open-ended (it has no size). The base is shape only;
+  hover it for the figures.
 - **Data disks:** a tile per LUN with drive letter and NTFS usage, kept separate from the ONTAP written space shown
   per FSxN volume. Hovering or clicking an instance opens its drive panel beside the card: a tile map grouped by FSxN
   volume for many drives (a compact table for six or fewer), the drives over 75% (amber) or 90% (red) listed worst

@@ -90,6 +90,14 @@
       dataGiB: ssd + (pool || 0), poolShare: pool == null ? null : ssd + pool ? pool / (ssd + pool) : 0 };
   }
 
+  // how much of a volume's tank the capacity pool covers: the pooled share of the volume's size, never taller than the liquid itself
+  function poolLayer(v) {
+    const t = v && v.tier;
+    if (!t || !v.sizeGiB || !(t.poolGiB > 0)) return 0;
+    const used = Math.min(1, (v.usedGiB || 0) / v.sizeGiB);
+    return Math.min(used, t.poolGiB / v.sizeGiB);
+  }
+
   // totals over several file systems: SSD used of provisioned, the pool where it was reported, and which are at the critical line
   function fleetTier(fileSystems) {
     const list = fileSystems || [], tiers = list.map((f) => ({ id: f.id, ...fsTier(f.capacity) }));
@@ -99,5 +107,5 @@
       over: tiers.filter((t) => t.ssdPct >= SSD_CRIT).map((t) => t.id) };
   }
 
-  return { model, measure, level, tier, fsTier, fleetTier, ssdLevel, WARN, CRIT, SSD_WARN, SSD_CRIT, TABLE_MAX, STALE_MIN };
+  return { model, measure, level, tier, fsTier, fleetTier, ssdLevel, poolLayer, WARN, CRIT, SSD_WARN, SSD_CRIT, TABLE_MAX, STALE_MIN };
 });

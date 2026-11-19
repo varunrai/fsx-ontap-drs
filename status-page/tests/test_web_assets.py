@@ -133,6 +133,22 @@ class TierViewTest(unittest.TestCase):
         self.assertIn("pool ${gib(f.capacity.poolUsedGiB)}", js)
         self.assertIn("f.capacity?.poolUsedGiB ?? null", js)  # the filter redraws when a pool figure changes
 
+    def test_diagram_shows_the_pool_layer_in_tanks_and_a_tier_base_under_each_file_system(self):
+        js, css = read("app.js"), read("style.css")
+        self.assertIn("Drives.poolLayer(v)", js)
+        self.assertIn("poolFrac = 0", js)
+        body = js[js.index("function tierBase"):js.index("function tank(")]
+        for needle in ("Drives.fsTier", "Drives.SSD_CRIT", 'data-tip="fs|', "linearGradient", "Capacity pool", "pool ? "):
+            self.assertIn(needle, body)
+        self.assertNotIn("poolUsedGiB)", body.replace("t.poolUsedGiB != null", ""))  # shape only: no numbers drawn in the diagram
+        self.assertIn("tierBase(fsxn, FY)", js)
+        self.assertIn("640 + BASE_H", js)  # the viewBox makes room for the base
+        self.assertIn("FS_GAP = 298 + BASE_H", js)
+        self.assertIn('height="${616 + BASE_H + extra}"', js)  # the VPC border encloses every file system's tier base, not just some
+        self.assertIn("f.capacity]", js)  # the diagram redraws when a file system's capacity changes
+        for sel in ("svg .tier-pool", "svg .tb-fill.crit", "svg .tb-tick", "svg .tierbase:hover"):
+            self.assertIn(sel, css)
+
     def test_volume_rows_say_how_much_is_in_the_pool(self):
         self.assertIn("tierRow(v)", read("app.js"))
 

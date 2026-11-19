@@ -197,6 +197,14 @@ class TierTest(unittest.TestCase):
         empty = run("D.fleetTier([])")
         self.assertEqual((empty["count"], empty["ssdPct"], empty["over"]), (0, 0, []))
 
+    def test_pool_layer_is_the_pooled_share_of_the_volume_size_and_never_taller_than_the_liquid(self):
+        """The tank fills to used/size; the pale pool layer is poolGiB/size of the same height, capped at the liquid level."""
+        self.assertAlmostEqual(run("D.poolLayer({sizeGiB:200,usedGiB:100,tier:{ssdGiB:60,poolGiB:40,policy:'auto'}})"), 0.2, places=4)
+        self.assertEqual(run("D.poolLayer({sizeGiB:100,usedGiB:30,tier:{ssdGiB:0,poolGiB:90,policy:'all'}})"), 0.3)  # capped at used/size
+        for v in ("{sizeGiB:100,usedGiB:30}", "{sizeGiB:100,usedGiB:30,tier:null}", "{sizeGiB:0,usedGiB:0,tier:{ssdGiB:1,poolGiB:1}}",
+                  "{sizeGiB:100,usedGiB:30,tier:{ssdGiB:30,poolGiB:0,policy:'none'}}", "undefined"):
+            self.assertEqual(run("D.poolLayer(%s)" % v), 0, v)
+
     def test_a_pool_with_nothing_in_it_is_zero_not_missing(self):
         got = run("D.fsTier({totalGiB:1024,usedGiB:200,poolUsedGiB:0})")
         self.assertEqual((got["poolUsedGiB"], got["poolShare"]), (0, 0))
