@@ -429,7 +429,7 @@ button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outlin
 .rd-matrix .rd-fsrow td { text-align: left; background: #0b1426; font: 600 11px var(--mono); color: var(--dim); cursor: default; }
 svg .other-vols { font-style: italic; }
 @media (prefers-reduced-motion: reduce) {
-  svg *, .hdot, .pill.live::before { animation: none !important; }
+  svg *, .hdot, .pill.live::before, #statebar .sb-steps i { animation: none !important; }
 }
 #region { white-space: nowrap; }
 
@@ -442,3 +442,4 @@ svg .other-vols { font-style: italic; }
 #rd-all[open] > summary::before { content: "▾"; }
 #rd-all > summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 4px; }
 #rd-all[open] > summary { margin-bottom: 10px; }
+.tile svg[data-spark] { cursor: crosshair; }

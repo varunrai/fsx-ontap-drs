@@ -98,6 +98,13 @@ class ReadinessAttentionTest(unittest.TestCase):
         self.assertIn("No failed or warning checks", read("app.js"))
 
 
+class ChartHoverTest(unittest.TestCase):
+    def test_sparklines_have_a_text_alternative_and_hover_values(self):
+        js, css = read("app.js"), read("style.css")
+        for needle in ("Summary.describeSeries", 'role="img"', "mousemove", "mouseleave", "ui.hov", "class=\"xh\""):
+            self.assertIn(needle, js)
+
+
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")

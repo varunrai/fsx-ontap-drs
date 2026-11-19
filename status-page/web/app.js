@@ -697,16 +697,39 @@
   }
 
   // ------------------------------------------------------------ storage
-  function spark(values, color, cap) {
-    const v = (values || []).filter((x) => x != null);
-    if (v.length < 2) return `<svg viewBox="0 0 100 34"><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
+  // A metric sparkline: described in text for screen readers and as a tooltip, and hoverable. The hovered sample lives in
+  // ui.hov (not in the DOM) so the 1 s / 10 s redraw does not drop the crosshair while the pointer rests on a chart.
+  function spark(values, color, cap, meta) {
+    const v = (values || []).filter((x) => x != null), m = meta || {};
+    const label = Summary.describeSeries(m.label || "Series", values, m.unit);
+    if (v.length < 2) return `<svg viewBox="0 0 100 34" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
     const max = Math.max(cap || 0, ...v) * 1.1 || 1;
     const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, 32 - (y / max) * 30]);
     const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
     const capLine = cap ? `<line x1="0" x2="100" y1="${32 - (cap / max) * 30}" y2="${32 - (cap / max) * 30}" stroke="#f87171" stroke-dasharray="2 2" stroke-width=".6"/>` : "";
-    return `<svg viewBox="0 0 100 34" preserveAspectRatio="none">${capLine}
-      <path d="${line} L100 34 L0 34Z" fill="${color}" opacity=".15"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
+    const h = ui.hov && ui.hov.id === m.id ? Math.min(ui.hov.i, v.length - 1) : -1;
+    const cross = h >= 0 ? `<line class="xh" x1="${pts[h][0].toFixed(1)}" x2="${pts[h][0].toFixed(1)}" y1="0" y2="34" stroke="#cfe0ff" stroke-width=".8" vector-effect="non-scaling-stroke"/><circle cx="${pts[h][0].toFixed(1)}" cy="${pts[h][1].toFixed(1)}" r="1.8" fill="${color}"/>` : "";
+    return `<svg viewBox="0 0 100 34" preserveAspectRatio="none" role="img" aria-label="${esc(label)}" data-spark="${esc(m.id || "")}" data-n="${v.length}"><title>${esc(label)}</title>${capLine}
+      <path d="${line} L100 34 L0 34Z" fill="${color}" opacity=".15"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/>${cross}</svg>`;
   }
+  // the hovered sample for a tile, or null: it replaces the big number while the pointer is on the chart
+  const hovRead = (id, values, fmt) => {
+    if (!ui.hov || ui.hov.id !== id) return null;
+    const v = (values || []).filter((x) => x != null), i = Math.min(ui.hov.i, v.length - 1), back = v.length - 1 - i;
+    return i >= 0 && v[i] != null ? { val: fmt(v[i]), ago: back ? `${back} ago` : "latest" } : null;
+  };
+  const redrawStorage = () => ui.data && renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
+  document.addEventListener("mousemove", (e) => {
+    const svg = e.target.closest?.("svg[data-spark]");
+    // the chart under the pointer is replaced on every refresh, so no mouseout arrives when it leaves: any move outside a chart clears it
+    if (!svg) { if (ui.hov) { ui.hov = null; redrawStorage(); } return; }
+    const r = svg.getBoundingClientRect(), n = +svg.dataset.n;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
+    if (ui.hov && ui.hov.id === svg.dataset.spark && ui.hov.i === i) return;
+    ui.hov = { id: svg.dataset.spark, i };
+    redrawStorage();
+  });
+  document.addEventListener("mouseleave", () => { if (ui.hov) { ui.hov = null; redrawStorage(); } });
   const last = (a) => (a && a.length ? a[a.length - 1] : null);
 
   function renderStorage(d, host) {
@@ -747,9 +770,9 @@
           <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
             <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
         </div>
-        <div class="tile"><div class="k">Throughput</div><div class="v">${last(m.throughput)?.toFixed?.(1) ?? "—"} <small>MBps</small></div>${spark(m.throughput, "#22d3ee", f.throughputCapMBps)}</div>
-        <div class="tile"><div class="k">IOPS</div><div class="v">${last(m.iops) != null ? Math.round(last(m.iops)) : "—"}</div>${spark(m.iops, "#60a5fa")}</div>
-        <div class="tile"><div class="k">Latency</div><div class="v">${last(m.latency)?.toFixed?.(2) ?? "—"} <small>ms</small></div>${spark(m.latency, "#fbbf24")}</div>
+        ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#22d3ee"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#60a5fa"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#fbbf24"]]
+          .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
+            return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
         <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
       </div>
       <div class="list">${vols.map((v) => {
