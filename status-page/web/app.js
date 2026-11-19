@@ -508,7 +508,7 @@
         const takeover = n.takeover === "in_takeover" || lifs.some((l) => l.homeNode === n.name && !l.home);
         out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
           <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
-          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · partner took over" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
+          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · LIF unreachable (AZ-bound)" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
         nodeLifs.forEach((l, j) => {
           const px = nx + nw - 70 - j * 110, py = ny;
           lifPos[l.ip] = { x: px, y: py, state: l.state };

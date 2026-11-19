@@ -502,7 +502,7 @@ def build_status(raw, cfg, now=None):
                      "home": home == cur})
     lifs.sort(key=lambda l: (l["homeNode"] or "", l["ip"] or ""))
     # A node is down when all its home LIFs are down (seen in T-18b: each node's LIF went down during
-    # its upgrade); it is in takeover when it currently hosts a partner's LIF.
+    # its upgrade); observed on a real failover (#130): a LIF never moves to the partner, it goes down on its home node.
     nodes = [{"name": n, "az": node_az.get(n),
               "state": "up" if any(l["state"] == "up" for l in lifs if l["homeNode"] == n) else "down",
               "takeover": "in_takeover" if any(l["node"] == n and not l["home"] for l in lifs) else None}

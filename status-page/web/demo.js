@@ -34,7 +34,7 @@ window.Demo = (() => {
     { id: "drill", title: "② Drill with FlexClones", dur: 55 },
     { id: "failover", title: "③ Recovery (failover)", dur: 50 },
     { id: "failback", title: "④ Failback", dur: 70 },
-    { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
+    { id: "incident", title: "⑤ Incident: node/AZ down (LIF unreachable) / fail-closed", dur: 35 },
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
     { id: "fleet", title: "⑦ Several file systems", dur: 40 },
     { id: "fleetmany", title: "⑧ Many file systems (14)", dur: 30 },
@@ -365,13 +365,12 @@ window.Demo = (() => {
     }
 
     if (id === "incident") {
-      const takeover = t >= 14;
-      fsxn.lifs[1] = takeover
-        ? { ...fsxn.lifs[1], node: NODES[0], home: false, state: "up" }
-        : { ...fsxn.lifs[1], state: "down" };
-      if (takeover) fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: "not_possible" };
-      if (takeover) fsxn.nodes[0] = { ...fsxn.nodes[0], takeover: "in_takeover" };
-      latBump = takeover ? 0.4 : 1.6;
+      // Node 02 (AZ-B) is down. Its iSCSI LIF IP lives in the AZ-B subnet, so it stays on its home node and is
+      // unreachable; it does not move to node 01 (observed on a real FSx throughput-change failover, #130).
+      // The hosts keep running on the node 01 LIFs (MPIO 2/4) until node 02 returns.
+      fsxn.lifs[1] = { ...fsxn.lifs[1], state: "down" };
+      fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: null };
+      latBump = 1.6;
       hosts.APP01 = ["protected", steady("APP01"), rep("APP01")];
       volumes = volumes.concat(clones("SQL01", 75 * 3600));
       const sqlWf = { executionId: "demo-sql", status: "Success", started: iso(75 * 3600), steps: STEPS.map((name) => ({ name, status: "Success" })) };
@@ -384,8 +383,8 @@ window.Demo = (() => {
       hosts.FILE01 = ["drill", [sourceInst("FILE01", fsxn, { paths: paths(fsxn, true, 4, { 0: 1 }) }), fd], rep("FILE01")];
       events.push({ time: iso(75 * 3600), level: "info", text: "DRS drill job drsjob-6d0 (SQL01) completed" });
       events.push({ time: iso(40), level: "error", text: `verify_sessions FILE01 drill: unexpected session from ${IQN("file01")} → re-isolated, FlexClones kept for forensics` });
-      events.push({ time: iso(t), level: "error", text: "iSCSI LIF iscsi_2 (10.20.2.87) down: MPIO degraded to 2/4 paths" });
-      if (takeover) events.push({ time: iso(t - 14), level: "warn", text: `HA takeover: LIF iscsi_2 moved to ${NODES[0]}; paths restored` });
+      events.push({ time: iso(t), level: "error", text: `iSCSI LIF iscsi_2 (10.20.2.87) down: ${NODES[1]} (${AZ[1]}) unreachable, MPIO degraded to 2/4 paths` });
+      events.push({ time: iso(t + 60), level: "warn", text: `${NODES[1]} down: its LIF stays in the ${AZ[1]} subnet and is unreachable; paths via ${NODES[0]} carry the I/O until it returns` });
       events.push({ time: iso(t - 2), level: "warn", text: "sweep: SQL01 drill clones past 72 h TTL" });
       events.push({ time: iso(95), level: "warn", text: "FILE01: 1 of 4 iSCSI sessions to node 01 lost (MPIO 7/8)" });
     }
