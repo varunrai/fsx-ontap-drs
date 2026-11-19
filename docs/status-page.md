@@ -15,9 +15,12 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   scrolls to the panel that shows the problem. What is new is tracked per browser: unseen alerts carry a dot, and
   **Mark all seen** clears them. The tab labels get a dot when an alert points at them, and the page title shows the
   count, for example `(3) DRS × FSxN · DR Status`; the favicon takes the badge colour. A time is shown only where the
-  source data has one: a replication lag alert shows when it began, approximate and marked with `~`, while MPIO and
-  most readiness warnings have no time. Alerts that appear or clear while the page is open get an "appeared hh:mm
-  (while you were watching)" note, and cleared ones are listed until you reload. That note is per visit: there is
+  source data has one: a replication lag alert shows when it began, approximate (to the minute) and marked with `~`;
+  drill clones past TTL show when the TTL expired; a failed post-launch run shows the **workflow's start time** (not
+  when it failed). MPIO and most readiness warnings have no time. An alert without a time that appears while the page
+  is open gets an "appeared hh:mm (while you were watching)" note; alerts that carry a time (replication lag, drill
+  clones, post-launch) show that time instead. Alerts that clear while the page is open are listed under "Cleared
+  while you were watching", the last 5 only, until you reload. These notes are per visit: there is
   **no shared alert history yet** (a stored, shared history is [#133](https://github.com/varunrai/fsx-ontap-drs/issues/133)).
   Runs in flight show on each host card and in the post-launch pipeline, because several drills can run at once.
 - **Hosts:** DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag, alerts.
