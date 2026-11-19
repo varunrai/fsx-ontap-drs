@@ -30,12 +30,23 @@ class HiddenViewsTest(unittest.TestCase):
                                  f"#{hid} sets display but has no #{hid}[hidden] override")
 
 
+class StateStripTest(unittest.TestCase):
+    def test_strip_is_an_accessible_status_region_and_summary_loads_before_app(self):
+        html, css, js = read("index.html"), read("style.css"), read("app.js")
+        self.assertRegex(html, r'id="statebar"[^>]*role="status"')
+        self.assertLess(html.index("summary.js"), html.index("app.js"))
+        self.assertIn("Summary.stateLine", js)
+        for tone in ("ok", "warn", "crit"):
+            self.assertIn("#statebar.%s" % tone, css)
+
+
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=23", html)
-        self.assertNotIn("?v=22", html)
+            self.assertIn(f"{name}?v=24", html)
+        self.assertIn("summary.js?v=24", html)
+        self.assertNotIn("?v=23", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")

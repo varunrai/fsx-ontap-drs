@@ -226,6 +226,19 @@
     render(data);
   }
 
+  // The state strip: one plain sentence that says whether DR is healthy; during a drill, recovery or failback it
+  // also shows how far the post-launch run has got.
+  function renderStateBar(d) {
+    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase;
+    const sig = JSON.stringify(s);
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.className = s.tone;
+    const icon = { ok: "✓", warn: "!", crit: "✕" }[s.tone];
+    const meter = p && p.status === "running" ? `<span class="sb-steps" aria-hidden="true">${Array.from({ length: p.total }, (_, i) => `<i class="${i < p.step - 1 ? "done" : i === p.step - 1 ? "now" : ""}"></i>`).join("")}</span>` : "";
+    el.innerHTML = `<span class="sb-icon" aria-hidden="true">${icon}</span><span class="sb-text">${esc(s.text)}</span>${meter}`;
+  }
+
   function banner(html) {
     const b = $("#banner");
     b.innerHTML = html || "";
@@ -249,6 +262,7 @@
     renderFlow(host);
     renderEvents(d.events || []);
     renderReadiness(d);
+    renderStateBar(d);
     ui.data = d;
     if (tip.key) showTip(tip.key);
   }
