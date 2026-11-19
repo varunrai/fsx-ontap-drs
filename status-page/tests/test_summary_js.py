@@ -81,6 +81,86 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(run("S.problems({})"), [])
 
 
+def alert(level, text, kind=None, ref=None, view="host", focus="x"):
+    """JS source for one alert carrying the Task 1-2 fields (kind, ref, target); omit kind for a legacy alert."""
+    parts = ["level:'%s'" % level, "text:'%s'" % text]
+    if kind:
+        parts.append("kind:'%s'" % kind)
+        parts.append("ref:%s" % ("null" if ref is None else "'%s'" % ref))
+        parts.append("target:{view:'%s',focus:'%s'}" % (view, focus))
+    return "{" + ",".join(parts) + "}"
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class NotificationsTest(unittest.TestCase):
+    def n(self, hosts, seen="undefined"):
+        return run("S.notifications(%s,%s)" % (fleet(*hosts), seen))
+
+    def test_sorted_worst_first_and_counts(self):
+        hosts = [
+            host("B", alerts="[%s]" % alert("warn", "replication lag 431s", "lag")),
+            host("C", alerts="[%s]" % alert("crit", "i-9: post-launch failed", "postlaunch", "i-9")),
+            host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 2/4 paths", "mpio", "i-1")),
+        ]
+        got = self.n(hosts)
+        self.assertEqual(got["count"], 3)
+        self.assertEqual(got["worst"], "crit")
+        self.assertEqual([(i["level"], i["host"]) for i in got["items"]], [("crit", "C"), ("warn", "A"), ("warn", "B")])
+        self.assertEqual(got["items"][1]["text"], "MPIO 2/4 paths")
+
+    def test_same_kind_across_hosts_groups(self):
+        hosts = [host("H%d" % n, alerts="[%s]" % alert("warn", "i-%d: MPIO 2/4 paths" % n, "mpio", "i-%d" % n)) for n in range(4)]
+        got = self.n(hosts)
+        self.assertEqual(len(got["items"]), 1)
+        g = got["items"][0]
+        self.assertEqual(g["type"], "group")
+        self.assertEqual(g["count"], 4)
+        self.assertEqual(g["label"], "MPIO degraded")
+        self.assertEqual(len(g["members"]), 4)
+        self.assertEqual(got["count"], 4)
+
+    def test_two_instances_one_host_do_not_group(self):
+        a = "[%s,%s]" % (alert("warn", "i-1: MPIO 2/4", "mpio", "i-1"), alert("warn", "i-2: MPIO 2/4", "mpio", "i-2"))
+        got = self.n([host("A", alerts=a)])
+        self.assertEqual([i["type"] for i in got["items"]], ["alert", "alert"])
+        self.assertEqual(got["count"], 2)
+
+    def test_id_survives_text_change(self):
+        one = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 2/4 paths", "mpio", "i-1"))])
+        two = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 3/4 paths", "mpio", "i-1"))])
+        self.assertEqual(one["items"][0]["id"], two["items"][0]["id"])
+        self.assertEqual(one["items"][0]["id"], "A|mpio|i-1")
+
+    def test_unseen_counts_only_new_ids(self):
+        hosts = [host("A", alerts="[%s]" % alert("warn", "i-1: MPIO", "mpio", "i-1")),
+                 host("B", alerts="[%s]" % alert("warn", "replication lag", "lag"))]
+        self.assertEqual(self.n(hosts)["unseen"], 2)
+        got = self.n(hosts, "['A|mpio|i-1']")
+        self.assertEqual(got["unseen"], 1)
+        self.assertEqual([i["seen"] for i in got["items"]], [True, False])
+        self.assertEqual(self.n(hosts, "'nope'")["unseen"], 2)
+
+    def test_group_seen_only_when_all_members_seen(self):
+        hosts = [host(n, alerts="[%s]" % alert("warn", "x", "lag")) for n in ("A", "B")]
+        self.assertFalse(self.n(hosts, "['A|lag|']")["items"][0]["seen"])
+        self.assertTrue(self.n(hosts, "['A|lag|','B|lag|']")["items"][0]["seen"])
+
+    def test_legacy_alert_without_kind(self):
+        got = self.n([host("A", alerts="[%s]" % alert("warn", "something odd"))])
+        self.assertEqual(got["items"][0]["kind"], "other")
+        self.assertEqual(got["items"][0]["ref"], "something odd")
+        self.assertEqual(got["count"], 1)
+
+    def test_healthy_and_empty(self):
+        for got in (run("S.notifications({})"), self.n([host("A"), host("B")])):
+            self.assertEqual((got["count"], got["worst"], got["items"], got["unseen"]), (0, None, [], 0))
+
+    def test_setup_hosts_not_counted(self):
+        got = self.n([host("A", rd="syncing"), host("B", alerts="[%s]" % alert("warn", "lag", "lag"))])
+        self.assertEqual([(s["host"], s["state"]) for s in got["setup"]], [("A", "syncing")])
+        self.assertEqual(got["count"], 1)
+
+
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class AttentionTest(unittest.TestCase):
     def test_worst_first_and_skips_passing(self):
