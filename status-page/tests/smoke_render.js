@@ -3,13 +3,18 @@
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const WEB = path.join(__dirname, "..", "web");
 const store = {};
-const el = (name) => store[name] || (store[name] = new Proxy({ innerHTML: "", textContent: "", hidden: false, dataset: {}, style: {}, className: "", classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-  addEventListener() {}, querySelectorAll: () => [], querySelector: () => el("x"), setAttribute() {}, getBoundingClientRect: () => ({}), contains: () => false, checked: false, value: "" },
+// each element keeps its classes and listeners, so a test can dispatch a click to a handler and see what it marked
+const classes = () => { const s = new Set(); return { add: (c) => s.add(c), remove: (c) => s.delete(c), toggle() {}, contains: (c) => s.has(c) }; };
+function listen(type, fn) { (this._l[type] || (this._l[type] = [])).push(fn); }
+const el = (name) => store[name] || (store[name] = new Proxy({ innerHTML: "", textContent: "", hidden: false, dataset: {}, style: {}, className: "", classList: classes(), _l: {},
+  addEventListener: listen, querySelectorAll: () => [], querySelector: () => el("x"), setAttribute() {}, getBoundingClientRect: () => ({}), contains: () => false, checked: false, value: "" },
   { get: (t, k) => (k in t ? t[k] : typeof k === "symbol" ? undefined : () => el("fn")), set: (t, k, v) => { t[k] = v; return true; } }));
-const doc = { getElementById: (s) => el("#" + s), createElement: () => el("c"), querySelector: (s) => el(s), querySelectorAll: () => [], addEventListener() {}, body: { dataset: {} }, activeElement: null, contains: () => false };
+const doc = { getElementById: (s) => el("#" + s), createElement: () => el("c"), querySelector: (s) => el(s), querySelectorAll: () => [], _l: {}, addEventListener: listen, body: { dataset: {} }, activeElement: null, contains: () => false };
+const urls = [], rootProps = {};
+doc.documentElement = { style: { setProperty: (k, v) => { rootProps[k] = v; } } };
 let tick = null;
-const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState() {} }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
-  setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, addEventListener() {} };
+const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState: (st, t, url) => urls.push(url) }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
+  setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, _l: {}, addEventListener: listen };
 ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
 // keep the payload app.js rendered (wrapped before app.js loads), to check the bell against it
 let last = null, fixed = null;
@@ -33,6 +38,8 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
         if (!alerts && !panel.includes("Nothing needs attention")) failures.push(`${s.id}/${host}: the healthy bell panel does not say so`);
         const count = (store["#bell-count"] || {}).textContent;
         if (String(count) !== String(alerts)) failures.push(`${s.id}/${host}: the bell count is ${JSON.stringify(count)}, expected ${alerts}`);
+        const sentence = ctx.Summary.stateLine(last).text, bar = (store["#statebar"] || {}).innerHTML;
+        if (bar !== `<span class="sr-only">${sentence}</span>`) failures.push(`${s.id}/${host}: the status region holds ${JSON.stringify(bar)}, not the state sentence`);
         const notes = ctx.Summary.notifications(last, []);
         for (const it of notes.items.flatMap((i) => (i.type === "group" ? i.members : [i]))) {
           if (!it.target) throw new Error(`${it.id} has no target`);
@@ -64,6 +71,86 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     if (p500 === p440) failures.push("bell: panel markup did not change between lag 500s and 440s (different minutes)");
     fixed = null;
   } catch (e) { failures.push(`bell stability: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: the status region (role=status, aria-live) holds the state sentence as text, and is only rewritten when the
+  // sentence changes: a rewrite with the same words is announced again by some screen readers on every poll.
+  try {
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const base = JSON.stringify(last);
+    fixed = () => JSON.parse(base);
+    await tick();
+    const bar = store["#statebar"], first = bar.innerHTML;
+    if (first !== `<span class="sr-only">${ctx.Summary.stateLine(JSON.parse(base)).text}</span>`) failures.push(`status region: ${JSON.stringify(first)} is not the sentence`);
+    bar.innerHTML = "UNTOUCHED";  // a second poll with the same state must not write the region at all
+    await tick();
+    if (bar.innerHTML !== "UNTOUCHED") failures.push("status region: rewritten on a poll whose sentence did not change");
+    bar.innerHTML = first;
+    fixed = () => { const d = JSON.parse(base); d.hosts.forEach((h) => { h.health = "ok"; h.state = "protected"; h.readiness = { state: "ready", checks: [] }; h.alerts = []; }); return d; };
+    await tick();
+    const healthy = ctx.Summary.stateLine(last).text;
+    if (bar.innerHTML !== `<span class="sr-only">${healthy}</span>` || healthy === ctx.Summary.stateLine(JSON.parse(base)).text) failures.push(`status region: did not follow a changed sentence (${JSON.stringify(bar.innerHTML)})`);
+    fixed = null;
+  } catch (e) { failures.push(`status region: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: a deep link from the bell behaves like a host-card click (?host= updated, the tab kept in the URL) and pulses the
+  // exact spot when there is one: the instance in the diagram, the check row in the readiness detail.
+  try {
+    const clickNote = (id) => store["#bell-panel"]._l.click.forEach((fn) => fn({ target: { closest: () => ({ dataset: { nid: id }, getAttribute: () => null }) } }));
+    const pulsed = (sel) => store[sel] && store[sel].classList.contains("pulse");
+    const noteOf = (kind, ref) => ctx.Summary.notifications(last, []).items.flatMap((i) => (i.type === "group" ? i.members : [i])).find((a) => a.kind === kind && (ref === undefined || a.ref === ref));
+    ctx.location.hash = "";
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const mp = noteOf("mpio", "i-0eeeeeeeeeeeeeeee");
+    // two MPIO rows on SQL01 (production and drill instance) say which instance each is about
+    const sqlRows = store["#bell-panel"].innerHTML.split('class="bn-item').filter((r) => r.includes("<b>SQL01</b> MPIO"));
+    if (sqlRows.length !== 2 || !sqlRows.some((r) => r.includes('<span class="bn-role">(drill)</span>')) || !sqlRows.some((r) => r.includes('<span class="bn-role">(source)</span>')))
+      failures.push(`bell: SQL01's two MPIO rows do not name their instance roles (${sqlRows.length} rows)`);
+    clickNote(mp.id);
+    const u1 = urls[urls.length - 1] || "";
+    if (!/[?&]host=SQL01(&|#|$)/.test(u1)) failures.push(`deep link (mpio): the URL ${JSON.stringify(u1)} does not select SQL01`);
+    if (!pulsed('#arch [data-k="inst-i-0eeeeeeeeeeeeeeee"]')) failures.push("deep link (mpio): the drill instance in the diagram was not pulsed");
+    let scrolled = null;
+    el("#flow").scrollIntoView = (o) => { scrolled = o; };
+    clickNote(noteOf("lag").id);
+    if (!pulsed("#flow")) failures.push("deep link (lag): the replication panel was not pulsed");
+    if (!scrolled || scrolled.behavior !== "smooth") failures.push(`deep link: scrolled ${JSON.stringify(scrolled)} without reduced motion, expected smooth`);
+    ctx.matchMedia = (q) => ({ matches: q === "(prefers-reduced-motion: reduce)" });
+    clickNote(noteOf("lag").id);
+    if (!scrolled || scrolled.behavior !== "auto") failures.push(`deep link: scrolled ${JSON.stringify(scrolled)} under reduced motion, expected auto`);
+    delete ctx.matchMedia;
+    // #137: the bell opened from the keyboard (a click with detail 0) moves focus into the panel; a mouse click does not
+    let focused = 0;
+    el("x").focus = () => { focused++; };
+    const bellClick = (detail) => store["#bell"]._l.click.forEach((fn) => fn({ detail, stopPropagation() {} }));
+    store["#bell-panel"].hidden = true;
+    bellClick(1);
+    if (store["#bell-panel"].hidden || focused) failures.push(`bell: a mouse click did not open the panel or moved focus (${focused})`);
+    bellClick(1);
+    bellClick(0);
+    if (store["#bell-panel"].hidden || focused !== 1) failures.push(`bell: opening from the keyboard did not move focus into the panel (${focused})`);
+    store["#bell-panel"].hidden = true;
+    ctx.Demo.set("fleet");
+    await tick();
+    const rd = noteOf("readiness", "launchTemplate");
+    clickNote(rd.id);
+    const u2 = urls[urls.length - 1] || "";
+    if (ctx.location.hash !== "#readiness") failures.push(`deep link (readiness): the hash is ${JSON.stringify(ctx.location.hash)}`);
+    if (!u2.includes(`host=${encodeURIComponent(rd.key)}`) || !u2.endsWith("#readiness")) failures.push(`deep link (readiness): the URL ${JSON.stringify(u2)} lost the host or the tab`);
+    if (!pulsed('#rd-detail [data-check="launchTemplate"]')) failures.push("deep link (readiness): the check row was not pulsed");
+    ctx.location.hash = "";
+  } catch (e) { failures.push(`deep links: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: on a phone the panel's height comes from the real header height (it wraps taller), kept in --hdr-h
+  try {
+    if (rootProps["--hdr-h"] !== undefined) failures.push(`header height: set to ${rootProps["--hdr-h"]} from a header with no size`);
+    el("header").getBoundingClientRect = () => ({ height: 96.4 });
+    await tick();
+    if (rootProps["--hdr-h"] !== "96px") failures.push(`header height: --hdr-h is ${JSON.stringify(rootProps["--hdr-h"])}, expected "96px"`);
+    el("header").getBoundingClientRect = () => ({ height: 131 });
+    (ctx._l.resize || []).forEach((fn) => fn({}));
+    if (rootProps["--hdr-h"] !== "131px") failures.push(`header height: a resize left --hdr-h at ${JSON.stringify(rootProps["--hdr-h"])}`);
+  } catch (e) { failures.push(`header height: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();

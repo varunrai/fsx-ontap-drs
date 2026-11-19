@@ -51,9 +51,11 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 #banner a { color: var(--cyan); }
 
 /* ------------------------------------------------ state strip */
-#statebar { display: grid; gap: 10px; margin: 12px 18px 0; }
-#statebar:empty { display: none; }
+/* nothing drawn: the region only carries the state sentence for screen readers (#137), so it takes no space and is never display:none */
+#statebar { position: relative; margin: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 
 /* ------------------------------------------------ notification bell (#132) */
 .bell-wrap { position: relative; display: inline-flex; }
@@ -92,6 +94,7 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 .bn-line { overflow-wrap: anywhere; flex: 1; }
 .bn-line b { font-family: var(--mono); font-weight: 600; }
 .bn-time { font: 12px var(--mono); color: var(--dim); }
+.bn-role { color: var(--dim); }
 .bn-new { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--cyan); }
 .bn-group > summary::after { content: "▸"; color: var(--dim); font-size: 12px; margin-top: 2px; }
 .bn-group[open] > summary::after { content: "▾"; }
@@ -103,12 +106,22 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 .tab-dot.crit { background: var(--red); }
 .tab-dot[hidden] { display: none; }
 /* a deep link's landing spot */
-.pulse { animation: pulse 1.5s ease-out; }
-@keyframes pulse { 0%, 60% { outline: 2px solid var(--cyan); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 8px; } }
-@media (prefers-reduced-motion: reduce) { .pulse { animation: none; outline: 2px solid var(--cyan); outline-offset: 2px; } }
+/* its own keyframes name: the pipeline's later `@keyframes pulse` (a box-shadow ring) would otherwise replace these */
+.pulse { animation: spotpulse 1.5s ease-out; }
+@keyframes spotpulse { 0%, 60% { outline: 2px solid var(--cyan); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 8px; } }
+/* an instance in the diagram (an svg group, which draws no outline): its card's border lights up instead */
+svg g.pulse { animation: none; }
+svg g.pulse > rect.card { animation: cardpulse 1.5s ease-out; animation-delay: inherit; }
+@keyframes cardpulse { 0%, 60% { stroke: var(--cyan); stroke-width: 4px; } }
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; outline: 2px solid var(--cyan); outline-offset: 2px; }
+  svg g.pulse > rect.card { animation: none; stroke: var(--cyan); stroke-width: 4px; }
+}
 @media (max-width: 600px) {
   .bell-wrap { position: static; }
-  .bell-panel { left: 0; right: 0; width: auto; top: 100%; border-radius: 0 0 10px 10px; border-left: 0; border-right: 0; max-height: calc(100vh - 70px); }
+  /* --hdr-h: the header's measured height (app.js), as it wraps on a phone; dvh where supported, vh before it as the fallback */
+  .bell-panel { left: 0; right: 0; width: auto; top: 100%; border-radius: 0 0 10px 10px; border-left: 0; border-right: 0;
+    max-height: calc(100vh - var(--hdr-h, 70px) - 16px); max-height: calc(100dvh - var(--hdr-h, 70px) - 16px); }
 }
 
 /* ------------------------------------------------ layout */

@@ -6,6 +6,8 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
+  // scrolling animates only when the reader allows motion (matchMedia is missing in the node smoke harness)
+  const scrollMotion = () => (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
   // AWS Architecture Icons (FSx for NetApp ONTAP, EC2 instance), inlined so the hosted page needs no extra static files (#139).
   const MONO_FSX = `<g stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"> <g fill="none"> <rect x="0" y="0" width="80" height="80"></rect> </g> <g transform="translate(12.000000, 28.000000)" fill="#5fd0e6"> <path d="M42,24.932 L47.17,32.616 C47.415,32.98 47.868,33.142 48.292,33.015 C48.713,32.886 49,32.498 49,32.058 L49,20.07 L47,20.07 L47,28.78 L41.83,21.096 C41.584,20.731 41.13,20.568 40.708,20.698 C40.287,20.826 40,21.214 40,21.654 L40,33.07 L42,33.07 L42,24.932 Z M29.473,12.681 L30.459,14.073 L26.807,19.407 L24.617,19.407 L29.473,12.681 Z M32.577,11.243 L34.306,13.702 C33.972,14.398 33.713,15.128 33.552,15.888 L30.408,11.385 L31.513,9.854 L35.645,3.956 L37.804,3.956 L32.577,11.243 Z M29.446,10.077 L25.103,3.956 L27.382,3.956 L30.597,8.545 L29.446,10.077 Z M22.815,11.597 C23.413,12.332 23.712,13.252 23.712,14.357 C23.712,15.971 23.118,17.276 21.931,18.273 C20.744,19.27 19.18,19.769 17.241,19.769 C15.228,19.769 13.434,19.388 11.856,18.627 L11.856,17.24 C13.76,17.929 15.509,18.273 17.105,18.273 C18.609,18.273 19.81,17.92 20.708,17.213 C21.605,16.506 22.054,15.545 22.054,14.33 C22.054,13.587 21.809,12.953 21.319,12.427 C20.83,11.901 20.041,11.43 18.954,11.013 L15.799,9.789 C14.403,9.245 13.379,8.597 12.727,7.845 C12.074,7.093 11.748,6.164 11.748,5.058 C11.748,3.553 12.287,2.334 13.366,1.4 C14.444,0.467 15.863,-7.10542736e-15 17.621,-7.10542736e-15 C18.419,-7.10542736e-15 19.257,0.095 20.137,0.285 C21.016,0.476 21.845,0.743 22.625,1.087 L22.625,2.474 C20.776,1.822 19.135,1.495 17.703,1.495 C16.307,1.495 15.237,1.799 14.494,2.406 C13.751,3.014 13.379,3.879 13.379,5.003 C13.379,5.638 13.492,6.15 13.719,6.54 C13.946,6.93 14.317,7.283 14.834,7.6 C15.351,7.917 16.089,8.257 17.05,8.62 L19.96,9.735 C21.265,10.242 22.217,10.863 22.815,11.597 L22.815,11.597 Z M0,19.306 L1.604,19.306 L1.604,10.55 L9.191,10.55 L9.191,9.109 L1.604,9.109 L1.604,1.903 L10.578,1.903 L10.578,0.462 L0,0.462 L0,19.306 Z M51.708,26.767 L51.546,24.774 C51.841,24.746 54.478,24.419 54.478,21.579 C54.478,19.226 52.651,18.561 51.563,18.374 C51.05,18.286 50.696,17.823 50.734,17.315 C50.641,16.281 50.184,15.549 49.502,15.35 C48.954,15.189 48.379,15.402 48.007,15.906 C47.787,16.203 47.424,16.358 47.054,16.3 C46.688,16.245 46.382,15.993 46.259,15.644 C45.937,14.729 45.472,13.964 44.879,13.369 C44.158,12.646 42.18,11.093 39.394,12.273 C37.82,12.939 36.54,14.941 36.54,16.735 C36.54,16.942 36.553,17.146 36.576,17.347 C36.635,17.845 36.316,18.309 35.83,18.433 C34.728,18.714 33.414,19.482 33.414,21.544 C33.414,21.686 33.42,21.822 33.433,21.953 C33.58,23.522 35.004,24.754 36.675,24.755 L36.673,26.755 C33.981,26.753 31.684,24.724 31.44,22.138 C31.424,21.945 31.414,21.748 31.414,21.544 C31.414,19.297 32.567,17.558 34.54,16.755 L34.54,16.735 C34.54,14.125 36.291,11.415 38.614,10.431 C41.325,9.282 44.196,9.853 46.295,11.957 C46.794,12.457 47.222,13.037 47.576,13.691 C48.332,13.289 49.213,13.182 50.063,13.43 C51.415,13.826 52.351,14.979 52.649,16.577 C54.615,17.155 56.478,18.706 56.478,21.579 C56.478,25.377 53.357,26.634 51.708,26.767 L51.708,26.767 Z"></path> </g> </g>`, MONO_EC2 = `<g stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"> <path d="M9,39 L39,39 L39,9 L9,9 L9,39 Z M46,13 L46,11 L41,11 L41,8 C41,7.448 40.552,7 40,7 L37,7 L37,2 L35,2 L35,7 L31,7 L31,2 L29,2 L29,7 L25,7 L25,2 L23,2 L23,7 L19,7 L19,2 L17,2 L17,7 L13,7 L13,2 L11,2 L11,7 L8,7 C7.447,7 7,7.448 7,8 L7,11 L2,11 L2,13 L7,13 L7,17 L2,17 L2,19 L7,19 L7,23 L2,23 L2,25 L7,25 L7,29 L2,29 L2,31 L7,31 L7,35 L2,35 L2,37 L7,37 L7,40 C7,40.553 7.447,41 8,41 L11,41 L11,46 L13,46 L13,41 L17,41 L17,46 L19,46 L19,41 L23,41 L23,46 L25,46 L25,41 L29,41 L29,46 L31,46 L31,41 L35,41 L35,46 L37,46 L37,41 L40,41 C40.552,41 41,40.553 41,40 L41,37 L46,37 L46,35 L41,35 L41,31 L46,31 L46,29 L41,29 L41,25 L46,25 L46,23 L41,23 L41,19 L46,19 L46,17 L41,17 L41,13 L46,13 Z" fill="#5fd0e6"></path> </g>`;
   const LIVE_MS = 10000, DEMO_MS = 1000;
@@ -167,7 +169,7 @@
         <span class="txt">${esc(it.check.text)}</span>
         ${it.check.fix ? `<div class="fix"><code>${esc(it.check.fix)}</code><button type="button" class="copy" data-fix="${esc(it.check.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`;
-    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
+    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: scrollMotion() }); }));
     const want = ui.rdAllOpen === undefined ? items.length > 0 : ui.rdAllOpen;
     if (all.open !== want) { ui.rdSyncing = true; all.open = want; }
   }
@@ -205,7 +207,7 @@
         <span class="meta">${esc(h.productionInstanceId || "")}</span></div>
       <div class="rd-progress">${progressLine(r.progress)}</div>
       <div class="rd-stepper">${stages}</div>
-      <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check">${glyph(c.status)}
+      <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check" data-check="${esc(c.id)}">${glyph(c.status)}
           <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}${progressBar(c.progress)}</span>
           ${c.fix && !["pass", "na", "pending", "running"].includes(c.status) ? `<div class="fix"><code>${esc(c.fix)}</code>
             <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`;
@@ -248,16 +250,17 @@
     render(data);
   }
 
-  // The state strip: no longer drawn (the bell lists the problems); its sentence stays as the aria-label of the
-  // status region, and its class carries the overall tone.
+  // The state strip: no longer drawn (the bell lists the problems). Its sentence is the status region's text, visually
+  // hidden, so screen readers announce it when it changes (#137); it is also the region's aria-label, and the class
+  // carries the overall tone. The text is only rewritten when the sentence changes, or every poll would re-announce it.
   function renderStateBar(d) {
     const el = $("#statebar"), s = Summary.stateLine(d);
-    const sig = JSON.stringify(s);
+    el.className = s.tone;
+    const sig = s.text;
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
-    el.className = s.tone;
     el.setAttribute("aria-label", s.text);
-    el.innerHTML = "";
+    el.innerHTML = `<span class="sr-only">${esc(s.text)}</span>`;
   }
 
   // ------------------------------------------------------------ notification bell (#132)
@@ -270,18 +273,14 @@
   ui.firstSeen = new Map();
   ui.cleared = [];
   ui.seenMem = [];
-  // stored ids plus this visit's memory: storage may read but refuse writes (quota, policy), and then only memory has them
+  // only the storage I/O lives here; parsing, the union with this visit's memory and pruning are Summary's (unit-tested)
   function loadSeen() {
-    let stored = [];
-    try {
-      const v = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]");
-      if (Array.isArray(v)) stored = v.filter((x) => typeof x === "string");
-    } catch { /* storage blocked or corrupt: this visit's memory only */ }
-    return [...new Set([...stored, ...ui.seenMem])];
+    let raw = null;
+    try { raw = localStorage.getItem(SEEN_KEY); } catch { /* storage blocked: this visit's memory only */ }
+    return Summary.mergeSeen(Summary.parseSeen(raw), ui.seenMem);
   }
   function saveSeen(ids) {
-    const active = new Set(bell.notes ? allAlerts(bell.notes).map((a) => a.id) : []);
-    const keep = [...new Set(ids)].filter((id) => active.has(id)).slice(-SEEN_MAX);
+    const keep = Summary.pruneSeen(ids, bell.notes ? allAlerts(bell.notes).map((a) => a.id) : [], SEEN_MAX);
     ui.seenMem = keep;
     try { localStorage.setItem(SEEN_KEY, JSON.stringify(keep)); } catch { /* memory only */ }
   }
@@ -297,7 +296,7 @@
         if (now.has(id)) continue;
         const a = bell.prevInfo.get(id) || {};
         ui.firstSeen.delete(id);
-        ui.cleared = [{ id, host: a.host, text: a.text, at }, ...ui.cleared.filter((c) => c.id !== id)].slice(0, 5);
+        ui.cleared = [{ id, host: a.host, text: a.text, role: a.role, at }, ...ui.cleared.filter((c) => c.id !== id)].slice(0, 5);
       }
       ui.cleared = ui.cleared.filter((c) => !now.has(c.id));
     }
@@ -310,8 +309,10 @@
     if (ui.firstSeen.has(a.id)) return `<span class="bn-time">appeared ${esc(hhmm(ui.firstSeen.get(a.id)))} (while you were watching)</span>`;
     return "";
   }
+  // which instance an instance alert is about (two MPIO rows on one host are otherwise identical), whenever its role is known
+  const roleTag = (a) => (a.role ? ` <span class="bn-role">(${esc(a.role)})</span>` : "");
   const noteItem = (a) => `<button type="button" class="bn-item ${esc(a.level)}${a.seen ? "" : " unseen"}" data-nid="${esc(a.id)}">
-      <i class="bn-lvl" aria-hidden="true"></i><span class="bn-body"><span class="bn-line"><b>${esc(a.host)}</b> ${esc(a.text)}</span>${noteTime(a)}</span>
+      <i class="bn-lvl" aria-hidden="true"></i><span class="bn-body"><span class="bn-line"><b>${esc(a.host)}</b> ${esc(a.text)}${roleTag(a)}</span>${noteTime(a)}</span>
       ${a.seen ? "" : `<i class="bn-new" title="new"><span class="sr">new</span></i>`}</button>`;
   function noteGroup(g) {
     const what = `${g.label} on ${g.hosts} hosts${g.count !== g.hosts ? ` · ${g.count} alerts` : ""}`;
@@ -353,7 +354,7 @@
         : `<div class="bn-clear">Nothing needs attention.</div>`}
       ${setup ? `<h4>Setting up</h4><div class="bn-list">${setup}</div>` : ""}
       ${ui.cleared.length ? `<h4>Cleared while you were watching</h4><ul class="bn-cleared">${ui.cleared.map((c) =>
-        `<li><b>${esc(c.host)}</b> ${esc(c.text)} <span class="dim">${esc(hhmm(c.at))}</span></li>`).join("")}</ul>` : ""}
+        `<li><b>${esc(c.host)}</b> ${esc(c.text)}${roleTag(c)} <span class="dim">${esc(hhmm(c.at))}</span></li>`).join("")}</ul>` : ""}
       </div>`;
     if (html === bell.html) return;
     const panel = $("#bell-panel");
@@ -365,38 +366,79 @@
     if (refocus) (panel.querySelector(refocus) || $("#bell")).focus();
   }
 
-  function bellOpen(on) {
+  // fromKeys: opened with Enter or Space (a click event with detail 0), so focus moves to the panel's first control;
+  // a mouse click leaves focus on the bell. Escape hands it back to the bell either way.
+  function bellOpen(on, fromKeys) {
     const btn = $("#bell"), panel = $("#bell-panel");
     panel.hidden = !on;
     btn.setAttribute("aria-expanded", String(on));
+    if (on && fromKeys) panel.querySelector("button, summary, a[href], [tabindex]:not([tabindex='-1'])")?.focus();
   }
   const bellIsOpen = () => !$("#bell-panel").hidden;
+  // On a phone the header wraps taller than one row, so the panel's height comes from its measured height (CSS --hdr-h);
+  // set on load, on resize and on every render (the header's content changes). Guarded for the node smoke harness.
+  let hdrH = null;
+  function syncHeaderHeight() {
+    const h = Math.round($("header")?.getBoundingClientRect?.().height);
+    if (!(h > 0) || h === hdrH || !document.documentElement?.style?.setProperty) return;
+    hdrH = h;
+    document.documentElement.style.setProperty("--hdr-h", `${h}px`);
+  }
+  window.addEventListener("resize", syncHeaderHeight);
 
-  function pulse(el) {
+  // The pulse remembers its selector: a poll can redraw the pulsed element mid-animation (the readiness detail is rebuilt
+  // every poll), and the new element then carries on where the old one was, via a negative animation delay.
+  const PULSE_MS = 1500, pulsing = { sel: null, at: 0 };
+  function pulse(sel) {
+    const el = $(sel);
     if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.scrollIntoView({ block: "center", behavior: scrollMotion() });
+    pulsing.sel = sel;
+    pulsing.at = Date.now();
+    markPulse(el, 0);
+  }
+  function markPulse(el, elapsed) {
     el.classList.remove("pulse");
     void el.getBoundingClientRect();  // restart the animation when the same element pulses twice
+    el.style.animationDelay = elapsed ? `-${elapsed}ms` : "";
     el.classList.add("pulse");
     clearTimeout(el._pulse);
-    el._pulse = setTimeout(() => el.classList.remove("pulse"), 1500);
+    el._pulse = setTimeout(() => el.classList.remove("pulse"), PULSE_MS - elapsed);
+  }
+  function keepPulse() {
+    if (!pulsing.sel) return;
+    const elapsed = Date.now() - pulsing.at, el = elapsed < PULSE_MS ? $(pulsing.sel) : null;
+    if (elapsed >= PULSE_MS) pulsing.sel = null;
+    else if (el && !el.classList.contains("pulse")) markPulse(el, elapsed);
+  }
+  // Where a deep link lands: the exact spot when it is drawn (the instance in the diagram, the check row in the readiness
+  // detail), else the panel that shows the problem. Lag and clones have no finer spot than their panel.
+  const INSTANCE_KINDS = ["mpio", "postlaunch", "fenced"];
+  function alertSpot(entry, t) {
+    const spot = t.view === "readiness"
+      ? (entry.kind === "readiness" && entry.ref ? `#rd-detail [data-check="${CSS.escape(entry.ref)}"]` : null)
+      : (INSTANCE_KINDS.includes(entry.kind) && entry.ref ? `#arch [data-k="inst-${CSS.escape(entry.ref)}"]` : null);
+    const panel = t.view === "readiness" ? "#rd-detail" : FOCUS_EL[t.focus] || "#arch";
+    return spot && $(spot) ? spot : panel;
   }
 
-  // Deep link: the alert's tab, its host selected, the panel that shows the problem scrolled into view and pulsed.
+  // Deep link: like a host-card click (selectHost: ?host=, its file systems' panels open again), on the alert's tab, then
+  // the spot that shows the problem scrolled into view and pulsed.
   function openAlert(entry) {
     const t = entry.target || { view: "status", focus: "instance" };
     bellOpen(false);
     if (entry.id) saveSeen([...loadSeen(), entry.id]);
     const want = t.view === "readiness" ? "readiness" : "status";
     if (view() !== want) location.hash = `#${want}`;
-    if (t.view === "readiness") ui.rdSelected = entry.key; else ui.selected = entry.key;
+    if (t.view === "readiness") ui.rdSelected = entry.key;
+    selectHost(entry.key, ui.data);
     applyView();
     bell.html = "";  // the seen state changed
     if (ui.data) render(ui.data);
-    pulse($(t.view === "readiness" ? "#rd-detail" : FOCUS_EL[t.focus] || "#arch"));
+    pulse(alertSpot(entry, t));
   }
 
-  $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen()); });
+  $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen(), e.detail === 0); });
   $("#bell-panel")?.addEventListener("click", (e) => {
     const b = e.target.closest?.("button");
     if (!b) return;
@@ -454,6 +496,8 @@
     renderStateBar(d);
     renderBell(d);
     ui.data = d;
+    keepPulse();
+    syncHeaderHeight();
     if (tip.key) showTip(tip.key);
   }
 
@@ -572,16 +616,21 @@
       if (ui.data) render(ui.data);
     }));
     document.querySelectorAll(".host").forEach((el) => el.addEventListener("click", () => {
-      ui.selected = el.dataset.host;
-      ui.sig = "";
-      const picked = findHost(ui.data?.hosts || hosts, ui.selected);
-      if (picked) fsIdsOf(picked, d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
-      const p = new URLSearchParams(location.search);
-      p.set("host", ui.selected);
-      history.replaceState(null, "", `?${p}`);
+      selectHost(el.dataset.host, d);
       if (ui.data) render(ui.data);  // show the selection now, even while a slow poll is in flight
       tick();
     }));
+  }
+  // Pick a host the way a host-card click does (a bell deep link too): its file systems' panels and groups open again, and
+  // ?host= records it. The tab (#readiness) stays in the URL: a deep link may have just switched to it.
+  function selectHost(key, d) {
+    ui.selected = key;
+    ui.sig = "";
+    const picked = findHost(ui.data?.hosts || d?.hosts || [], key);
+    if (picked) fsIdsOf(picked, ui.data || d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
+    const p = new URLSearchParams(location.search);
+    p.set("host", key);
+    history.replaceState(null, "", `?${p}${location.hash}`);
   }
 
   // ------------------------------------------------------------ diagram

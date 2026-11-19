@@ -125,6 +125,25 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual([i["type"] for i in got["items"]], ["alert", "alert"])
         self.assertEqual(got["count"], 2)
 
+    def test_instance_alerts_carry_the_instance_role(self):
+        """#137: two MPIO rows on one host differ only by instance; the entry carries that instance's role (source,
+        drill, recovery) so the bell can say which. Alerts not about an instance (lag, readiness, legacy) carry none."""
+        a = "[%s,%s,%s,%s,%s]" % (alert("warn", "i-1: MPIO 1/2 paths", "mpio", "i-1"), alert("warn", "i-2: MPIO 1/2 paths", "mpio", "i-2"),
+                                  alert("warn", "replication lag 431s", "lag"), alert("crit", "readiness: Tag: missing", "readiness", "tag"),
+                                  alert("warn", "i-1: something old"))
+        h = ("{hostname:'SQL01',state:'drill',health:'warn',alerts:%s,readiness:{state:'ready',checks:[]},"
+             "instances:[{instanceId:'i-1',role:'source',production:true},{instanceId:'i-2',role:'drill'}]}") % a
+        got = run("S.notifications({hosts:[%s]},[])" % h)
+        roles = {(i["kind"], i["ref"]): i.get("role") for i in got["items"]}
+        self.assertEqual(roles[("mpio", "i-1")], "source")
+        self.assertEqual(roles[("mpio", "i-2")], "drill")
+        self.assertIsNone(roles[("lag", None)])
+        self.assertIsNone(roles[("readiness", "tag")])
+        self.assertIsNone(roles[("other", "something old")])
+        self.assertEqual(got["items"][0]["text"], "Tag: missing")  # the text itself is unchanged; the role is its own field
+        unknown = run("S.notifications({hosts:[{hostname:'A',alerts:[%s]}]},[])" % alert("warn", "i-9: MPIO 1/2 paths", "mpio", "i-9"))
+        self.assertIsNone(unknown["items"][0]["role"])  # an instance missing from instances[]: no role, no throw
+
     def test_id_survives_text_change(self):
         one = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 2/4 paths", "mpio", "i-1"))])
         two = self.n([host("A", alerts="[%s]" % alert("warn", "i-1: MPIO 3/4 paths", "mpio", "i-1"))])
@@ -225,6 +244,33 @@ class BellAgeTest(unittest.TestCase):
     def test_missing_or_bad_time(self):
         self.assertEqual(run("S.bellAge(null, 0)"), "")
         self.assertEqual(run("S.bellAge('nope', 0)"), "")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class SeenIdsTest(unittest.TestCase):
+    """#137: the pure half of the bell's seen-id storage; app.js only reads and writes localStorage around these."""
+
+    def test_parse_is_defensive(self):
+        self.assertEqual(run("S.parseSeen('[\"a|mpio|i-1\",\"b|lag|\"]')"), ["a|mpio|i-1", "b|lag|"])
+        for raw in ("null", "undefined", "''", "'{not json'", "'{\"a\":1}'", "'\"a\"'", "'42'", "'null'"):
+            self.assertEqual(run("S.parseSeen(%s)" % raw), [], raw)
+        self.assertEqual(run("S.parseSeen('[\"a\",1,null,{\"x\":1},\"b\"]')"), ["a", "b"])  # only strings survive
+
+    def test_merge_is_the_union_without_duplicates(self):
+        self.assertEqual(run("S.mergeSeen(['a','b'],['b','c'])"), ["a", "b", "c"])
+        self.assertEqual(run("S.mergeSeen([],['m'])"), ["m"])  # storage refused writes: memory still counts
+        self.assertEqual(run("S.mergeSeen(null,undefined)"), [])
+
+    def test_prune_keeps_only_active_ids_deduplicated(self):
+        self.assertEqual(run("S.pruneSeen(['a','x','b','a'],['a','b','c'],500)"), ["a", "b"])
+        self.assertEqual(run("S.pruneSeen(['a'],[],500)"), [])
+        self.assertEqual(run("S.pruneSeen(['a','b'],new Set(['b']),500)"), ["b"])  # a Set of active ids works too
+
+    def test_prune_caps_to_the_newest(self):
+        got = run("S.pruneSeen(Array.from({length:600},(_, i)=>'id'+i),Array.from({length:600},(_, i)=>'id'+i),500)")
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0], "id100")  # the oldest are dropped, the newest (last) kept
+        self.assertEqual(got[-1], "id599")
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")

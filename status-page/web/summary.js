@@ -41,6 +41,7 @@
     const alerts = [], setup = [];
     for (const h of (d && d.hosts) || []) {
       const key = h.key || h.hostname;
+      const roleOf = new Map((h.instances || []).map((i) => [i.instanceId, i.role]));
       if (h.readiness && ["syncing", "onboarding"].includes(h.readiness.state)) setup.push({ host: h.hostname, key, state: h.readiness.state });
       for (const a of h.alerts || []) {
         const kind = a.kind || "other";
@@ -49,9 +50,12 @@
         if (kind === "readiness") text = text.replace(/^readiness: /, "");
         // the bell shows lag coarsely ("replication lag ~8m"), so its markup holds within a minute; the host card keeps the seconds
         if (kind === "lag") text = text.replace(/(\d+)s$/, (m, sec) => { const c = coarse(Number(sec)); return c === "<1m" ? c : `~${c}`; });
+        // a legacy alert (no kind) has no ref, so its text stands in for one: its id then changes whenever the text does
         const ref = a.kind ? (a.ref == null ? null : a.ref) : text;
         const id = `${key}|${kind}|${ref ?? ""}`;
-        alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
+        // the role of the instance an instance alert is about, so two same-kind rows on one host can be told apart
+        const role = a.kind && kind !== "readiness" && ref != null ? roleOf.get(ref) || null : null;
+        alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, role, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
       }
     }
     const lvl = (x) => (x === "crit" ? 0 : 1);
@@ -88,6 +92,22 @@
     return s < 60 ? "<1m" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
   }
 
+  // The bell's seen ids, stored as a JSON array in this browser (app.js does the localStorage reads and writes).
+  // Whatever was stored, parse to an array of strings: blocked, missing, corrupt or foreign values read as none seen.
+  function parseSeen(raw) {
+    try {
+      const v = JSON.parse(raw == null || raw === "" ? "[]" : raw);
+      return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    } catch { return []; }
+  }
+  // stored ids plus this visit's memory: storage may read but refuse writes (quota, policy), and then only memory has them
+  const mergeSeen = (stored, mem) => [...new Set([...(stored || []), ...(mem || [])])];
+  // what is worth keeping: ids of alerts still active, once each, the newest `cap` (later ids are newer)
+  function pruneSeen(ids, activeIds, cap) {
+    const active = activeIds instanceof Set ? activeIds : new Set(activeIds || []);
+    return [...new Set(ids || [])].filter((id) => active.has(id)).slice(-cap);
+  }
+
   const RANK = { crit: 0, warn: 1, unknown: 1 };
   function attention(hosts) {
     const out = [];
@@ -107,5 +127,5 @@
     return `${label}: now ${r(v[v.length - 1])}${u}, min ${r(Math.min(...v))}, max ${r(Math.max(...v))} over the last ${v.length} samples`;
   }
 
-  return { stateLine, problems, notifications, bellAge, attention, describeSeries };
+  return { stateLine, problems, notifications, bellAge, parseSeen, mergeSeen, pruneSeen, attention, describeSeries };
 });

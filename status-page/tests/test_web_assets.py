@@ -63,6 +63,20 @@ class StateStripTest(unittest.TestCase):
         self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
         self.assertNotIn("class=\"sb-text\"", js)
 
+    def test_the_status_region_holds_the_sentence_visually_hidden_not_display_none(self):
+        """#137: a live region announces its text, not its aria-label, so the sentence is a visually hidden text node;
+        the bar is never display:none (hidden content is not announced) and .sr-only clips rather than hides."""
+        js, css = read("app.js"), read("style.css")
+        body = js[js.index("function renderStateBar"):js.index("// ----", js.index("function renderStateBar"))]
+        self.assertIn('class="sr-only"', body)
+        self.assertIn("esc(s.text)", body)
+        self.assertIn("dataset.sig === sig", body)  # unchanged sentence: no rewrite, no re-announcement
+        self.assertNotRegex(css, r"#statebar:empty\s*\{[^}]*display\s*:\s*none")
+        sr = re.search(r"\.sr-only\s*\{([^}]*)\}", css)
+        self.assertTrue(sr, ".sr-only is missing")
+        self.assertIn("clip", sr.group(1))
+        self.assertNotRegex(sr.group(1), r"display\s*:\s*none|visibility\s*:\s*hidden")
+
 
 class BellPanelTest(unittest.TestCase):
     def test_outside_click_ignores_clicks_from_inside_a_re_rendered_panel(self):
@@ -73,6 +87,45 @@ class BellPanelTest(unittest.TestCase):
         handler = js[js.rindex("document.addEventListener(\"click\"", 0, start):js.index("});", start)]
         self.assertIn("composedPath()", handler)
         self.assertNotIn(".contains(e.target)", handler)
+
+
+    def test_panel_is_a_non_modal_dialog_named_notifications(self):
+        """#137: the panel is a dialog (not a region), named, non-modal; Escape still hands focus back to the bell."""
+        html, js = read("index.html"), read("app.js")
+        tag = re.search(r'<div id="bell-panel"[^>]*>', html).group(0)
+        for attr in ('role="dialog"', 'aria-label="Notifications"', 'aria-modal="false"'):
+            self.assertIn(attr, tag)
+        self.assertIn('e.key === "Escape" && bellIsOpen()) { bellOpen(false); $("#bell").focus(); }', js)
+        self.assertIn("e.detail === 0", js)
+        self.assertIn('typeof matchMedia === "function"', js)  # guarded: no matchMedia in the node smoke harness
+        self.assertNotIn('behavior: "smooth"', js)  # every scroll goes through the reduced-motion check
+
+    def test_phone_panel_height_follows_the_real_header(self):
+        """#137: the header wraps taller on a phone; the panel's height uses its measured height (--hdr-h) and dvh,
+        with a vh rule first for browsers without dvh."""
+        css, js = read("style.css"), read("app.js")
+        phone = css[css.index("@media (max-width: 600px)", css.index(".bell-panel")):]
+        phone = phone[:phone.index("\n}")]
+        vh = phone.index("max-height: calc(100vh - var(--hdr-h, 70px) - 16px)")
+        self.assertLess(vh, phone.index("max-height: calc(100dvh - var(--hdr-h, 70px) - 16px)"))
+        self.assertNotIn("100vh - 70px", css)
+        self.assertIn('"--hdr-h"', js)
+        self.assertIn('addEventListener("resize"', js)
+
+    def test_deep_links_share_the_host_card_click_path(self):
+        """#137: a deep link updates ?host= and reopens the host's file-system panels exactly like a host-card click,
+        through one function, keeping the tab in the URL; the spot pulse has keyframes no later rule can replace."""
+        js, css = read("app.js"), read("style.css")
+        open_alert = js[js.index("function openAlert"):js.index("$(\"#bell\")?.addEventListener")]
+        self.assertIn("selectHost(entry.key", open_alert)
+        cards = js[js.index('querySelectorAll(".host").forEach'):js.index("function selectHost")]
+        self.assertIn("selectHost(el.dataset.host", cards)
+        body = js[js.index("function selectHost"):js.index("// ----", js.index("function selectHost"))]
+        for needle in ("ui.fsCollapsed.delete(id)", "delete ui.fsOpen[id]", 'p.set("host"', "${location.hash}"):
+            self.assertIn(needle, body)
+        self.assertIn('data-check="${esc(c.id)}"', js)
+        self.assertRegex(css, r"\.pulse\s*\{[^}]*animation\s*:\s*spotpulse")
+        self.assertEqual(len(re.findall(r"@keyframes spotpulse\b", css)), 1)
 
 
 class DrivePanelTest(unittest.TestCase):
@@ -237,10 +290,9 @@ class ChartHoverTest(unittest.TestCase):
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
-        for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=27", html)
-        self.assertIn("summary.js?v=27", html)
-        self.assertNotIn("?v=23", html)
+        for name in ("style.css", "demo.js", "summary.js", "drives.js", "app.js"):
+            self.assertIn(f"{name}?v=28", html)
+        self.assertNotIn("?v=27", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -298,6 +350,16 @@ class SeveralFileSystemsTest(unittest.TestCase):
 
     def test_faded_volume_rule_is_kept_per_panel(self):
         self.assertIn("opacity:.55", read("app.js"))
+
+
+class DemoParityTest(unittest.TestCase):
+    def test_demo_post_launch_alert_fires_on_the_same_statuses_as_the_collector(self):
+        """#137: the collector raises the post-launch alert for a Failed or TimedOut workflow; the demo mirrors it."""
+        with open(os.path.join(WEB, "..", "collector.py"), encoding="utf-8") as f:
+            py = f.read()
+        self.assertIn('get("status") in ("Failed", "TimedOut"):\n                alerts.append(_alert("crit", f"{i[\'instanceId\']}: post-launch failed', py)
+        line = next(l for l in read("demo.js").splitlines() if '"postlaunch"' in l)
+        self.assertIn('["Failed", "TimedOut"].includes(i.workflow?.status)', line)
 
 
 class FleetDemoTest(unittest.TestCase):
