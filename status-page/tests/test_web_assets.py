@@ -40,6 +40,26 @@ class StateStripTest(unittest.TestCase):
             self.assertIn("#statebar.%s" % tone, css)
 
 
+class PathColoursTest(unittest.TestCase):
+    """The path colours were checked with the dataviz palette validator (dark surface #0b1322, all pairs): blue, pink and
+    orange pass every check. Red is reserved for "down" and is never a path-type colour."""
+
+    def test_tokens_and_no_violet(self):
+        css = read("style.css")
+        for token, value in (("--source", "#4f8cf0"), ("--drill", "#d65db1"), ("--recovery", "#dc6d32")):
+            self.assertRegex(css, r"%s\s*:\s*%s" % (re.escape(token), value))
+        for name in ("style.css", "app.js", "demo.js", "index.html"):
+            text = read(name).lower()
+            for violet in ("a78bfa", "8b5cf6", "4c1d95", "--violet"):
+                self.assertNotIn(violet, text, f"{violet} still in {name}")
+
+    def test_path_types_differ_by_line_style_not_only_colour(self):
+        css = read("style.css")
+        patterns = {kind: re.search(r"svg \.path-flow\.%s\s*\{[^}]*stroke-dasharray\s*:\s*([^;}]+)" % kind, css) for kind in ("p-source", "p-drill", "p-recovery")}
+        self.assertTrue(all(patterns.values()), patterns)
+        self.assertEqual(len({m.group(1).strip() for m in patterns.values()}), 3)
+
+
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")

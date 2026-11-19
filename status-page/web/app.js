@@ -509,7 +509,7 @@
       clones.forEach((v) => {
         const a = vp[v.parent], b = vp[v.name];
         if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
-          <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#a78bfa">◷<title>FlexClone from CG snapshot</title></text></g>`);
+          <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#d65db1">◷<title>FlexClone from CG snapshot</title></text></g>`);
       });
       boxVols.forEach((v) => {
         const { x, y } = vp[v.name];
@@ -541,7 +541,7 @@
       out.push(`<g data-k="repl-${esc(rep.direction)}"><path class="repl ${bad ? "bad" : ""}" d="M${fx} ${fy} C${fx + dir * 90} ${fy + 40}, ${ex - dir * 90} ${ey}, ${ex} ${ey}"/>
         <rect class="staging" x="${sx}" y="${sy}" width="130" height="44" rx="8"/>
         <text x="${sx + 65}" y="${sy + 17}" font-size="10" text-anchor="middle">DRS staging ${rep.direction === "failback" ? "(failback)" : ""}</text>
-        <text id="rep-lag" x="${sx + 65}" y="${sy + 33}" font-size="10" text-anchor="middle" fill="#fbbf24">lag ${fmtLag(rep.lagSeconds)}</text></g>`);
+        <text id="rep-lag" x="${sx + 65}" y="${sy + 33}" font-size="10" text-anchor="middle" fill="#8fa3c4">lag ${fmtLag(rep.lagSeconds)}</text></g>`);
     }
 
     // iSCSI paths (drawn before cards so cards sit on top): one line per session to each FSxN
@@ -728,7 +728,7 @@
             <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
         </div>
         <div class="tile"><div class="k">Throughput</div><div class="v">${last(m.throughput)?.toFixed?.(1) ?? "—"} <small>MBps</small></div>${spark(m.throughput, "#22d3ee", f.throughputCapMBps)}</div>
-        <div class="tile"><div class="k">IOPS</div><div class="v">${last(m.iops) != null ? Math.round(last(m.iops)) : "—"}</div>${spark(m.iops, "#a78bfa")}</div>
+        <div class="tile"><div class="k">IOPS</div><div class="v">${last(m.iops) != null ? Math.round(last(m.iops)) : "—"}</div>${spark(m.iops, "#60a5fa")}</div>
         <div class="tile"><div class="k">Latency</div><div class="v">${last(m.latency)?.toFixed?.(2) ?? "—"} <small>ms</small></div>${spark(m.latency, "#fbbf24")}</div>
         <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
       </div>
