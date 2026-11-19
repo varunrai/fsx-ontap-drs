@@ -89,6 +89,17 @@ class BellPanelTest(unittest.TestCase):
         self.assertNotIn(".contains(e.target)", handler)
 
 
+    def test_panel_is_a_non_modal_dialog_named_notifications(self):
+        """#137: the panel is a dialog (not a region), named, non-modal; Escape still hands focus back to the bell."""
+        html, js = read("index.html"), read("app.js")
+        tag = re.search(r'<div id="bell-panel"[^>]*>', html).group(0)
+        for attr in ('role="dialog"', 'aria-label="Notifications"', 'aria-modal="false"'):
+            self.assertIn(attr, tag)
+        self.assertIn('e.key === "Escape" && bellIsOpen()) { bellOpen(false); $("#bell").focus(); }', js)
+        self.assertIn("e.detail === 0", js)
+        self.assertIn('typeof matchMedia === "function"', js)  # guarded: no matchMedia in the node smoke harness
+        self.assertNotIn('behavior: "smooth"', js)  # every scroll goes through the reduced-motion check
+
     def test_deep_links_share_the_host_card_click_path(self):
         """#137: a deep link updates ?host= and reopens the host's file-system panels exactly like a host-card click,
         through one function, keeping the tab in the URL; the spot pulse has keyframes no later rule can replace."""

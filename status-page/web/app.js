@@ -6,6 +6,8 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
+  // scrolling animates only when the reader allows motion (matchMedia is missing in the node smoke harness)
+  const scrollMotion = () => (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
   const LIVE_MS = 10000, DEMO_MS = 1000;
   const ui = { drv: { mode: "windows", sel: null }, selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
@@ -165,7 +167,7 @@
         <span class="txt">${esc(it.check.text)}</span>
         ${it.check.fix ? `<div class="fix"><code>${esc(it.check.fix)}</code><button type="button" class="copy" data-fix="${esc(it.check.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`
       : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`;
-    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
+    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: scrollMotion() }); }));
     const want = ui.rdAllOpen === undefined ? items.length > 0 : ui.rdAllOpen;
     if (all.open !== want) { ui.rdSyncing = true; all.open = want; }
   }
@@ -366,10 +368,13 @@
     if (refocus) (panel.querySelector(refocus) || $("#bell")).focus();
   }
 
-  function bellOpen(on) {
+  // fromKeys: opened with Enter or Space (a click event with detail 0), so focus moves to the panel's first control;
+  // a mouse click leaves focus on the bell. Escape hands it back to the bell either way.
+  function bellOpen(on, fromKeys) {
     const btn = $("#bell"), panel = $("#bell-panel");
     panel.hidden = !on;
     btn.setAttribute("aria-expanded", String(on));
+    if (on && fromKeys) panel.querySelector("button, summary, a[href], [tabindex]:not([tabindex='-1'])")?.focus();
   }
   const bellIsOpen = () => !$("#bell-panel").hidden;
 
@@ -379,7 +384,7 @@
   function pulse(sel) {
     const el = $(sel);
     if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.scrollIntoView({ block: "center", behavior: scrollMotion() });
     pulsing.sel = sel;
     pulsing.at = Date.now();
     markPulse(el, 0);
@@ -425,7 +430,7 @@
     pulse(alertSpot(entry, t));
   }
 
-  $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen()); });
+  $("#bell")?.addEventListener("click", (e) => { e.stopPropagation(); bellOpen(!bellIsOpen(), e.detail === 0); });
   $("#bell-panel")?.addEventListener("click", (e) => {
     const b = e.target.closest?.("button");
     if (!b) return;

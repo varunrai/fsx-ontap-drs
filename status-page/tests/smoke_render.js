@@ -110,8 +110,26 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     const u1 = urls[urls.length - 1] || "";
     if (!/[?&]host=SQL01(&|#|$)/.test(u1)) failures.push(`deep link (mpio): the URL ${JSON.stringify(u1)} does not select SQL01`);
     if (!pulsed('#arch [data-k="inst-i-0eeeeeeeeeeeeeeee"]')) failures.push("deep link (mpio): the drill instance in the diagram was not pulsed");
+    let scrolled = null;
+    el("#flow").scrollIntoView = (o) => { scrolled = o; };
     clickNote(noteOf("lag").id);
     if (!pulsed("#flow")) failures.push("deep link (lag): the replication panel was not pulsed");
+    if (!scrolled || scrolled.behavior !== "smooth") failures.push(`deep link: scrolled ${JSON.stringify(scrolled)} without reduced motion, expected smooth`);
+    ctx.matchMedia = (q) => ({ matches: q === "(prefers-reduced-motion: reduce)" });
+    clickNote(noteOf("lag").id);
+    if (!scrolled || scrolled.behavior !== "auto") failures.push(`deep link: scrolled ${JSON.stringify(scrolled)} under reduced motion, expected auto`);
+    delete ctx.matchMedia;
+    // #137: the bell opened from the keyboard (a click with detail 0) moves focus into the panel; a mouse click does not
+    let focused = 0;
+    el("x").focus = () => { focused++; };
+    const bellClick = (detail) => store["#bell"]._l.click.forEach((fn) => fn({ detail, stopPropagation() {} }));
+    store["#bell-panel"].hidden = true;
+    bellClick(1);
+    if (store["#bell-panel"].hidden || focused) failures.push(`bell: a mouse click did not open the panel or moved focus (${focused})`);
+    bellClick(1);
+    bellClick(0);
+    if (store["#bell-panel"].hidden || focused !== 1) failures.push(`bell: opening from the keyboard did not move focus into the panel (${focused})`);
+    store["#bell-panel"].hidden = true;
     ctx.Demo.set("fleet");
     await tick();
     const rd = noteOf("readiness", "launchTemplate");
