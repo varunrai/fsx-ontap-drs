@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -33,7 +34,8 @@ class HandlerCase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.web = self.tmp.name
         for name, body in {"index.html": "<html>hi</html>", "app.js": "var a=1;",
-                           "demo.js": "var d=1;", "style.css": "body{}"}.items():
+                           "demo.js": "var d=1;", "summary.js": "var s=1;",
+                           "drives.js": "var r=1;", "style.css": "body{}"}.items():
             with open(os.path.join(self.web, name), "w") as f:
                 f.write(body)
         with open(os.path.join(os.path.dirname(self.web), "secret"), "w") as f:
@@ -145,6 +147,21 @@ class ApiTest(HandlerCase):
         self.assertEqual(resp["statusCode"], 200)
 
 
+class RealWebDirTest(unittest.TestCase):
+    """The page the Lambda serves must be able to load: every script and stylesheet index.html references has to be served."""
+
+    WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web")
+
+    def test_every_asset_index_html_references_is_served(self):
+        with open(os.path.join(self.WEB, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        refs = re.findall(r'<script[^>]+src="([^"?#]+)', html) + re.findall(r'<link[^>]+rel="stylesheet"[^>]+href="([^"?#]+)', html)
+        self.assertGreaterEqual(len(refs), 5, refs)  # style.css and the four scripts today
+        h = lh.make_handler(fake_status, KEY, self.WEB, clock=lambda: 1000.0)
+        for ref in refs:
+            self.assertEqual(h(event("/" + ref), None)["statusCode"], 200, ref)
+
+
 class StaticTest(HandlerCase):
     def test_serves_index_at_root(self):
         for path in ("/", "/index.html"):
@@ -159,14 +176,14 @@ class StaticTest(HandlerCase):
         self.assertTrue(h(event("/demo.js"), None)["headers"]["Content-Type"].startswith("text/javascript"))
         self.assertTrue(h(event("/style.css"), None)["headers"]["Content-Type"].startswith("text/css"))
 
-    def test_only_the_four_known_files_are_served(self):
+    def test_only_the_known_files_are_served(self):
         for name in ("foo.json", "notes.txt", "logo.png"):
             with open(os.path.join(self.web, name), "w") as f:
                 f.write("stray")
         h = self.handler()
         for path in ("/foo.json", "/notes.txt", "/logo.png"):
             self.assertEqual(h(event(path), None)["statusCode"], 404, path)
-        for path in ("/", "/index.html", "/app.js", "/demo.js", "/style.css"):
+        for path in ("/", "/index.html", "/app.js", "/demo.js", "/summary.js", "/drives.js", "/style.css"):
             self.assertEqual(h(event(path), None)["statusCode"], 200, path)
 
     def test_symlinked_allowlisted_file_404(self):
