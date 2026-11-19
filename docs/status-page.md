@@ -8,9 +8,13 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
 
 ## What it shows
 
+- **A state strip** under the tabs: one sentence saying whether DR is healthy ("3 of 3 hosts ready, nothing needs
+  attention"). During a drill, recovery or failback it shows how far the post-launch run has got ("Drill on APP01 is
+  running: step 3 of 9"), and turns red when a run fails.
 - **Hosts:** DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag, alerts.
 - **A live architecture diagram:** both AZs, the source, drill and recovery instances, the security-group state,
-  the iSCSI paths per MPIO session (a down path is red), the FSxN HA pair, production volumes with their drill
+  the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
+  path is red), the FSxN HA pair, production volumes with their drill
   FlexClones and QoS, DRS replication, and a fenced source greyed out.
 - **Data disks:** a tile per LUN with drive letter and NTFS usage, kept separate from the ONTAP written space shown
   per FSxN volume.
@@ -98,6 +102,8 @@ The **Onboarding & readiness** tab answers two questions: how far along is the o
 onboarded server still ready for a drill or a recovery. It is read-only like the rest of the page; the fix for
 anything it flags is one of the operator scripts, and the page shows that command.
 
+- **Needs attention:** every warning or failed check across the hosts, worst first, each with the command that fixes
+  it. The matrix below it is collapsed while everything passes.
 - **Fleet matrix:** one row per host, one column per check. Hosts that need attention sort first. A host appears as
   soon as `onboard.sh` starts on it, before it has a host record or a DRS source server.
 - **Host detail** (click a row): a stepper (Preflight, DRS agent, Replication, Tag + record, Launch settings,
@@ -138,7 +144,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   alert). If DRS has not started the action 30 minutes after the launch, the check is `crit` ("drill stalled").
 - **Never drilled is `untested`, not a warning.** A host whose configuration is all correct but that has never been
   drilled has not proven it can recover, but nothing is wrong either. The "Last drill" check shows `untested`
-  (violet, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays
+  (blue, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays
   healthy on the DR status tab. It turns `ready` after the first successful drill. A drill that is merely old is a
   warning ("drill overdue"). DRS job history is read for the drill limit plus a day, so a drill older than that
   cannot be told apart from none and also shows as `untested`.
