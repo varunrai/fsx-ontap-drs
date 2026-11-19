@@ -7,7 +7,7 @@
   const params = new URLSearchParams(location.search);
   const isDemo = params.has("demo");
   const LIVE_MS = 10000, DEMO_MS = 1000;
-  const ui = { selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
+  const ui = { drv: { mode: "windows", sel: null }, selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
   const hk = (h) => h.key || h.hostname;
   const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
@@ -49,7 +49,7 @@
   };
   const ago = (iso) => (iso ? dur((Date.now() - Date.parse(iso)) / 1000) : "—");
   const fit = (t, n) => { t = String(t ?? ""); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-  const gib = (v) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(1)} TiB` : `${Math.round(v)} GiB`);
+  const gib = (v) => Drives.fmtGiB(v);
   // NTFS fullness from the guest report, else ONTAP thin usage of the LUN
   const fullness = (l) => (l.fsSizeGiB ? { pct: l.fsUsedGiB / l.fsSizeGiB, src: "ntfs" }
     : l.sizeGiB ? { pct: (l.usedGiB || 0) / l.sizeGiB, src: "ontap" } : { pct: 0, src: null });
@@ -108,6 +108,7 @@
   function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
   function applyView() {
     const v = view();
+    document.body.dataset.view = v;  // the strip's problem chips are for the status tab: the readiness tab lists them in full
     $("#view-status").hidden = v !== "status";
     $("#view-readiness").hidden = v !== "readiness";
     $("#tab-status").setAttribute("aria-selected", String(v === "status"));
@@ -134,10 +135,12 @@
     const bad = hosts.filter((h) => ["drift", "failed"].includes(h.readiness.state)).length;
     $("#rd-count").innerHTML = bad ? `<b class="crit">${bad}</b>` : "";
     if (!hosts.length) {
+      $("#rd-attention").innerHTML = "";
       $("#rd-matrix").innerHTML = `<div class="dim">No hosts yet. Onboard a server with scripts/onboard.sh and it appears here while it runs.</div>`;
       $("#rd-detail").innerHTML = "";
       return;
     }
+    renderAttention(hosts);
     if (!hosts.find((h) => hk(h) === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => hk(h) === ui.selected) ? ui.selected : hk(hosts[0]);
     const labels = hosts[0].readiness.checks.map((c) => c.label);
     $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
@@ -153,6 +156,24 @@
     });
     renderReadinessDetail(hosts.find((h) => hk(h) === ui.rdSelected));
   }
+
+  // Problems first: every warning or failed check across the hosts, worst first, each with the command that fixes it.
+  // The full matrix sits below in a <details> that starts open only while something needs attention; the reader's choice then sticks.
+  function renderAttention(hosts) {
+    const items = Summary.attention(hosts), el = $("#rd-attention"), all = $("#rd-all");
+    el.innerHTML = items.length ? `<div class="rd-checks">${items.map((it) => `<div class="rd-check">${glyph(it.check.status)}
+        <span class="lbl"><button type="button" class="linkbtn" data-rd-host="${esc(it.key)}">${esc(it.host)}</button> · ${esc(it.check.label)}</span>
+        <span class="txt">${esc(it.check.text)}</span>
+        ${it.check.fix ? `<div class="fix"><code>${esc(it.check.fix)}</code><button type="button" class="copy" data-fix="${esc(it.check.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`
+      : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`;
+    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
+    const want = ui.rdAllOpen === undefined ? items.length > 0 : ui.rdAllOpen;
+    if (all.open !== want) { ui.rdSyncing = true; all.open = want; }
+  }
+  $("#rd-all")?.addEventListener("toggle", (e) => {
+    if (ui.rdSyncing) { ui.rdSyncing = false; return; }  // our own open/close, not the reader's
+    ui.rdAllOpen = e.target.open;
+  });
 
   function fsGroupRow(d, id, span) {
     const f = fileSystemsOf(d).find((x) => x.id === id) || {};
@@ -226,13 +247,28 @@
     render(data);
   }
 
+  // The state strip: up to three active problems, worst first (click one to select its host). The strip's sentence is its
+  // aria-label for screen readers; nothing is drawn when all is well.
+  function renderStateBar(d) {
+    const el = $("#statebar"), s = Summary.stateLine(d), probs = Summary.problems(d);
+    const sig = JSON.stringify([s, probs]);
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.className = s.tone;
+    el.setAttribute("aria-label", s.text);
+    el.innerHTML = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
+    el.querySelectorAll("[data-attn-host]").forEach((b) => b.addEventListener("click", () => { ui.selected = b.dataset.attnHost; if (ui.data) render(ui.data); }));
+  }
+
   function banner(html) {
     const b = $("#banner");
     b.innerHTML = html || "";
     b.classList.toggle("show", !!html);
   }
 
+  let cur = null;  // the payload being rendered (the diagram helpers below read volumes from it)
   function render(d) {
+    cur = d;
     $("#mode").className = `pill ${d.source === "demo" ? "demo" : "live"}`;
     $("#mode").textContent = d.source === "demo" ? "DEMO" : "LIVE";
     const fss = fileSystemsOf(d);
@@ -249,6 +285,7 @@
     renderFlow(host);
     renderEvents(d.events || []);
     renderReadiness(d);
+    renderStateBar(d);
     ui.data = d;
     if (tip.key) showTip(tip.key);
   }
@@ -284,8 +321,8 @@
     const q = fsq.q.trim().toLowerCase();
     const shown = q ? sorted.filter((f) => [fsName(f), f.id, f.backend, HEALTH_WORD[fsHealth(f)]].some((v) => String(v || "").toLowerCase().includes(q))) : sorted;
     const nSel = ui.fsSel.size;
-    const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% full · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
-    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0]), [...ui.fsSel], q, fsq.open]);
+    const tip = (f) => `${fsName(f)} · ${HEALTH_WORD[fsHealth(f)]} · ${Math.round(fsPct(f))}% SSD full${f.capacity?.poolUsedGiB != null ? ` · pool ${gib(f.capacity.poolUsedGiB)}` : ""} · ${hosts[f.id] || 0} host${hosts[f.id] === 1 ? "" : "s"}`;
+    const sig = JSON.stringify([sorted.map((f) => [f.id, fsName(f), fsHealth(f), Math.round(fsPct(f)), hosts[f.id] || 0, f.capacity?.poolUsedGiB ?? null]), [...ui.fsSel], q, fsq.open]);
     if (el.dataset.sig === sig) return;  // rebuild only on change: a refresh never resets focus or scrolling
     el.dataset.sig = sig;
     const keep = el.querySelector(".fsf-list")?.scrollTop || 0, hadFocus = document.activeElement?.closest?.("#fs-filter") ? document.activeElement.dataset.fsId || document.activeElement.id : null;
@@ -331,7 +368,7 @@
       return `<div class="host ghost ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}"><div class="name">${esc(h.hostname)}</div>
         <span class="dim">also uses this file system · spans ${spans} FS</span></div>`;
     }
-    return `<div class="host ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}">
+    return `<div class="host ${hk(h) === ui.selected ? "sel" : ""} ${h.health === "warn" || h.health === "crit" ? `h-${h.health}` : ""}" data-host="${esc(hk(h))}">
         <span class="hdot ${h.health}"></span>
         <div class="name">${esc(h.hostname)}${spans > 1 ? ` <span class="spans">spans ${spans} FS</span>` : ""}</div>
         <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${readinessBadge(h)}
@@ -381,7 +418,7 @@
   }
 
   // ------------------------------------------------------------ diagram
-  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, FS_GAP = 298;
+  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, BASE_H = 70, FS_GAP = 298 + BASE_H;  // BASE_H: the tier base under each file system box
   // the file systems a host uses, in payload order (one box each in the diagram)
   const boxesOf = (d, host) => {
     const ids = fsIdsOf(host, d), all = fileSystemsOf(d);
@@ -402,10 +439,10 @@
 
     const vols = hostVolumes(d, host);
     const boxes = boxesOf(d, host);
-    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + (boxes.length - 1) * FS_GAP}`);
-    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
+    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + BASE_H + (boxes.length - 1) * FS_GAP}`);
+    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes, f.capacity]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
       i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
-      vols.map((v) => [v.name, v.kind, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
+      vols.map((v) => [v.name, v.kind, v.tier, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
       host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
     if (sig !== ui.sig) {
       ui.sig = sig;
@@ -433,7 +470,7 @@
     const extra = (boxes.length - 1) * FS_GAP, multiFs = fileSystemsOf(d).length > 1;
     const lifsAll = boxes.flatMap((f) => f.lifs || []);
     const out = [];
-    out.push(`<rect class="region" x="8" y="8" width="984" height="${624 + extra}" rx="16"/>
+    out.push(`<rect class="region" x="8" y="8" width="984" height="${616 + BASE_H + extra}" rx="16"/>
       <text x="22" y="28" class="t-dim" font-size="11">AWS · ${esc(d.region || "")} · VPC</text>
       <line class="divider" x1="500" y1="36" x2="500" y2="${630 + extra}"/>`);
     PANELS.forEach((p, k) => out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
@@ -471,7 +508,7 @@
         const takeover = n.takeover === "in_takeover" || lifs.some((l) => l.homeNode === n.name && !l.home);
         out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
           <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
-          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · partner took over" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
+          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · LIF unreachable (AZ-bound)" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
         nodeLifs.forEach((l, j) => {
           const px = nx + nw - 70 - j * 110, py = ny;
           lifPos[l.ip] = { x: px, y: py, state: l.state };
@@ -495,7 +532,7 @@
       clones.forEach((v) => {
         const a = vp[v.parent], b = vp[v.name];
         if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
-          <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#a78bfa">◷<title>FlexClone from CG snapshot</title></text></g>`);
+          <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#d65db1">◷<title>FlexClone from CG snapshot</title></text></g>`);
       });
       boxVols.forEach((v) => {
         const { x, y } = vp[v.name];
@@ -504,7 +541,7 @@
         const luns = v.luns || [];
         const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
         out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
-          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`)}
+          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`, Drives.poolLayer(v))}
           ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
           <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
           <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
@@ -512,6 +549,7 @@
       });
       Object.assign(volPos, vp);
       if (!boxVols.length) out.push(`<text x="500" y="${FY + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
+      out.push(tierBase(fsxn, FY));
       if (multiFs && otherVols) out.push(`<text class="other-vols t-dim" x="${FSX.x + FSX.w - 16}" y="${FY + FSX.h - 10}" font-size="10" text-anchor="end">+ ${otherVols} other host${otherVols === 1 ? "" : "s"}' volumes on this file system</text>`);
     });
 
@@ -527,7 +565,7 @@
       out.push(`<g data-k="repl-${esc(rep.direction)}"><path class="repl ${bad ? "bad" : ""}" d="M${fx} ${fy} C${fx + dir * 90} ${fy + 40}, ${ex - dir * 90} ${ey}, ${ex} ${ey}"/>
         <rect class="staging" x="${sx}" y="${sy}" width="130" height="44" rx="8"/>
         <text x="${sx + 65}" y="${sy + 17}" font-size="10" text-anchor="middle">DRS staging ${rep.direction === "failback" ? "(failback)" : ""}</text>
-        <text id="rep-lag" x="${sx + 65}" y="${sy + 33}" font-size="10" text-anchor="middle" fill="#fbbf24">lag ${fmtLag(rep.lagSeconds)}</text></g>`);
+        <text id="rep-lag" x="${sx + 65}" y="${sy + 33}" font-size="10" text-anchor="middle" fill="#8fa3c4">lag ${fmtLag(rep.lagSeconds)}</text></g>`);
     }
 
     // iSCSI paths (drawn before cards so cards sit on top): one line per session to each FSxN
@@ -588,7 +626,26 @@
   const volTipKey = (v) => esc(v.fsId ? `vol|${v.name}|${v.fsId}` : `vol|${v.name}`);
 
   // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
-  function tank(x, y, rx, h, pct, kind, cls, id) {
+  // Under each file system box: the SSD tier as a bar against its provisioned size (the 85% critical line ticked) and the capacity pool
+  // as an open-ended pool with no edge, because it has no size. Shape only: the numbers are in the panel and on hover.
+  function tierBase(f, FY) {
+    const cap = f.capacity || {};
+    if (!cap.totalGiB) return "";
+    const t = Drives.fsTier(cap), y0 = FY + FSX.h, bx = FSX.x + 92, bw = FSX.w - 92, id = esc(f.id), pool = t.poolUsedGiB != null;
+    const crest = (y) => { let p = `M${bx} ${y}`; for (let i = 0; i < Math.ceil(bw / 20); i++) p += i ? " t20 0" : " q10 -3.5 20 0"; return p; };
+    return `<g class="tierbase" data-k="tiers-${id}" data-tip="fs|${id}" tabindex="0" role="img" aria-label="${esc(`SSD tier ${Math.round(t.ssdPct * 100)}% full${pool ? "; capacity pool in use" : ""}`)}">
+      <rect class="tb-hit" x="${FSX.x}" y="${y0 + 6}" width="${FSX.w}" height="${BASE_H - 10}" rx="8"/>
+      <text class="t-dim" x="${FSX.x + 6}" y="${y0 + 27}" font-size="10">SSD tier</text>
+      <rect class="tb-track" x="${bx}" y="${y0 + 18}" width="${bw}" height="11" rx="5.5"/>
+      <rect class="tb-fill ${t.ssdLevel}" x="${bx}" y="${y0 + 18}" width="${(Math.min(1, t.ssdPct) * bw).toFixed(1)}" height="11" rx="5.5"/>
+      <line class="tb-tick" x1="${bx + bw * Drives.SSD_CRIT}" x2="${bx + bw * Drives.SSD_CRIT}" y1="${y0 + 14}" y2="${y0 + 33}"/>
+      ${pool ? `<defs><linearGradient id="pf-${id}" gradientUnits="userSpaceOnUse" x1="${bx}" x2="${bx + bw}" y1="0" y2="0"><stop offset="0" stop-color="#b9c8de" stop-opacity=".5"/><stop offset="1" stop-color="#b9c8de" stop-opacity="0"/></linearGradient>
+        <linearGradient id="ps-${id}" gradientUnits="userSpaceOnUse" x1="${bx}" x2="${bx + bw}" y1="0" y2="0"><stop offset="0" stop-color="#b9c8de" stop-opacity=".95"/><stop offset="1" stop-color="#b9c8de" stop-opacity="0"/></linearGradient></defs>
+        <text class="t-dim" x="${FSX.x + 6}" y="${y0 + 56}" font-size="10">Capacity pool</text>
+        <path d="${crest(y0 + 48)} L${bx + bw} ${y0 + 64} L${bx} ${y0 + 64}Z" fill="url(#pf-${id})"/>
+        <path d="${crest(y0 + 48)}" fill="none" stroke="url(#ps-${id})" stroke-width="1.6"/>` : ""}</g>`;
+  }
+  function tank(x, y, rx, h, pct, kind, cls, id, poolFrac = 0) {
     const ry = rx * 0.32, top = y - h / 2, bot = y + h / 2 - ry;
     const body = `M${x - rx} ${top} L${x - rx} ${bot} A${rx} ${ry} 0 0 0 ${x + rx} ${bot} L${x + rx} ${top} A${rx} ${ry} 0 0 0 ${x - rx} ${top}Z`;
     const lvl = bot - (bot - top) * pct, lv = level(pct);
@@ -602,7 +659,9 @@
       ${pct > 0.002 ? `<g clip-path="url(#${id})">
         <path class="liquid ${kind} lv-${lv} back" d="${wave(1.5)}"/>
         <path class="liquid ${kind} lv-${lv}" d="${wave(0)}"/>
-        <ellipse class="liquid-top ${kind} lv-${lv}" cx="${x}" cy="${lvl}" rx="${rx}" ry="${ry}"/></g>` : ""}
+        <ellipse class="liquid-top ${kind} lv-${lv}" cx="${x}" cy="${lvl}" rx="${rx}" ry="${ry}"/>
+        ${poolFrac > 0.002 ? `<rect class="tier-pool" x="${x - rx}" y="${bot - (bot - top) * poolFrac}" width="${rx * 2}" height="${(bot - top) * poolFrac + ry + 2}"/>
+          <line class="tier-edge" x1="${x - rx}" x2="${x + rx}" y1="${bot - (bot - top) * poolFrac}" y2="${bot - (bot - top) * poolFrac}"/>` : ""}</g>` : ""}
       ${cylinder(x, y, rx, h, cls)}`;
   }
 
@@ -616,10 +675,24 @@
   const diskRows = (inst) => Math.max(1, Math.ceil((inst.luns || []).length / TILE_COLS));
   const cardH = (inst) => 114 + diskRows(inst) * ROW_H + 20;
 
+  // The drives an instance should carry are its host's production drives: a drill or recovery instance that is missing one
+  // shows it as a gap, which a plain list of what did attach cannot.
+  function expectedDrives(d, inst) {
+    const host = (d.hosts || []).find((h) => h.instances.includes(inst));
+    if (!host) return [];
+    const names = new Set(host.volumes || []), fsIds = fsIdsOf(host, d);  // the host record lists its volumes (a prod volume has no owner field)
+    return (d.volumes || []).filter((v) => v.kind === "prod" && names.has(v.name) && (!v.fsId || fsIds.includes(v.fsId)))
+      .flatMap((v) => (v.luns || []).map((l) => ({ letter: l.letter, label: l.label, lun: l.lun, volume: v.name })));
+  }
+  const driveModel = (d, inst) => Drives.model(inst, expectedDrives(d, inst), d.volumes, Date.now(), ui.drv.mode);
+
   function diskStrip(inst, x, y) {
     const luns = inst.luns || [];
     const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
-    const head = `<text x="${x}" y="${y}" font-size="9" class="t-dim" letter-spacing=".5">${luns.length} DATA DISK${luns.length === 1 ? "" : "S"} · ${gib(total)}</text>
+    const dm = cur ? driveModel(cur, inst) : { expected: 0, attached: luns.length, missingState: null };
+    const gap = dm.expected > dm.attached;
+    const headText = gap ? `${dm.attached} OF ${dm.expected} DATA DISKS${dm.missingState === "pending" ? " · ATTACHING" : ""}` : `${luns.length} DATA DISK${luns.length === 1 ? "" : "S"} · ${gib(total)}`;
+    const head = `<text x="${x}" y="${y}" font-size="9" class="${gap ? (dm.missingState === "pending" ? "attaching" : "gap-crit") : "t-dim"}" letter-spacing=".5">${headText}</text>
       <text x="${x + CARD_W - 20}" y="${y}" font-size="10" text-anchor="end" class="disk-more">⧉</text>`;
     const tiles = luns.map((l, i) => {
       const tx = x + (i % TILE_COLS) * TILE, ty = y + 5 + Math.floor(i / TILE_COLS) * ROW_H;
@@ -653,7 +726,7 @@
       <text x="${x + 10}" y="${y + 51}" font-size="9.5" class="t-dim">${esc(inst.instanceId)}</text>
       <text x="${x + 10}" y="${y + 64}" font-size="9" class="t-dim">${esc(fit(shortIqn(inst.iqn), 32))}<title>${esc(inst.iqn || "")}</title></text>
       ${ebs ? `${cylinder(x + 17, y + 82, 7, 13, "ebs")}<text x="${x + 30}" y="${y + 85}" font-size="9.5">EBS C: ${ebs.sizeGiB ?? ""} GiB ${esc(ebs.type || "")}${inst.ebs.length > 1 ? ` +${inst.ebs.length - 1}` : ""}</text>` : ""}
-      ${(inst.luns || []).length ? diskStrip(inst, x + 10, y + 106)
+      ${(inst.luns || []).length || (cur && live(inst) && !inst.fenced && driveModel(cur, inst).expected) ? diskStrip(inst, x + 10, y + 106)
         : live(inst) ? `<text x="${x + 10}" y="${y + 112}" font-size="9" class="${attaching ? "attaching" : "t-dim"}">${attaching ? "⏳ post-launch running…" : "no FSxN data disks"}</text>` : ""}
       ${m.exp && live(inst) && !inst.fenced ? `<rect class="badge" x="${x + w - 62}" y="${y + h - 16}" width="58" height="14" rx="7"/>
         <circle class="${badgeCls}" cx="${x + w - 54}" cy="${y + h - 9}" r="3"/>
@@ -663,16 +736,40 @@
   }
 
   // ------------------------------------------------------------ storage
-  function spark(values, color, cap) {
-    const v = (values || []).filter((x) => x != null);
-    if (v.length < 2) return `<svg viewBox="0 0 100 34"><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
-    const max = Math.max(cap || 0, ...v) * 1.1 || 1;
-    const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, 32 - (y / max) * 30]);
+  // A metric sparkline: described in text for screen readers and as a tooltip, and hoverable. The hovered sample lives in
+  // ui.hov (not in the DOM) so the 1 s / 10 s redraw does not drop the crosshair while the pointer rests on a chart.
+  function spark(values, color, cap, meta) {
+    const v = (values || []).filter((x) => x != null), m = meta || {};
+    const label = Summary.describeSeries(m.label || "Series", values, m.unit);
+    if (v.length < 2) return `<svg viewBox="0 0 100 34" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title><text x="50" y="20" font-size="8" text-anchor="middle" class="t-dim">no data</text></svg>`;
+    // a slowly changing series (a storage tier) is scaled to its own range, otherwise its trend is invisible against a zero baseline
+    const lo = m.zoom ? Math.min(...v) : 0, max = m.zoom ? Math.max(...v) - lo || 1 : Math.max(cap || 0, ...v) * 1.1 || 1;
+    const pts = v.map((y, i) => [(i / (v.length - 1)) * 100, m.zoom ? 30 - ((y - lo) / max) * 26 : 32 - (y / max) * 30]);
     const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
     const capLine = cap ? `<line x1="0" x2="100" y1="${32 - (cap / max) * 30}" y2="${32 - (cap / max) * 30}" stroke="#f87171" stroke-dasharray="2 2" stroke-width=".6"/>` : "";
-    return `<svg viewBox="0 0 100 34" preserveAspectRatio="none">${capLine}
-      <path d="${line} L100 34 L0 34Z" fill="${color}" opacity=".15"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
+    const h = ui.hov && ui.hov.id === m.id ? Math.min(ui.hov.i, v.length - 1) : -1;
+    const cross = h >= 0 ? `<line class="xh" x1="${pts[h][0].toFixed(1)}" x2="${pts[h][0].toFixed(1)}" y1="0" y2="34" stroke="#cfe0ff" stroke-width=".8" vector-effect="non-scaling-stroke"/><circle cx="${pts[h][0].toFixed(1)}" cy="${pts[h][1].toFixed(1)}" r="1.8" fill="${color}"/>` : "";
+    return `<svg viewBox="0 0 100 34" preserveAspectRatio="none" role="img" aria-label="${esc(label)}" data-spark="${esc(m.id || "")}" data-n="${v.length}"><title>${esc(label)}</title>${capLine}
+      <path d="${line} L100 34 L0 34Z" fill="${color}" opacity=".15"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/>${cross}</svg>`;
   }
+  // the hovered sample for a tile, or null: it replaces the big number while the pointer is on the chart
+  const hovRead = (id, values, fmt) => {
+    if (!ui.hov || ui.hov.id !== id) return null;
+    const v = (values || []).filter((x) => x != null), i = Math.min(ui.hov.i, v.length - 1), back = v.length - 1 - i;
+    return i >= 0 && v[i] != null ? { val: fmt(v[i]), ago: back ? `${back} ago` : "latest" } : null;
+  };
+  const redrawStorage = () => ui.data && renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
+  document.addEventListener("mousemove", (e) => {
+    const svg = e.target.closest?.("svg[data-spark]");
+    // the chart under the pointer is replaced on every refresh, so no mouseout arrives when it leaves: any move outside a chart clears it
+    if (!svg) { if (ui.hov) { ui.hov = null; redrawStorage(); } return; }
+    const r = svg.getBoundingClientRect(), n = +svg.dataset.n;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
+    if (ui.hov && ui.hov.id === svg.dataset.spark && ui.hov.i === i) return;
+    ui.hov = { id: svg.dataset.spark, i };
+    redrawStorage();
+  });
+  document.addEventListener("mouseleave", () => { if (ui.hov) { ui.hov = null; redrawStorage(); } });
   const last = (a) => (a && a.length ? a[a.length - 1] : null);
 
   function renderStorage(d, host) {
@@ -682,15 +779,17 @@
       return;
     }
     const mine = new Set(host ? fsIdsOf(host, d) : []);
-    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>` + fss.map((f) => {
+    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>${fleetStrip(fss)}` + fss.map((f) => {
       const vols = (d.volumes || []).filter((v) => volFs(v, d) === f.id);
       const open = ui.fsOpen[f.id] ?? (ui.fsSel.has(f.id) || mine.has(f.id));
       const m = f.metrics || {}, pct = fsPct(f);
       return `<div class="fspanel ${open ? "open" : ""}"><button type="button" class="fshead" data-fs-open="${esc(f.id)}" aria-expanded="${open}">
         <i class="fsdot ${esc(f.health || "unknown")}"></i><span class="fsn">${esc(fsName(f))}</span>
-        <span class="dim mono fssum">${pct.toFixed(0)}% · ${last(m.iops) != null ? Math.round(last(m.iops)) : "—"} iops · ${last(m.latency)?.toFixed?.(2) ?? "—"} ms · ${vols.length} vol${f.health === "warn" || f.health === "crit" ? ` · <b class="${f.health}">${f.health}</b>` : ""}${f.health === "unknown" ? " · <b class=\"warn\">unknown</b>" : ""}</span></button>
+        <span class="dim mono fssum">${[`SSD ${pct.toFixed(0)}%`, f.capacity?.poolUsedGiB != null ? `pool ${gib(f.capacity.poolUsedGiB)}` : null, `${last(m.iops) != null ? Math.round(last(m.iops)) : "—"} iops`, `${last(m.latency)?.toFixed?.(2) ?? "—"} ms`, `${vols.length} vol`,
+          f.health === "warn" || f.health === "crit" ? `<b class="${f.health}">${f.health}</b>` : f.health === "unknown" ? `<b class="warn">unknown</b>` : null].filter(Boolean).map((x) => `<span class="tok">${x}</span>`).join(" · ")}</span></button>
         ${open ? fsPanelBody(d, host, f, vols) : ""}</div>`;
     }).join("");
+    document.querySelector("[data-fleet-over]")?.addEventListener("click", (e) => setFsSel(e.currentTarget.dataset.fleetOver.split(",")));
     document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
       ui.fsOpen[id] = !cur;
@@ -698,24 +797,50 @@
     }));
   }
 
+  // a thin SSD | capacity pool split under a volume row's usage bar; drawn only when part of the volume has tiered out
+  const tierRow = (v) => { const t = Drives.tier(v);
+    return t.has && t.poolGiB > 0 ? `<div class="tsplit mini" title="${esc(`${gib(t.ssdGiB)} on SSD · ${gib(t.poolGiB)} in the capacity pool (${Math.round(t.poolPct * 100)}%)`)}"><i class="ssd" style="width:${((1 - t.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolPct * 100).toFixed(1)}%"></i></div>` : ""; };
+  // The two tiers, each with the encoding that is honest for it. The SSD tier is provisioned, so it is a bar against its size with the
+  // 85% critical line marked. The capacity pool grows on demand and has no size: a number, its share of the data, and a two-hour trend.
+  function tiersCard(f) {
+    const cap = f.capacity || {}, m = f.metrics || {}, t = Drives.fsTier(cap), pool = t.poolUsedGiB != null, id = esc(f.id);
+    const hv = pool ? hovRead(`${f.id}|pool`, m.poolUsed, (x) => gib(x)) : null;
+    const ssdPct = Math.min(100, t.ssdPct * 100);
+    return `<div class="tile wide tiers">
+      <div class="trow"><div class="thead" data-tip="fs|${id}"><span class="k">SSD tier</span><span class="v">${gib(t.ssdUsedGiB)} <small>of ${gib(t.ssdTotalGiB)} · ${Math.round(ssdPct)}%</small></span></div>
+        <div class="bullet ${t.ssdLevel}" role="img" aria-label="${esc(`SSD tier ${Math.round(ssdPct)}% full; critical at ${Math.round(Drives.SSD_CRIT * 100)}%`)}"><i style="width:${ssdPct.toFixed(1)}%"></i><b class="tick" style="left:${Drives.SSD_CRIT * 100}%" title="Critical at ${Math.round(Drives.SSD_CRIT * 100)}%"></b></div></div>
+      ${pool ? `<div class="trow"><div class="thead" data-tip="fs|${id}"><span class="k">Capacity pool</span><span class="v">${hv ? hv.val : gib(t.poolUsedGiB)} <small title="The capacity pool has no size limit">${hv ? esc(hv.ago) : `${Math.round(t.poolShare * 100)}% of data`}</small></span></div>
+        ${spark(m.poolUsed, "#b9c8de", 0, { id: `${f.id}|pool`, label: "Capacity pool", unit: "GiB", zoom: true })}</div>` : ""}
+      <div class="dim mono tmeta">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>`;
+  }
+  // exact figures for a file system's tiers, with the split of its data
+  function fsTip(d, f) {
+    const t = Drives.fsTier(f.capacity), pool = t.poolUsedGiB != null;
+    return `<div class="dp narrow"><div class="tip-h"><b>${esc(fsName(f))}</b><span class="chip">file system</span></div>
+      <div class="dp-sum"><span class="cnt">SSD ${gib(t.ssdUsedGiB)} of ${gib(t.ssdTotalGiB)}</span><span class="dim">${Math.round(t.ssdPct * 100)}% · ${gib(Math.max(0, t.ssdTotalGiB - t.ssdUsedGiB))} free</span></div>
+      ${pool ? `<div class="dp-tier"><div class="tsplit"><i class="ssd" style="width:${((1 - t.poolShare) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolShare * 100).toFixed(1)}%"></i></div>
+        <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(t.ssdUsedGiB)}</span><span><b class="sw pool"></b>Capacity pool ${gib(t.poolUsedGiB)}</span><span class="dim">${Math.round(t.poolShare * 100)}% tiered</span></div>
+        <div class="dp-meta"><span>The capacity pool has no provisioned size: it grows as data cools out of the SSD tier.</span></div></div>` : `<div class="dp-meta"><span>No capacity pool figure was reported for this file system.</span></div>`}</div>`;
+  }
+  // totals over the file systems being shown
+  function fleetStrip(fss) {
+    const t = Drives.fleetTier(fss.filter((f) => fsOn(f.id))), lvl = Drives.ssdLevel(t.ssdPct), pct = Math.min(100, t.ssdPct * 100);
+    return `<div class="fleet" role="group" aria-label="Totals for the file systems shown">
+      <div class="frow"><span class="k">SSD</span><span class="v">${gib(t.ssdUsedGiB)} <small>of ${gib(t.ssdTotalGiB)} · ${Math.round(pct)}%</small></span></div>
+      <div class="bullet ${lvl}"><i style="width:${pct.toFixed(1)}%"></i><b class="tick" style="left:${Drives.SSD_CRIT * 100}%"></b></div>
+      <div class="frow">${t.poolUsedGiB != null ? `<span class="k">Capacity pool</span><span class="v">${gib(t.poolUsedGiB)} <small>${t.poolCount} of ${t.count} file systems</small></span>` : ""}
+        ${ui.fsSel.size ? `<span class="dim">${t.count} selected</span>` : ""}${t.over.length ? `<button type="button" class="fsq over" data-fleet-over="${esc(t.over.join(","))}">${t.over.length} over ${Math.round(Drives.SSD_CRIT * 100)}%</button>` : ""}</div></div>`;
+  }
   function fsPanelBody(d, host, f, volumes) {
-    const cap = f.capacity || {}, m = f.metrics || {};
-    const pct = cap.totalGiB ? Math.min(100, (cap.usedGiB / cap.totalGiB) * 100) : 0;
-    const C = 2 * Math.PI * 26;
+    const m = f.metrics || {};
     const vols = [...volumes].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
     const now = Date.now();
     const hostFs = host ? fsIdsOf(host, d) : [];
     return `<div class="tiles">
-        <div class="tile wide">
-          <svg viewBox="0 0 64 64" style="width:64px;height:64px"><circle class="donut-bg" cx="32" cy="32" r="26"/>
-            <circle class="donut" cx="32" cy="32" r="26" stroke-dasharray="${(C * pct) / 100} ${C}" transform="rotate(-90 32 32)" style="stroke:${pct > 85 ? "var(--red)" : pct > 70 ? "var(--amber)" : "var(--cyan)"}"/>
-            <text x="32" y="36" font-size="12" text-anchor="middle" font-weight="700">${pct.toFixed(0)}%</text></svg>
-          <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
-            <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
-        </div>
-        <div class="tile"><div class="k">Throughput</div><div class="v">${last(m.throughput)?.toFixed?.(1) ?? "—"} <small>MBps</small></div>${spark(m.throughput, "#22d3ee", f.throughputCapMBps)}</div>
-        <div class="tile"><div class="k">IOPS</div><div class="v">${last(m.iops) != null ? Math.round(last(m.iops)) : "—"}</div>${spark(m.iops, "#a78bfa")}</div>
-        <div class="tile"><div class="k">Latency</div><div class="v">${last(m.latency)?.toFixed?.(2) ?? "—"} <small>ms</small></div>${spark(m.latency, "#fbbf24")}</div>
+        ${tiersCard(f)}
+        ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
+          .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
+            return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
         <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
       </div>
       <div class="list">${vols.map((v) => {
@@ -724,7 +849,7 @@
         const expired = v.expiresAt && Date.parse(v.expiresAt) < now;
         const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname) && (!v.fsId || hostFs.includes(v.fsId));
         const many = (v.luns || []).length > 6;
-        const chips = (v.luns || []).map((l) => {
+        const chips = [...(v.luns || [])].sort((x, y) => Drives.byLunName(x.name, y.name)).map((l) => {
           const f = { pct: ontapPct(l) };  // storage panel = ONTAP layer, same as the volume tank
           const text = many ? `<b>${esc(l.letter ? l.letter.split(",")[0] : "·")}</b>`
             : `${esc(l.name)}${l.letter ? ` · <b>${esc(l.letter)}:</b>` : ""} · ${gib(l.sizeGiB)}`;
@@ -733,7 +858,7 @@
         return `<div class="r" data-tip="${volTipKey(v)}" style="${mine ? "" : "opacity:.55"}">
           <span class="mono nm" title="${esc(v.name)}">${v.kind === "clone" ? `↳ clone of ${esc(v.parent)}` : esc(v.name)}<span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></span>
           <span class="mono dim">${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms</span>
-          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>
+          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>${tierRow(v)}
           ${chips ? `<div class="lchips">${chips}</div>` : ""}
           ${ttl != null ? `<span class="dim" style="font-size:10px">TTL ${expired ? "<b style='color:var(--red)'>expired</b>" : `expires in ${dur((Date.parse(v.expiresAt) - now) / 1000)}`} · owner ${esc(v.owner || "?")}</span><span></span>
             <div class="bar ttl ${expired ? "expired" : ""}"><span style="width:${ttl}%"></span></div>` : ""}
@@ -770,95 +895,210 @@
   }
 
   // ------------------------------------------------------------ floating detail panel
-  const tip = { key: null, pinned: false, x: 0, y: 0 };
+  const tip = { key: null, pinned: false, x: 0, y: 0, anchor: null, src: null, html: "", timer: 0 };
   const tipEl = $("#tip");
   const bar = (f) => `<div class="tbar ${level(f.pct)} ${f.src === "ontap" ? "est" : ""}"><span style="width:${Math.min(100, f.pct * 100).toFixed(1)}%"></span></div>`;
 
+  // ---- instance drive panel: a tile map for many drives, a compact table for a few, always with the same controls
+  const dpReads = {};  // readout HTML per drive key, so hovering a tile updates the readout line without redrawing the panel
+  const DP_MEASURE = { windows: "Windows", storage: "Storage" };
+  const dpPct = (p) => `${Math.round(p * 100)}%`;
+  const dpName = (t) => (t.letter ? `${t.letter}:` : "•");
+  function dpReadout(t, mode) {
+    if (t.missing) return `<b>${esc(dpName(t))}</b> ${esc(t.label || "")} <span class="dim mono">${esc(t.short || "")}</span> · not attached`;
+    const win = t.fsSizeGiB ? `${dpPct(t.winPct)} <span class="dim">${gib(t.fsUsedGiB)} of ${gib(t.fsSizeGiB)}</span>` : `<span class="dim">no guest report</span>`;
+    return `<b>${esc(dpName(t))}</b> ${esc(t.label || "—")} <span class="dim mono">${esc(t.short)}</span>${t.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}
+      · ${gib(t.sizeGiB)} · Windows ${win} · Storage ${dpPct(t.ontapPct)} <span class="dim">${gib(t.usedGiB)} written</span>`;
+  }
+  function dpTile(t, instId, role) {
+    const sel = ui.drv.sel === `${instId}|${t.key}`, k = esc(t.key);
+    if (t.missing) return `<button type="button" class="dt miss ${esc(t.state)} ${sel ? "on" : ""}" data-drive="${k}" aria-label="${esc(`${dpName(t)} not attached`)}"><i></i><span>${esc(t.letter || "•")}</span></button>`;
+    return `<button type="button" class="dt ${esc(role)} ${t.level} ${t.kind === "clone" ? "clone" : ""} ${t.src === "ontap" ? "est" : ""} ${sel ? "on" : ""}" data-drive="${k}"
+      aria-label="${esc(`${dpName(t)} ${t.label || ""}, ${dpPct(t.pct)} full`)}"><i style="height:${Math.max(2, Math.round(t.pct * 100))}%"></i><span>${esc(t.letter || "•")}</span></button>`;
+  }
+  const dpSeg = (mode) => `<span class="seg" role="group" aria-label="What the fill measures">${Object.entries(DP_MEASURE).map(([k, v]) => `<button type="button" data-mode="${k}" aria-pressed="${mode === k}"
+      title="${k === "windows" ? "Space the Windows file system has allocated (the guest's view)" : "Blocks ONTAP has actually written to the thin LUN (what the FSxN volume consumes)"}">${v}</button>`).join("")}</span>`;
   function instTip(d, inst) {
-    const luns = inst.luns || [];
-    const total = luns.reduce((a, l) => a + (l.sizeGiB || 0), 0);
-    const reported = luns.some((l) => l.fsSizeGiB);
-    const rows = luns.map((l) => {
-      const f = fullness(l);
-      return `<tr><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",").join(": ") + ":" : "?")}</span></td>
-        <td>${esc(l.label || "—")}</td>
-        <td class="mono">${esc(l.volume)}<span class="dim">/${esc(l.lun.split("/").pop())}</span>${l.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}</td>
-        <td class="num">${gib(l.sizeGiB)}</td>
-        <td class="fullcol">${bar(f)}<span class="dim">${(f.pct * 100).toFixed(0)}%${l.fsSizeGiB ? ` · ${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}` : " (ONTAP)"}</span></td>
-        <td class="num dim">${gib(l.usedGiB)}</td></tr>`;
-    }).join("");
-    return `<div class="tip-h"><b>${esc(inst.name || inst.instanceId)}</b><span class="chip role-${inst.role}">${esc(inst.role)}</span><span class="dim mono">${esc(inst.instanceId)}</span></div>
-      <div class="tip-sub">${luns.length} data disk${luns.length === 1 ? "" : "s"} · ${gib(total)} · IQN <span class="mono">${esc(shortIqn(inst.iqn))}</span><br>
-      ${reported ? `drive letters reported by the guest ${ago(inst.diskReportAt)} ago` : "⚠ no guest disk report yet: letters unknown, fill shows ONTAP usage"}</div>
-      <table class="tip-t"><thead><tr><th>Drive</th><th>Label</th><th>LUN</th><th>Size</th><th>Allocated (NTFS)</th><th>Written (ONTAP)</th></tr></thead><tbody>${rows}</tbody></table>${LAYERS}`;
+    const m = driveModel(d, inst), role = inst.role, instId = inst.instanceId;
+    const state = m.missingState;
+    for (const t of m.missing) t.state = state;
+    for (const key of Object.keys(dpReads)) delete dpReads[key];
+    [...m.tiles, ...m.missing].forEach((t) => { dpReads[t.key] = dpReadout(t, m.mode); });
+    const sel = ui.drv.sel && ui.drv.sel.startsWith(`${instId}|`) ? ui.drv.sel.slice(instId.length + 1) : null;
+    const gap = m.expected > m.attached;
+    const fresh = !m.report.has ? `<span class="fresh warn" title="No guest disk report yet: drive letters are unknown and the fill shows ONTAP usage">No guest report</span>`
+      : `<span class="fresh ${m.report.stale ? "warn" : ""}" title="${m.report.stale ? "The guest report refreshes every 30 minutes; letters and Windows usage may be out of date" : "When the guest last reported its disks"}">Reported ${dur(m.report.ageMin * 60)} ago</span>`;
+    const seg = dpSeg(m.mode);
+    const over = m.over.length ? `<div class="dp-over" title="Over 75% is amber, over 90% is red">${m.over.map((t) => `<button type="button" class="ov ${t.level}" data-pick="${esc(t.key)}">${esc(dpName(t))} ${dpPct(t.pct)}</button>`).join("")}</div>` : "";
+    let body;
+    if (m.layout === "map") {
+      const vol = (name) => (d.volumes || []).find((v) => v.name === name) || (d.volumes || []).find((v) => v.parent === name);
+      body = `<div class="dp-map" role="group" aria-label="Drives by volume">${m.groups.map((g) => {
+        const v = vol(g.name), vp = v && v.sizeGiB ? Math.min(100, ((v.usedGiB || 0) / v.sizeGiB) * 100) : null;
+        return `<div class="dp-grp"><div class="dp-gh"><b class="mono">${esc(g.name)}</b><span class="dim">${g.count === g.tiles.length ? `${g.count} drive${g.count === 1 ? "" : "s"} · ${gib(g.sizeGiB)}` : `${g.count} of ${g.tiles.length} drives`}</span>${vp == null ? "" : `<span class="gbar" title="Volume ${Math.round(vp)}% full"><i style="width:${vp}%"></i></span>`}</div>
+          <div class="dp-tiles">${g.tiles.map((t) => dpTile(t, instId, role)).join("")}</div></div>`;
+      }).join("")}</div>`;
+    } else {
+      const rows = [...m.tiles, ...m.missing].map((t) => t.missing
+        ? `<tr class="miss ${esc(state)}" data-drive="${esc(t.key)}"><td><span class="drv">${esc(dpName(t))}</span></td><td>${esc(t.label || "—")}</td><td class="mono dim">${esc(t.short || "")}</td><td class="dim">not attached</td></tr>`
+        : `<tr data-drive="${esc(t.key)}" class="${sel === t.key ? "on" : ""}"><td><span class="drv ${t.level}">${esc(dpName(t))}</span></td><td>${esc(t.label || "—")}${t.kind === "clone" ? ' <span class="kind clone">CLONE</span>' : ""}</td>
+          <td class="mono dim">${esc(t.short)}</td><td class="fullcol"><div class="tbar ${t.level} ${t.src === "ontap" ? "est" : ""}"><span style="width:${Math.round(t.pct * 100)}%"></span></div>
+          <span class="dim">${t.src === "ontap" ? `${gib(t.usedGiB)} of ${gib(t.sizeGiB)}` : `${gib(t.fsUsedGiB)} of ${gib(t.fsSizeGiB)}`}</span></td></tr>`).join("");
+      body = `<table class="tip-t dp-table"><thead><tr><th>Drive</th><th>Label</th><th>LUN</th><th>${m.mode === "storage" ? "Written" : "Used"}</th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    const read = sel && dpReads[sel] ? dpReads[sel] : "";
+    return `<div class="dp" data-inst="${esc(instId)}"><div class="tip-h"><b>${esc(inst.name || instId)}</b><span class="chip role-${esc(role)}">${esc(role)}</span><span class="dim mono">${esc(instId)}</span>
+        ${tip.pinned ? `<button type="button" class="dp-x" aria-label="Close drive panel">✕</button>` : ""}</div>
+      <div class="dp-sum"><span class="cnt ${gap ? (state === "pending" ? "pend" : "bad") : ""}">${gap ? `${m.attached} of ${m.expected} drives` : `${m.attached} drive${m.attached === 1 ? "" : "s"} · ${gib(m.totalGiB)}`}</span>${fresh}${seg}</div>
+      ${over}${body}<div class="dp-read" aria-live="polite">${read}</div></div>`;
   }
 
+  // Volume popup: the same header, controls and drive badges as the instance drive panel, plus where the data lives (SSD or capacity pool).
   function volTip(d, v) {
-    const owners = {};
+    const owners = {}, mode = ui.drv.mode, tr = Drives.tier(v);
     (d.hosts || []).filter((h) => !v.fsId || fsIdsOf(h, d).includes(v.fsId)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
-    const rows = (v.luns || []).map((l) => {
-      const f = fullness(l);
-      const o = { pct: ontapPct(l), src: "ontap-solid" };
-      return `<tr><td class="mono">${esc(l.name)}</td><td><span class="drv ${level(f.pct)}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
-        <td>${esc(owners[l.lun] || (l.igroups || []).join(", ") || "unmapped")}</td><td class="num">${gib(l.sizeGiB)}</td>
-        <td class="fullcol">${bar(o)}<span class="dim">${(o.pct * 100).toFixed(0)}% · ${gib(l.usedGiB)}</span></td>
-        <td class="num dim">${l.fsSizeGiB ? `${Math.round(f.pct * 100)}%` : "—"}</td>
-        <td class="mono dim">${esc(l.serial || "")}</td></tr>`;
+    const pct = v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0;
+    const meta = v.kind === "clone" ? `<div class="dp-meta"><span>clone of <b class="mono">${esc(v.parent)}</b></span>${v.owner ? `<span>owner <span class="mono">${esc(v.owner)}</span></span>` : ""}${v.qos ? `<span>QoS <span class="mono">${esc(v.qos)}</span></span>` : ""}</div>` : "";
+    const tierHtml = tr.has ? `<div class="dp-tier"><div class="tsplit" role="img" aria-label="${esc(`${gib(tr.ssdGiB)} on SSD, ${gib(tr.poolGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - tr.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(tr.poolPct * 100).toFixed(1)}%"></i></div>
+      <div class="tleg"><span><b class="sw ssd"></b>SSD ${gib(tr.ssdGiB)}</span><span><b class="sw pool"></b>Capacity pool ${gib(tr.poolGiB)}</span>${tr.policyLabel ? `<span class="pol" title="${esc(tr.policyTip || "")}">${esc(tr.policyLabel)}</span>` : ""}</div></div>` : "";
+    const rows = [...(v.luns || [])].sort((x, y) => Drives.byLunName(x.name, y.name)).map((l) => {
+      const f = Drives.measure(l, mode), lvl = Drives.level(f.pct);
+      const text = mode === "storage" || !l.fsSizeGiB ? `${gib(l.usedGiB)} of ${gib(l.sizeGiB)}` : `${gib(l.fsUsedGiB)} of ${gib(l.fsSizeGiB)}`;
+      return `<tr><td><span class="drv ${lvl}">${esc(l.letter ? l.letter.split(",")[0] + ":" : "—")}</span></td>
+        <td class="mono" title="${esc(`serial ${l.serial || "?"}`)}">${esc(l.name)}</td><td>${esc(owners[l.lun] || (l.igroups || []).join(", ") || "unmapped")}</td><td class="num">${gib(l.sizeGiB)}</td>
+        <td class="fullcol"><div class="tbar ${lvl} ${f.src === "ontap" && mode !== "storage" ? "est" : ""}"><span style="width:${Math.round(f.pct * 100)}%"></span></div><span class="dim">${text}</span></td></tr>`;
     }).join("");
-    return `<div class="tip-h"><b class="mono">${esc(v.name)}</b><span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></div>
-      <div class="tip-sub">${v.kind === "clone" ? `clone of <b>${esc(v.parent)}</b> · owner ${esc(v.owner)}${v.qos ? ` · QoS ${esc(v.qos)}` : ""}<br>` : ""}
-      volume ${gib(v.usedGiB)} used of ${gib(v.sizeGiB)} (${v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0}%, incl. snapshots) · ${v.iops ?? "—"} IOPS · ${v.latencyMs ?? "—"} ms · ${(v.luns || []).length} LUN</div>
-      <table class="tip-t"><thead><tr><th>LUN</th><th>Drive</th><th>Mapped to</th><th>Size</th><th>Written (ONTAP)</th><th>NTFS</th><th>Serial</th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="dim">no LUNs</td></tr>'}</tbody></table>${LAYERS}`;
+    return `<div class="dp"><div class="tip-h"><b class="mono">${esc(v.name)}</b><span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span>
+        ${tip.pinned ? `<button type="button" class="dp-x" aria-label="Close volume panel">✕</button>` : ""}</div>${meta}
+      <div class="dp-sum"><span class="cnt" title="Volume space used, including snapshots">${gib(v.usedGiB)} of ${gib(v.sizeGiB)}</span><span class="dim">${pct}% · ${v.iops ?? "—"} IOPS · ${v.latencyMs ?? "—"} ms</span>${dpSeg(mode)}</div>
+      ${tierHtml}
+      <table class="tip-t dp-table"><thead><tr><th>Drive</th><th>LUN</th><th>Mapped to</th><th>Size</th><th>${mode === "storage" ? "Written" : "Used"}</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">no LUNs</td></tr>'}</tbody></table></div>`;
   }
-
   function showTip(key) {
     const d = ui.data;
     const [kind, id, fsId] = key.split("|");
     let html = "";
+    tip.anchor = null;
     if (d && kind === "inst") {
       const inst = (d.hosts || []).flatMap((h) => h.instances).find((i) => i.instanceId === id);
       if (inst) html = instTip(d, inst);
+      // the drive panel sits beside the instance card, never over it
+      const card = document.querySelector(`svg g.inst[data-k="inst-${CSS.escape(id)}"] rect.card`);
+      if (card) tip.anchor = card.getBoundingClientRect();
+    } else if (d && kind === "fs") {
+      const f = fileSystemsOf(d).find((x) => x.id === id);
+      if (f) html = fsTip(d, f);
     } else if (d && kind === "vol") {
       const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
       if (v) html = volTip(d, v);
+      const src = tip.src && document.contains(tip.src) ? tip.src : document.querySelector(`[data-tip="${CSS.escape(key)}"]`);
+      if (src) tip.anchor = src.getBoundingClientRect();
     }
     if (!html) return hideTip();
     tip.key = key;
-    tipEl.innerHTML = html + `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`;
+    const full = html + (tip.pinned && (kind === "inst" || kind === "vol") ? "" : `<div class="tip-foot">${tip.pinned ? "📌 pinned · Esc or click outside to close" : "click to pin"}</div>`);
     tipEl.classList.add("show");
     tipEl.classList.toggle("pinned", tip.pinned);
+    tipEl.classList.toggle("live", kind === "inst" || kind === "vol");  // both panels have controls, so they take the pointer
+    if (tip.html !== full) {  // redraw only on change: a refresh must not reset scroll position or keyboard focus
+      const had = tipEl.contains(document.activeElement) ? document.activeElement.dataset.drive || document.activeElement.dataset.mode : null, keep = tipEl.scrollTop;
+      tipEl.innerHTML = full;
+      tip.html = full;
+      tipEl.scrollTop = keep;
+      if (had) (tipEl.querySelector(`[data-drive="${CSS.escape(had)}"]`) || tipEl.querySelector(`[data-mode="${CSS.escape(had)}"]`))?.focus();
+    }
     placeTip();
   }
   function placeTip() {
     const r = tipEl.getBoundingClientRect(), pad = 14;
-    let x = tip.x + pad, y = tip.y + pad;
-    if (x + r.width > innerWidth - 8) x = Math.max(8, tip.x - r.width - pad);
-    if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+    let x, y;
+    if (tip.anchor) {  // beside the card: right of it, else left; top-aligned with it and kept on screen
+      const a = tip.anchor, gap = 26;  // clear of the card's security-group outline
+      x = a.right + gap;
+      if (x + r.width > innerWidth - 8) x = Math.max(8, a.left - r.width - gap);
+      y = Math.min(Math.max(8, a.top - 12), Math.max(8, innerHeight - r.height - 8));
+    } else {
+      x = tip.x + pad; y = tip.y + pad;
+      if (x + r.width > innerWidth - 8) x = Math.max(8, tip.x - r.width - pad);
+      if (y + r.height > innerHeight - 8) y = Math.max(8, innerHeight - r.height - 8);
+    }
     tipEl.style.left = `${x}px`;
     tipEl.style.top = `${y}px`;
   }
-  function hideTip() { tip.key = null; tip.pinned = false; tipEl.classList.remove("show", "pinned"); }
+  function hideTip() { clearTimeout(tip.timer); tip.key = null; tip.pinned = false; tip.html = ""; tipEl.classList.remove("show", "pinned", "live"); }
+  const redrawTip = () => { tip.html = ""; if (tip.key) showTip(tip.key); };
+  const dpPick = (key, focus) => {
+    const instId = tip.key.split("|")[1];
+    ui.drv.sel = `${instId}|${key}`;
+    redrawTip();
+    if (focus) tipEl.querySelector(`[data-drive="${CSS.escape(key)}"]`)?.focus();
+  };
 
   document.addEventListener("mousemove", (e) => {
     if (tip.pinned) return;
+    if (e.target.closest?.("#tip")) { clearTimeout(tip.timer); return; }  // the drive panel can be entered
     const t = e.target.closest?.("[data-tip]");
-    if (!t) { if (tip.key) hideTip(); return; }
+    if (!t) {
+      if (tip.key && !tip.timer) tip.timer = setTimeout(() => { tip.timer = 0; if (!tip.pinned) hideTip(); }, 250);  // a short grace to cross the gap to the panel
+      return;
+    }
+    clearTimeout(tip.timer); tip.timer = 0;
     tip.x = e.clientX; tip.y = e.clientY;
-    if (tip.key !== t.dataset.tip) showTip(t.dataset.tip); else placeTip();
+    if (tip.key !== t.dataset.tip) { tip.src = t; showTip(t.dataset.tip); } else placeTip();
   });
   document.addEventListener("click", (e) => {
-    if (e.target.closest("#tip")) return;
+    const inTip = e.target.closest("#tip");
+    if (inTip) {  // the drive panel's own controls
+      const x = e.target.closest(".dp-x"), mode = e.target.closest("[data-mode]"), pick = e.target.closest("[data-pick]"), drive = e.target.closest("[data-drive]");
+      if (x) return hideTip();
+      if (mode) { ui.drv.mode = mode.dataset.mode; redrawTip(); tipEl.querySelector(`[data-mode="${mode.dataset.mode}"]`)?.focus(); return; }
+      if (pick) return dpPick(pick.dataset.pick, true);
+      if (drive) { tip.pinned = true; return dpPick(drive.dataset.drive, true); }
+      if (tip.key?.startsWith("inst|") || tip.key?.startsWith("vol|")) { tip.pinned = true; redrawTip(); }  // any click in a panel pins it
+      return;
+    }
     const t = e.target.closest("[data-tip]");
     if (!t) return hideTip();
+    tip.src = t;
     tip.pinned = !(tip.pinned && tip.key === t.dataset.tip);
     tip.x = e.clientX; tip.y = e.clientY;
     tip.pinned ? showTip(t.dataset.tip) : hideTip();
+    if (tip.pinned) redrawTip();  // the pinned panel carries a close button
+  });
+  // hovering a drive reads its details into the line under the map, without redrawing the panel
+  tipEl.addEventListener("mouseover", (e) => {
+    const t = e.target.closest("[data-drive]"), line = tipEl.querySelector(".dp-read");
+    if (t && line && dpReads[t.dataset.drive]) line.innerHTML = dpReads[t.dataset.drive];
+  });
+  tipEl.addEventListener("mouseout", (e) => {
+    const line = tipEl.querySelector(".dp-read"), instId = tip.key?.split("|")[1], sel = ui.drv.sel?.startsWith(`${instId}|`) ? ui.drv.sel.slice(instId.length + 1) : null;
+    if (line && e.target.closest("[data-drive]") && !e.relatedTarget?.closest?.("[data-drive]")) line.innerHTML = sel && dpReads[sel] ? dpReads[sel] : "";
+  });
+  // arrow keys move between drives (nearest tile in the next row for up/down)
+  tipEl.addEventListener("keydown", (e) => {
+    const k = e.key;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(k)) return;
+    const cur = e.target.closest?.(".dt"), all = [...tipEl.querySelectorAll(".dt")];
+    if (!cur) return;
+    e.preventDefault();
+    const i = all.indexOf(cur), r = cur.getBoundingClientRect();
+    let next = k === "ArrowLeft" ? all[i - 1] : k === "ArrowRight" ? all[i + 1] : k === "Home" ? all[0] : k === "End" ? all[all.length - 1] : null;
+    if (!next) {
+      const dir = k === "ArrowDown" ? 1 : -1, cx = r.left + r.width / 2;
+      const rows = all.filter((t) => (t.getBoundingClientRect().top - r.top) * dir > 4);
+      const nearestRow = rows.length ? rows.reduce((m, t) => (Math.abs(t.getBoundingClientRect().top - r.top) < Math.abs(m.getBoundingClientRect().top - r.top) ? t : m)) : null;
+      if (nearestRow) {
+        const top = nearestRow.getBoundingClientRect().top;
+        next = rows.filter((t) => Math.abs(t.getBoundingClientRect().top - top) < 4).reduce((m, t) => (Math.abs(t.getBoundingClientRect().left + 14 - cx) < Math.abs(m.getBoundingClientRect().left + 14 - cx) ? t : m));
+      }
+    }
+    if (next) { next.focus(); const line = tipEl.querySelector(".dp-read"); if (line && dpReads[next.dataset.drive]) line.innerHTML = dpReads[next.dataset.drive]; }
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hideTip();
     if (e.key === "Enter" && e.target.dataset?.tip) {
       const r = e.target.getBoundingClientRect();
-      tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip);
+      tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip); redrawTip();
     }
   });
 

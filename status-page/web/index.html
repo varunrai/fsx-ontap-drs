@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DRS × FSxN · DR Status</title>
-  <link rel="stylesheet" href="style.css?v=23">
+  <link rel="stylesheet" href="style.css?v=26">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2322d3ee'/></svg>">
 </head>
 <body>
@@ -26,17 +26,18 @@
     </nav>
   </div>
   <div id="banner"></div>
+  <div id="statebar" role="status" aria-live="polite"></div>
   <main id="view-status">
     <section id="hosts" class="panel"><h3>Protected hosts</h3><div id="fs-filter" class="fsf" hidden></div><div class="list-wrap" id="host-list"></div></section>
     <section id="stage" class="panel">
       <div class="stage-head" id="stage-head"></div>
       <svg id="arch" viewBox="0 0 1000 640" role="img" aria-label="Architecture diagram"></svg>
       <div class="legend">
-        <span><i style="background:var(--cyan)"></i>source iSCSI path</span>
-        <span><i style="background:var(--violet)"></i>drill path (FlexClone)</span>
-        <span><i style="background:var(--orange)"></i>recovery path</span>
-        <span><i style="background:var(--red)"></i>path down / isolated SG</span>
-        <span><i style="background:var(--amber)"></i>DRS replication</span>
+        <span><i class="lg lg-source"></i>source iSCSI path</span>
+        <span><i class="lg lg-drill"></i>drill path (FlexClone)</span>
+        <span><i class="lg lg-recovery"></i>recovery path</span>
+        <span><i class="lg lg-down"></i>path down / isolated SG</span>
+        <span><i class="lg lg-repl"></i>DRS replication</span>
       </div>
     </section>
     <section id="storage" class="panel"></section>
@@ -44,20 +45,25 @@
     <section id="events" class="panel"><h3>Events</h3><ul id="event-list"></ul></section>
   </main>
   <main id="view-readiness" hidden>
+    <section class="panel rd-panel"><h3>Needs attention</h3><div id="rd-attention"></div></section>
     <section class="panel rd-panel">
-      <h3>Readiness · every onboarded host, re-checked against what onboarding configured</h3>
-      <div class="rd-legend">
-        <span><i class="g pass">✓</i>pass</span><span><i class="g warn">!</i>warn / unknown</span>
-        <span><i class="g crit">✕</i>crit: a drill or recovery would be unsafe or fail</span>
-        <span><i class="g running">●</i>onboard.sh running</span><span><i class="g pending">·</i>pending</span><span><i class="g untested">○</i>not drilled yet</span>
-        <span><i class="g na">–</i>n/a (failed over)</span>
-      </div>
-      <div class="rd-scroll" id="rd-matrix"></div>
+      <details id="rd-all">
+        <summary>All hosts and checks</summary>
+        <div class="rd-legend">
+          <span><i class="g pass">✓</i>pass</span><span><i class="g warn">!</i>warn / unknown</span>
+          <span><i class="g crit">✕</i>crit: a drill or recovery would be unsafe or fail</span>
+          <span><i class="g running">●</i>onboard.sh running</span><span><i class="g pending">·</i>pending</span><span><i class="g untested">○</i>not drilled yet</span>
+          <span><i class="g na">–</i>n/a (failed over)</span>
+        </div>
+        <div class="rd-scroll" id="rd-matrix"></div>
+      </details>
     </section>
     <section class="panel rd-panel" id="rd-detail"></section>
   </main>
   <div id="tip" role="tooltip"></div>
-  <script src="demo.js?v=23"></script>
-  <script src="app.js?v=23"></script>
+  <script src="demo.js?v=26"></script>
+  <script src="summary.js?v=26"></script>
+  <script src="drives.js?v=26"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>

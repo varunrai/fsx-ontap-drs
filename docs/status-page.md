@@ -8,14 +8,35 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
 
 ## What it shows
 
+- **Active problems** under the tabs: up to three chips naming the host and the problem, worst first (click one to
+  select its host). Nothing is drawn when all is well. Runs in flight show on each host card and in the post-launch
+  pipeline, because several drills can run at once.
 - **Hosts:** DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag, alerts.
 - **A live architecture diagram:** both AZs, the source, drill and recovery instances, the security-group state,
-  the iSCSI paths per MPIO session (a down path is red), the FSxN HA pair, production volumes with their drill
+  the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
+  path is red), the FSxN HA pair, production volumes with their drill
   FlexClones and QoS, DRS replication, and a fenced source greyed out.
+- **Tiering:** each file system has a Storage tiers card. The SSD tier is a bar against its provisioned size with the 85%
+  critical line marked (amber from 70%, the same lines as the file system health). The capacity pool has no provisioned
+  size, so it is a number, its share of the data and a two-hour trend that grows as data cools out of the SSD tier; it
+  raises no alert, and nothing is drawn when CloudWatch reports no pool figure. Hovering either row gives exact
+  figures. With several file systems, a total sits above the list (SSD used of provisioned, the pool, and a chip for the
+  file systems over 85% that selects them), and each group header and the filter's hover text name SSD and pool. Per
+  volume, a popup beside the volume shows how much is on SSD and how much is in the capacity pool, with its tiering policy
+  (SSD only, Snapshots → pool, Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume row once part
+  of it has tiered out. The volume figures come from ONTAP's volume space footprints, read through the same read-only
+  batch as everything else. In the diagram, each volume tank shows the part of the volume that has cooled into the
+  capacity pool as a pale layer sinking to the bottom, and each file system box has a tier base under it: the SSD tier
+  as a bar with the 85% line ticked, and the capacity pool drawn open-ended (it has no size). The base is shape only;
+  hover it for the figures.
 - **Data disks:** a tile per LUN with drive letter and NTFS usage, kept separate from the ONTAP written space shown
-  per FSxN volume.
-- **The post-launch pipeline** step by step, an **FSxN panel** (capacity, throughput, IOPS, latency, endpoints,
-  clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
+  per FSxN volume. Hovering or clicking an instance opens its drive panel beside the card: a tile map grouped by FSxN
+  volume for many drives (a compact table for six or fewer), the drives over 75% (amber) or 90% (red) listed worst
+  first, a Windows | Storage switch for what the fill measures (space the guest has allocated, or blocks ONTAP has
+  written), and how old the guest report is (amber after an hour: it refreshes every 30 minutes). On a drill or
+  recovery instance, a drive that did not come back shows as a dashed gap and the count reads "20 of 22 drives".
+- **The post-launch pipeline** step by step, an **FSxN panel** (SSD capacity, the capacity pool with the share of data
+  that has tiered out, throughput, IOPS, latency, endpoints, clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
 - **Several file systems:** one orchestrator deployment per file system, shown together and grouped ([below](#several-file-systems)).
 - **Onboarding & readiness** (second tab, `#readiness`): live `onboard.sh` progress and a standing check that every
   onboarded host is still set up the way onboarding left it ([below](#onboarding-and-readiness)).
@@ -98,6 +119,8 @@ The **Onboarding & readiness** tab answers two questions: how far along is the o
 onboarded server still ready for a drill or a recovery. It is read-only like the rest of the page; the fix for
 anything it flags is one of the operator scripts, and the page shows that command.
 
+- **Needs attention:** every warning or failed check across the hosts, worst first, each with the command that fixes
+  it. The matrix below it is collapsed while everything passes.
 - **Fleet matrix:** one row per host, one column per check. Hosts that need attention sort first. A host appears as
   soon as `onboard.sh` starts on it, before it has a host record or a DRS source server.
 - **Host detail** (click a row): a stepper (Preflight, DRS agent, Replication, Tag + record, Launch settings,
@@ -138,7 +161,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   alert). If DRS has not started the action 30 minutes after the launch, the check is `crit` ("drill stalled").
 - **Never drilled is `untested`, not a warning.** A host whose configuration is all correct but that has never been
   drilled has not proven it can recover, but nothing is wrong either. The "Last drill" check shows `untested`
-  (violet, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays
+  (blue, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays
   healthy on the DR status tab. It turns `ready` after the first successful drill. A drill that is merely old is a
   warning ("drill overdue"). DRS job history is read for the drill limit plus a day, so a drill older than that
   cannot be told apart from none and also shows as `untested`.

@@ -52,7 +52,7 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
 | ⑧ Many file systems | The fleet of ⑦ plus eleven file systems without hosts (one unreachable, one critical, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
-| ⑤ Incident | iSCSI LIF down (MPIO 2/4, latency spike) → HA takeover moves the LIF (paths restored). A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
+| ⑤ Incident | Node 02 down: its iSCSI LIF (an IP in the AZ-B subnet) is unreachable and stays on its home node, so MPIO runs at 2/4 with a latency spike until the node returns. A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)
 
@@ -78,7 +78,7 @@ How the collector derives state:
 - **Network:** SG IDs from Terraform outputs (falling back to SG names containing `drill` / `prod` / `isolated`).
 - **Readiness:** `readiness.py` (pure functions) turns the host record, source server, production instance, launch settings, drill jobs and the `onboard.sh` progress record into nine checks and a readiness state; crit checks and an old last drill become host alerts. A host that only has a progress record is listed too. Rules and severities: [docs/status-page.md](../docs/status-page.md#onboarding-and-readiness).
 - **Host state:** `failback` if DRS replication direction is FAILBACK; `recovered` if the host record's production instance is a non-drill recovery instance; `drill` if a drill instance is running; otherwise `protected`, or `unprotected` if there is no source server.
-- **Nodes:** derived from the iSCSI LIFs (ONTAP `/cluster/nodes` returns nothing on FSxN). Node `-01` is in the preferred subnet, `-02` in the standby subnet; a node is down when all its home LIFs are down, and in takeover when it hosts a partner's LIF.
+- **Nodes:** derived from the iSCSI LIFs (ONTAP `/cluster/nodes` returns nothing on FSxN). Node `-01` is in the preferred subnet, `-02` in the standby subnet; a node is down when all its home LIFs are down. A LIF IP belongs to its node's AZ subnet: on a real FSx failover (throughput change) the LIF went down on its home node and came back with it, and never moved to the partner.
 - **Alerts:**
   - MPIO below expected, but only once that instance's pipeline has finished, since zero sessions mid-attach is expected
   - a failed post-launch run
@@ -121,9 +121,9 @@ file systems, backend discovery and the hosted requirements are described in [..
 { generatedAt, source: "live"|"demo", region, errors[],
   fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment
   fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
-          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB},
-          throughputCapMBps, metrics{throughput[], iops[], latency[]} },
-  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, iops, latencyMs, throughputMBps,
+          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
+          throughputCapMBps, metrics{throughput[], iops[], latency[], ssdUsed[], poolUsed[]} },  // ssdUsed / poolUsed: two hours of each tier in GiB
+  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },

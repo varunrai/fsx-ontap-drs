@@ -34,7 +34,7 @@ window.Demo = (() => {
     { id: "drill", title: "② Drill with FlexClones", dur: 55 },
     { id: "failover", title: "③ Recovery (failover)", dur: 50 },
     { id: "failback", title: "④ Failback", dur: 70 },
-    { id: "incident", title: "⑤ Incident: LIF down / takeover / fail-closed", dur: 35 },
+    { id: "incident", title: "⑤ Incident: node/AZ down (LIF unreachable) / fail-closed", dur: 35 },
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
     { id: "fleet", title: "⑦ Several file systems", dur: 40 },
     { id: "fleetmany", title: "⑧ Many file systems (14)", dur: 30 },
@@ -116,9 +116,13 @@ window.Demo = (() => {
     });
   }
 
+  // where a volume's data lives: tiering policy and the share that has cooled into the capacity pool
+  const TIERING = { file01_arch: ["auto", 0.65], file01_share: ["auto", 0.25], web01_data: ["auto", 0.3], app01_data: ["snapshot-only", 0.1], app01_logs: ["snapshot-only", 0.05] };
+  const tierOf = (v, used) => { const [policy, share] = TIERING[v] || ["none", 0]; return { ssdGiB: +(used * (1 - share)).toFixed(1), poolGiB: +(used * share).toFixed(1), policy }; };
   function clones(h, ageSec, ttlH = 72) {
     return HOSTS[h].vols.map(([v, size, used]) => ({
       name: cloneName(h, v), kind: "clone", parent: v, sizeGiB: size, usedGiB: +(used * 0.02 + ageSec / 36000).toFixed(1),
+      tier: { ssdGiB: +(used * 0.02 + ageSec / 36000).toFixed(1), poolGiB: 0, policy: "none" },
       iops: Math.round(150 + Math.abs(wobble(v.length, 120))), latencyMs: +(0.5 + Math.abs(wobble(v.length, 0.2))).toFixed(2),
       throughputMBps: 4, qos: "drs-fsxn-drill", owner: DRILL[h], host: h,
       createdAt: iso(ageSec), expiresAt: iso(ageSec - ttlH * 3600), luns: volLuns(h, cloneName(h, v), "clone"),
@@ -127,7 +131,7 @@ window.Demo = (() => {
 
   function prodVolumes(withExtra = false) {
     return Object.entries(HOSTS).filter(([, d]) => withExtra || !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
-      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used,
+      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used, tier: tierOf(v, used),
       iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
       throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
       luns: volLuns(h, v, "prod"),
@@ -139,17 +143,20 @@ window.Demo = (() => {
       id: "fs-0cccccccccccccccc", name: "drs-fsxn-lab", svm: "svm_dr", deployment: "MULTI_AZ_1", lifecycle: "AVAILABLE", azs: AZ,
       nodes: NODES.map((n, i) => ({ name: n, az: AZ[i], state: "up", takeover: "not_attempted" })),
       lifs: LIF.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: NODES[i], node: NODES[i], az: AZ[i], state: "up", home: true })),
-      capacity: { totalGiB: 4096, usedGiB: 1148 }, throughputCapMBps: 256, metrics: {},
+      capacity: { totalGiB: 4096, usedGiB: 1148, poolUsedGiB: 2380 }, throughputCapMBps: 256, metrics: {},
     };
   }
 
-  function metrics(load = 1, latBump = 0) {
+  function metrics(load = 1, latBump = 0, ssdNow = 1148, poolNow = 2380) {
     const n = 24, now = Date.now() / 1000;
     const series = (base, amp, f) => Array.from({ length: n }, (_, i) => Math.max(0, base + amp * Math.sin((now / 60 + i) * f) + amp * 0.4 * Math.sin(i * 1.7 + now / 7)));
     const thr = series(110, 30, 0.45).map((v, i) => (i > n - 6 ? v * load : v));
     const iops = series(3600, 700, 0.5).map((v, i) => (i > n - 6 ? v * load : v));
     const lat = series(0.55, 0.12, 0.6).map((v, i) => (i > n - 4 ? v + latBump : v));
-    return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)) };
+    // two hours of each tier ending at today's figure: the SSD tier drifts down as data cools, the capacity pool grows
+    const ssdUsed = Array.from({ length: n }, (_, i) => +(ssdNow + (n - 1 - i) * ssdNow * 0.0012).toFixed(1));
+    const poolUsed = poolNow == null ? [] : Array.from({ length: n }, (_, i) => +(poolNow - (n - 1 - i) * poolNow * 0.0014).toFixed(1));
+    return { throughput: thr.map((v) => +v.toFixed(1)), iops: iops.map((v) => Math.round(v)), latency: lat.map((v) => +v.toFixed(2)), ssdUsed, poolUsed };
   }
 
   // ---------------------------------------------------------------- readiness (Onboarding & readiness tab)
@@ -213,9 +220,9 @@ window.Demo = (() => {
       const id = `fs-0${c.repeat(16)}`, node = `FsxId0${c.repeat(12)}`;
       Object.assign(fs, { id, name, backend, health, svm: "svm_dr",
         nodes: [1, 2].map((n, i) => ({ name: `${node}-0${n}`, az: AZ[i], state: "up", takeover: "not_attempted" })),
-        capacity: { totalGiB: total, usedGiB: used } });
+        capacity: { totalGiB: total, usedGiB: used, poolUsedGiB: used > 500 ? Math.round(used * 0.8) : null } });
       fs.lifs = ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: fs.nodes[i].name, node: fs.nodes[i].name, az: AZ[i], state: "up", home: true }));
-      fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0);
+      fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0, used, fs.capacity.poolUsedGiB);
       return fs;
     };
     const A = mkFs("a", "fsx-shared", "drs-fsxn-shared", ["10.20.1.45", "10.20.2.87"], 1500, 4096, "ok");
@@ -358,25 +365,26 @@ window.Demo = (() => {
     }
 
     if (id === "incident") {
-      const takeover = t >= 14;
-      fsxn.lifs[1] = takeover
-        ? { ...fsxn.lifs[1], node: NODES[0], home: false, state: "up" }
-        : { ...fsxn.lifs[1], state: "down" };
-      if (takeover) fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: "not_possible" };
-      if (takeover) fsxn.nodes[0] = { ...fsxn.nodes[0], takeover: "in_takeover" };
-      latBump = takeover ? 0.4 : 1.6;
+      // Node 02 (AZ-B) is down. Its iSCSI LIF IP lives in the AZ-B subnet, so it stays on its home node and is
+      // unreachable; it does not move to node 01 (observed on a real FSx throughput-change failover, #130).
+      // The hosts keep running on the node 01 LIFs (MPIO 2/4) until node 02 returns.
+      fsxn.lifs[1] = { ...fsxn.lifs[1], state: "down" };
+      fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: null };
+      latBump = 1.6;
       hosts.APP01 = ["protected", steady("APP01"), rep("APP01")];
       volumes = volumes.concat(clones("SQL01", 75 * 3600));
       const sqlWf = { executionId: "demo-sql", status: "Success", started: iso(75 * 3600), steps: STEPS.map((name) => ({ name, status: "Success" })) };
-      hosts.SQL01 = ["drill", [...steady("SQL01"), drillInst("SQL01", fsxn, sqlWf)], rep("SQL01", { lagSeconds: 420 + t * 4 })];
+      const sqlDrill = drillInst("SQL01", fsxn, sqlWf);
+      sqlDrill.luns = sqlDrill.luns.filter((l) => l.letter !== "T");  // one drive did not attach: the drive panel shows the gap
+      hosts.SQL01 = ["drill", [...steady("SQL01"), sqlDrill], rep("SQL01", { lagSeconds: 420 + t * 4 })];
       const fd = drillInst("FILE01", fsxn, 60, { failAt: "VerifySessions" });
       volumes = volumes.concat(clones("FILE01", 50)); // kept until teardown for investigation
       // FILE01 source lost 1 of 4 sessions to node 01: partial MPIO degradation (3/4)
       hosts.FILE01 = ["drill", [sourceInst("FILE01", fsxn, { paths: paths(fsxn, true, 4, { 0: 1 }) }), fd], rep("FILE01")];
       events.push({ time: iso(75 * 3600), level: "info", text: "DRS drill job drsjob-6d0 (SQL01) completed" });
       events.push({ time: iso(40), level: "error", text: `verify_sessions FILE01 drill: unexpected session from ${IQN("file01")} → re-isolated, FlexClones kept for forensics` });
-      events.push({ time: iso(t), level: "error", text: "iSCSI LIF iscsi_2 (10.20.2.87) down: MPIO degraded to 2/4 paths" });
-      if (takeover) events.push({ time: iso(t - 14), level: "warn", text: `HA takeover: LIF iscsi_2 moved to ${NODES[0]}; paths restored` });
+      events.push({ time: iso(t), level: "error", text: `iSCSI LIF iscsi_2 (10.20.2.87) down: ${NODES[1]} (${AZ[1]}) unreachable, MPIO degraded to 2/4 paths` });
+      events.push({ time: iso(t + 60), level: "warn", text: `${NODES[1]} down: its LIF stays in the ${AZ[1]} subnet and is unreachable; paths via ${NODES[0]} carry the I/O until it returns` });
       events.push({ time: iso(t - 2), level: "warn", text: "sweep: SQL01 drill clones past 72 h TTL" });
       events.push({ time: iso(95), level: "warn", text: "FILE01: 1 of 4 iSCSI sessions to node 01 lost (MPIO 7/8)" });
     }
