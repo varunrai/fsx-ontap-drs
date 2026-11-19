@@ -153,12 +153,11 @@ class BuildStatusTest(unittest.TestCase):
 
     def test_node_state_from_lifs(self):
         raw = base_raw()
-        # node 02 down, its LIF moved to node 01 (takeover)
-        raw["lifs"][1]["location"]["node"]["name"] = "FsxId1-01"
+        # node 02 down: observed on a real failover (#130), its LIF goes down on its home node and does not move
         raw["lifs"][1]["state"] = "down"
         f = collector.build_status(raw, CFG, NOW)["fsxn"]
         self.assertEqual([(n["name"][-2:], n["state"], n["takeover"]) for n in f["nodes"]],
-                         [("01", "up", "in_takeover"), ("02", "down", None)])
+                         [("01", "up", None), ("02", "down", None)])
 
     def test_purged_drill_instance_is_not_listed(self):
         """#71: DRS keeps a recovery-instance record after EC2 purged the drill instance."""
