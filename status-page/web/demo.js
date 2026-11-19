@@ -201,7 +201,7 @@ window.Demo = (() => {
     });
     if (replication?.lagSeconds > 300) {
       alerts.push(alert("warn", `replication lag ${Math.round(replication.lagSeconds)}s`, "lag", null, null, "replication",
-        new Date(Date.parse(nowIso) - replication.lagSeconds * 1000).toISOString()));
+        new Date(Math.floor((Date.parse(nowIso) - replication.lagSeconds * 1000) / 60000) * 60000).toISOString()));  // to the minute, like the collector
     }
     const expiredAt = volumes.filter((v) => v.kind === "clone" && v.host === hostname && v.expiresAt < nowIso).map((v) => v.expiresAt);
     if (expiredAt.length) alerts.push(alert("warn", `${expiredAt.length} drill clone(s) past TTL`, "clones", null, null, "clones", expiredAt.sort()[0]));

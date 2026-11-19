@@ -302,7 +302,7 @@
   }
 
   function noteTime(a) {
-    if (a.since) return `<time class="bn-time" datetime="${esc(a.since)}">${a.kind === "lag" ? "~" : ""}${esc(hhmm(a.since))} · ${esc(ago(a.since))} ago</time>`;
+    if (a.since) return `<time class="bn-time" datetime="${esc(a.since)}">${a.kind === "lag" ? "~" : ""}${esc(hhmm(a.since))} · ${esc(Summary.bellAge(a.since, Date.now()))} ago</time>`;
     if (ui.firstSeen.has(a.id)) return `<span class="bn-time">appeared ${esc(hhmm(ui.firstSeen.get(a.id)))} (while you were watching)</span>`;
     return "";
   }

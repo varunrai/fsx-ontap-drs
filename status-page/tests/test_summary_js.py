@@ -188,6 +188,28 @@ class NotificationsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
+class BellAgeTest(unittest.TestCase):
+    T = "Date.parse('2026-11-19T10:00:00Z')"
+
+    def age(self, offset_s):
+        return run("S.bellAge('2026-11-19T10:00:00Z', %s + %d)" % (self.T, offset_s * 1000))
+
+    def test_under_a_minute_is_coarse(self):
+        self.assertEqual([self.age(s) for s in (0, 5, 59)], ["<1m"] * 3)
+        self.assertEqual(self.age(-30), "<1m")  # a since slightly ahead of this clock
+
+    def test_stable_within_a_minute(self):
+        self.assertEqual(self.age(7 * 60 + 2), self.age(7 * 60 + 7))
+        self.assertEqual(self.age(7 * 60 + 2), "7m")
+        self.assertEqual(self.age(3 * 3600 + 100), "3h")
+        self.assertEqual(self.age(2 * 86400 + 100), "2d")
+
+    def test_missing_or_bad_time(self):
+        self.assertEqual(run("S.bellAge(null, 0)"), "")
+        self.assertEqual(run("S.bellAge('nope', 0)"), "")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
 class AttentionTest(unittest.TestCase):
     def test_worst_first_and_skips_passing(self):
         hosts = ("[{hostname:'A',readiness:{checks:[{id:'agent',label:'DRS agent',status:'pass',text:'ok'},"

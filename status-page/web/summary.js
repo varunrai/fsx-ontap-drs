@@ -76,6 +76,14 @@
     return { items, setup, count: alerts.length, worst, unseen: alerts.filter((a) => !a.seen).length };
   }
 
+  // The age shown on a bell item: whole minutes, hours or days, "<1m" under a minute, so the panel's markup only
+  // changes once a minute (a rebuild between mousedown and mouseup loses the click). "" when the time is missing or bad.
+  function bellAge(iso, nowMs) {
+    const s = (nowMs - Date.parse(iso)) / 1000;
+    if (iso == null || !Number.isFinite(s)) return "";
+    return s < 60 ? "<1m" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  }
+
   const RANK = { crit: 0, warn: 1, unknown: 1 };
   function attention(hosts) {
     const out = [];
@@ -95,5 +103,5 @@
     return `${label}: now ${r(v[v.length - 1])}${u}, min ${r(Math.min(...v))}, max ${r(Math.max(...v))} over the last ${v.length} samples`;
   }
 
-  return { stateLine, problems, notifications, attention, describeSeries };
+  return { stateLine, problems, notifications, bellAge, attention, describeSeries };
 });

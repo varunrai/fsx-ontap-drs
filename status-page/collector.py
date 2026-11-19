@@ -738,7 +738,8 @@ def build_status(raw, cfg, now=None):
         if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
             alerts.append(_alert("warn", f"replication lag {int(replication['lagSeconds'])}s", "lag",
                                  focus="replication",
-                                 since=_iso((now - dt.timedelta(seconds=replication["lagSeconds"])).timestamp())))
+                                 since=_iso((now - dt.timedelta(seconds=replication["lagSeconds"]))
+                                            .replace(second=0, microsecond=0).timestamp())))
         expired_at = [v["expiresAt"] for v in volumes if v["kind"] == "clone" and v["host"] == host
                       and v["expiresAt"] and v["expiresAt"] < now.isoformat()]
         if expired_at:

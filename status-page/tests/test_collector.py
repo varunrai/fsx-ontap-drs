@@ -292,7 +292,19 @@ class AlertTagsTest(unittest.TestCase):
         a = next(a for a in host["alerts"] if a["kind"] == "lag")
         self.assertIsNone(a["ref"])
         self.assertEqual(a["target"], {"view": "status", "focus": "replication"})
-        self.assertEqual(a["since"], collector._iso((NOW - dt.timedelta(seconds=400)).timestamp()))
+        # rounded down to the minute, so the bell's markup does not change on every poll
+        self.assertEqual(a["since"], collector._iso((NOW - dt.timedelta(seconds=400)).replace(second=0, microsecond=0).timestamp()))
+        self.assertEqual(a["since"], "2025-01-10T11:53:00+00:00")
+
+    def test_lag_since_is_stable_within_a_minute(self):
+        sinces = []
+        for now, lag in ((NOW.replace(second=20, microsecond=123456), 400), (NOW.replace(second=30, microsecond=654321), 405)):
+            raw = base_raw()
+            raw["sourceServers"][0]["dataReplicationInfo"]["lagDuration"] = "PT%dS" % lag
+            host = collector.build_status(raw, CFG, now)["hosts"][0]
+            sinces.append(next(a for a in host["alerts"] if a["kind"] == "lag")["since"])
+        self.assertEqual(sinces[0], sinces[1])
+        self.assertTrue(sinces[0].endswith(":00+00:00"), sinces[0])
 
     def test_readiness_alert_targets_the_readiness_tab(self):
         raw = base_raw()
