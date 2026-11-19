@@ -47,6 +47,8 @@
         // the host is named already (no instance id), and a readiness alert reads "<check>: <text>" (no "readiness: " prefix)
         let text = String(a.text).replace(/^i-[0-9a-f]+: /, "");
         if (kind === "readiness") text = text.replace(/^readiness: /, "");
+        // the bell shows lag coarsely ("replication lag ~8m"), so its markup holds within a minute; the host card keeps the seconds
+        if (kind === "lag") text = text.replace(/(\d+)s$/, (m, sec) => { const c = coarse(Number(sec)); return c === "<1m" ? c : `~${c}`; });
         const ref = a.kind ? (a.ref == null ? null : a.ref) : text;
         const id = `${key}|${kind}|${ref ?? ""}`;
         alerts.push({ type: "alert", id, level: a.level, host: h.hostname, key, kind, ref, text, since: a.since == null ? null : a.since, target: a.target || null, seen: seen.has(id) });
@@ -80,7 +82,9 @@
   // changes once a minute (a rebuild between mousedown and mouseup loses the click). "" when the time is missing or bad.
   function bellAge(iso, nowMs) {
     const s = (nowMs - Date.parse(iso)) / 1000;
-    if (iso == null || !Number.isFinite(s)) return "";
+    return iso == null || !Number.isFinite(s) ? "" : coarse(s);
+  }
+  function coarse(s) {
     return s < 60 ? "<1m" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
   }
 

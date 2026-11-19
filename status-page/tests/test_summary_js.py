@@ -177,6 +177,24 @@ class NotificationsTest(unittest.TestCase):
         got = self.n([host("A", alerts="[%s]" % a)])
         self.assertEqual(got["items"][0]["text"], "Launch template: security groups sg-1")
 
+    def lag_items(self, seconds):
+        a = alert("warn", "replication lag %ds" % seconds, "lag", None, "status", "replication")
+        return self.n([host("A", alerts="[%s]" % a.replace("}", ",since:'2026-11-19T10:00:00+00:00'}", 1))])["items"]
+
+    def test_lag_text_is_coarse_and_stable_within_a_minute(self):
+        """#132: the bell panel is rebuilt only when its markup changes; per-second lag text rebuilt it every poll."""
+        a, b = self.lag_items(500), self.lag_items(520)
+        self.assertEqual(a[0]["text"], "replication lag ~8m")
+        self.assertEqual(a, b)
+        self.assertEqual(a[0]["id"], "A|lag|")
+        self.assertEqual(self.lag_items(470)[0]["text"], "replication lag ~7m")  # across a minute boundary it changes
+        self.assertEqual(self.lag_items(45)[0]["text"], "replication lag <1m")
+        self.assertEqual(self.lag_items(2 * 3600 + 5)[0]["text"], "replication lag ~2h")
+
+    def test_lag_text_without_seconds_is_left_alone(self):
+        got = self.n([host("A", alerts="[%s]" % alert("warn", "replication lag", "lag"))])
+        self.assertEqual(got["items"][0]["text"], "replication lag")
+
     def test_healthy_and_empty(self):
         for got in (run("S.notifications({})"), self.n([host("A"), host("B")])):
             self.assertEqual((got["count"], got["worst"], got["items"], got["unseen"]), (0, None, [], 0))
