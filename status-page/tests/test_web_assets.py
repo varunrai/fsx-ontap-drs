@@ -85,6 +85,19 @@ class TypeScaleTest(unittest.TestCase):
         self.assertRegex(css, r"\.tile \.v\s*\{[^}]*font:\s*700 2[4-9]px")
 
 
+class ReadinessAttentionTest(unittest.TestCase):
+    def test_attention_list_leads_and_matrix_is_collapsible(self):
+        html, js = read("index.html"), read("app.js")
+        view = html[html.index('<main id="view-readiness"'):]
+        self.assertLess(view.index('id="rd-attention"'), view.index('id="rd-matrix"'))  # problems first, matrix after
+        self.assertRegex(view, r'<details[^>]*id="rd-all"')
+        self.assertIn("Summary.attention", js)
+        self.assertIn("rdAllOpen", js)  # the reader's open/closed choice survives the 10 s refresh
+
+    def test_nothing_wrong_says_so(self):
+        self.assertIn("No failed or warning checks", read("app.js"))
+
+
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")

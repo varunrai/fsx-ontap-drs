@@ -432,3 +432,13 @@ svg .other-vols { font-style: italic; }
   svg *, .hdot, .pill.live::before { animation: none !important; }
 }
 #region { white-space: nowrap; }
+
+/* readiness: the attention list leads, the matrix is a collapsible reference */
+.linkbtn { background: none; border: 0; padding: 0; color: var(--cyan); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkbtn:hover, .linkbtn:focus-visible { color: #fff; outline: none; }
+.rd-clear { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 14px; }
+#rd-all > summary { cursor: pointer; font: 600 14px var(--sans); list-style: none; padding: 2px 0; }
+#rd-all > summary::before { content: "▸"; display: inline-block; width: 18px; color: var(--dim); }
+#rd-all[open] > summary::before { content: "▾"; }
+#rd-all > summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 4px; }
+#rd-all[open] > summary { margin-bottom: 10px; }

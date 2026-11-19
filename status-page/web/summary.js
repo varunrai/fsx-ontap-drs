@@ -48,8 +48,8 @@
     if (!hosts.length) return { tone: "warn", text: "No protected hosts yet.", phase: null };
     const phase = phaseOf(hosts);
     const ready = hosts.filter(isReady).length;
-    const needs = hosts.filter((h) => !isReady(h) && h.state !== "recovered" && h.state !== "failback" && h.state !== "drill").length
-      + hosts.filter((h) => isCritical(h) && ["recovered", "failback", "drill"].includes(h.state)).length;
+    const needs = hosts.filter((h) => isCritical(h) || h.health === "warn" || h.readiness?.state === "warn").length;
+    const busy = hosts.filter((h) => !isReady(h) && !isCritical(h) && h.health !== "warn" && ["syncing", "onboarding", "drilling"].includes(h.readiness?.state)).length;
     let tone = hosts.some(isCritical) || (phase && phase.status === "failed") ? "crit"
       : hosts.some((h) => h.health === "warn" || (h.readiness && !["ready", "failed-over", "syncing", "drilling"].includes(h.readiness.state))) ? "warn" : "ok";
     if (phase && phase.status === "failed") tone = "crit";
@@ -60,7 +60,8 @@
         : phase.status === "done" ? `${word} on ${phase.host} finished.`
         : `${word} on ${phase.host} is running: step ${phase.step} of ${phase.total}, ${phase.label.toLowerCase()}.`;
     } else {
-      text = `${ready} of ${hosts.length} host${hosts.length === 1 ? "" : "s"} ready${needs ? `, ${needs} needs attention` : ", nothing needs attention"}.`;
+      text = `${ready} of ${hosts.length} host${hosts.length === 1 ? "" : "s"} ready`
+        + (needs ? `, ${needs} need${needs === 1 ? "s" : ""} attention` : busy ? "" : ", nothing needs attention") + (busy ? `, ${busy} still setting up` : "") + ".";
     }
     return { tone, text, phase };
   }

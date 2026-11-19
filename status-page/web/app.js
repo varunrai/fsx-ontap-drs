@@ -134,10 +134,12 @@
     const bad = hosts.filter((h) => ["drift", "failed"].includes(h.readiness.state)).length;
     $("#rd-count").innerHTML = bad ? `<b class="crit">${bad}</b>` : "";
     if (!hosts.length) {
+      $("#rd-attention").innerHTML = "";
       $("#rd-matrix").innerHTML = `<div class="dim">No hosts yet. Onboard a server with scripts/onboard.sh and it appears here while it runs.</div>`;
       $("#rd-detail").innerHTML = "";
       return;
     }
+    renderAttention(hosts);
     if (!hosts.find((h) => hk(h) === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => hk(h) === ui.selected) ? ui.selected : hk(hosts[0]);
     const labels = hosts[0].readiness.checks.map((c) => c.label);
     $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
@@ -153,6 +155,24 @@
     });
     renderReadinessDetail(hosts.find((h) => hk(h) === ui.rdSelected));
   }
+
+  // Problems first: every warning or failed check across the hosts, worst first, each with the command that fixes it.
+  // The full matrix sits below in a <details> that starts open only while something needs attention; the reader's choice then sticks.
+  function renderAttention(hosts) {
+    const items = Summary.attention(hosts), el = $("#rd-attention"), all = $("#rd-all");
+    el.innerHTML = items.length ? `<div class="rd-checks">${items.map((it) => `<div class="rd-check">${glyph(it.check.status)}
+        <span class="lbl"><button type="button" class="linkbtn" data-rd-host="${esc(it.key)}">${esc(it.host)}</button> · ${esc(it.check.label)}</span>
+        <span class="txt">${esc(it.check.text)}</span>
+        ${it.check.fix ? `<div class="fix"><code>${esc(it.check.fix)}</code><button type="button" class="copy" data-fix="${esc(it.check.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`
+      : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`;
+    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
+    const want = ui.rdAllOpen === undefined ? items.length > 0 : ui.rdAllOpen;
+    if (all.open !== want) { ui.rdSyncing = true; all.open = want; }
+  }
+  $("#rd-all")?.addEventListener("toggle", (e) => {
+    if (ui.rdSyncing) { ui.rdSyncing = false; return; }  // our own open/close, not the reader's
+    ui.rdAllOpen = e.target.open;
+  });
 
   function fsGroupRow(d, id, span) {
     const f = fileSystemsOf(d).find((x) => x.id === id) || {};

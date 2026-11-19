@@ -39,6 +39,17 @@ class StateLineTest(unittest.TestCase):
         self.assertEqual(got["tone"], "crit")
         self.assertIn("1 needs attention", got["text"])
 
+    def test_syncing_host_is_not_a_problem_and_plural_agrees(self):
+        syncing = "{hostname:'W',state:'protected',health:'ok',readiness:{state:'syncing',checks:[]},instances:[]}"
+        bad = "{hostname:'S',state:'protected',health:'crit',readiness:{state:'drift',checks:[]},instances:[]}"
+        got = run("S.stateLine({hosts:[%s,%s,%s,%s]})" % (HOST, syncing, bad, bad))
+        self.assertIn("1 of 4 hosts ready", got["text"])
+        self.assertIn("2 need attention", got["text"])
+        self.assertIn("1 still setting up", got["text"])
+        only = run("S.stateLine({hosts:[%s,%s]})" % (HOST, syncing))
+        self.assertEqual(only["tone"], "ok")
+        self.assertNotIn("attention", only["text"].replace("nothing needs attention", ""))
+
     def test_unprotected_host_is_critical(self):
         un = "{hostname:'X',state:'unprotected',health:'ok',instances:[]}"
         self.assertEqual(run("S.stateLine({hosts:[%s]})" % un)["tone"], "crit")

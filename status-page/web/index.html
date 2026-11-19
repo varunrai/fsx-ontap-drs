@@ -45,15 +45,18 @@
     <section id="events" class="panel"><h3>Events</h3><ul id="event-list"></ul></section>
   </main>
   <main id="view-readiness" hidden>
+    <section class="panel rd-panel"><h3>Needs attention</h3><div id="rd-attention"></div></section>
     <section class="panel rd-panel">
-      <h3>Readiness · every onboarded host, re-checked against what onboarding configured</h3>
-      <div class="rd-legend">
-        <span><i class="g pass">✓</i>pass</span><span><i class="g warn">!</i>warn / unknown</span>
-        <span><i class="g crit">✕</i>crit: a drill or recovery would be unsafe or fail</span>
-        <span><i class="g running">●</i>onboard.sh running</span><span><i class="g pending">·</i>pending</span><span><i class="g untested">○</i>not drilled yet</span>
-        <span><i class="g na">–</i>n/a (failed over)</span>
-      </div>
-      <div class="rd-scroll" id="rd-matrix"></div>
+      <details id="rd-all">
+        <summary>All hosts and checks</summary>
+        <div class="rd-legend">
+          <span><i class="g pass">✓</i>pass</span><span><i class="g warn">!</i>warn / unknown</span>
+          <span><i class="g crit">✕</i>crit: a drill or recovery would be unsafe or fail</span>
+          <span><i class="g running">●</i>onboard.sh running</span><span><i class="g pending">·</i>pending</span><span><i class="g untested">○</i>not drilled yet</span>
+          <span><i class="g na">–</i>n/a (failed over)</span>
+        </div>
+        <div class="rd-scroll" id="rd-matrix"></div>
+      </details>
     </section>
     <section class="panel rd-panel" id="rd-detail"></section>
   </main>
