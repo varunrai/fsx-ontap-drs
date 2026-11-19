@@ -108,6 +108,7 @@
   function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
   function applyView() {
     const v = view();
+    document.body.dataset.view = v;  // the strip's problem chips are for the status tab: the readiness tab lists them in full
     $("#view-status").hidden = v !== "status";
     $("#view-readiness").hidden = v !== "readiness";
     $("#tab-status").setAttribute("aria-selected", String(v === "status"));
@@ -246,17 +247,29 @@
     render(data);
   }
 
-  // The state strip: one plain sentence that says whether DR is healthy; during a drill, recovery or failback it
-  // also shows how far the post-launch run has got.
+  // The state strip: a run in flight (if any), four headline numbers each against its goal, and up to three problems.
+  // No sentence is drawn: the full sentence is the strip's aria-label for screen readers.
+  const kpiFmt = { lag: (v) => fmtLag(v) };
+  const PHASE_WORD = { drill: "Drill", recovery: "Recovery", failback: "Failback" };
   function renderStateBar(d) {
-    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase;
-    const sig = JSON.stringify(s);
+    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase, tiles = Summary.kpis(d), probs = Summary.problems(d);
+    const sig = JSON.stringify([s, tiles, probs]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.className = s.tone;
-    const icon = { ok: "✓", warn: "!", crit: "✕" }[s.tone];
-    const meter = p && p.status === "running" ? `<span class="sb-steps" aria-hidden="true">${Array.from({ length: p.total }, (_, i) => `<i class="${i < p.step - 1 ? "done" : i === p.step - 1 ? "now" : ""}"></i>`).join("")}</span>` : "";
-    el.innerHTML = `<span class="sb-icon" aria-hidden="true">${icon}</span><span class="sb-text">${esc(s.text)}</span>${meter}`;
+    el.setAttribute("aria-label", s.text);
+    const phase = p ? `<div class="sb-phase ${esc(p.status)}"><span class="chip">${PHASE_WORD[p.kind]}</span><b>${esc(p.host)}</b>
+        <span>${p.status === "failed" ? `failed at step ${p.step} of ${p.total}` : p.status === "done" ? "finished" : `step ${p.step} of ${p.total}`}</span>
+        ${p.status === "done" ? "" : `<span class="dim">${esc(p.label)}</span>`}
+        ${p.status === "running" ? `<span class="sb-steps" aria-hidden="true">${Array.from({ length: p.total }, (_, i) => `<i class="${i < p.step - 1 ? "done" : i === p.step - 1 ? "now" : ""}"></i>`).join("")}</span>` : ""}</div>` : "";
+    const f = (t, v) => (v == null ? "—" : kpiFmt[t.id] ? kpiFmt[t.id](v) : `${v}`);
+    const unit = (t) => (t.unit && t.id !== "lag" ? ` ${t.unit}` : "");
+    const kpis = tiles.map((t) => `<div class="kpi ${t.status}" title="${esc(t.tip)}"><div class="kl">${esc(t.label)}</div>
+        <div class="kv">${f(t, t.value)}${t.value == null ? "" : esc(unit(t))}${t.goal != null && t.value != null ? `<span class="kg">of ${f(t, t.goal)}${esc(unit(t))}</span>` : ""}</div>
+        <div class="kbar"><i style="width:${t.frac == null ? 0 : Math.round(t.frac * 100)}%"></i></div></div>`).join("");
+    const attn = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
+    el.innerHTML = `${phase}<div class="kpis">${kpis}</div>${attn}`;
+    el.querySelectorAll("[data-attn-host]").forEach((b) => b.addEventListener("click", () => { ui.selected = b.dataset.attnHost; if (ui.data) render(ui.data); }));
   }
 
   function banner(html) {
@@ -365,7 +378,7 @@
       return `<div class="host ghost ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}"><div class="name">${esc(h.hostname)}</div>
         <span class="dim">also uses this file system · spans ${spans} FS</span></div>`;
     }
-    return `<div class="host ${hk(h) === ui.selected ? "sel" : ""}" data-host="${esc(hk(h))}">
+    return `<div class="host ${hk(h) === ui.selected ? "sel" : ""} ${h.health === "warn" || h.health === "crit" ? `h-${h.health}` : ""}" data-host="${esc(hk(h))}">
         <span class="hdot ${h.health}"></span>
         <div class="name">${esc(h.hostname)}${spans > 1 ? ` <span class="spans">spans ${spans} FS</span>` : ""}</div>
         <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${readinessBadge(h)}
@@ -770,7 +783,7 @@
           <div><div class="k">SSD capacity</div><div class="v">${cap.usedGiB ?? "—"} <small>/ ${cap.totalGiB ?? "—"} GiB</small></div>
             <div class="dim mono" style="font-size:11px">${esc(f.lifecycle || "")} · ${f.throughputCapMBps ?? "—"} MBps provisioned</div></div>
         </div>
-        ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#22d3ee"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#60a5fa"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#fbbf24"]]
+        ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
           .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
             return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
         <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>

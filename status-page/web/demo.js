@@ -161,7 +161,8 @@ window.Demo = (() => {
     ["postLaunch", "Post-launch action", "runs drs-fsxn-PostLaunchTrigger"], ["lastDrill", "Last drill", "succeeded 3 d ago"]];
   const RD_NA = ["replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"];
   function readiness(state, over = {}, progress = null) {
-    return { state, progress, checks: RD.map(([id, label, text]) => ({ id, label, status: "pass", text, fix: "", ...(over[id] || {}) })) };
+    return { state, progress, checks: RD.map(([id, label, text]) => ({ id, label, status: "pass", text, fix: "",
+      ...(id === "lastDrill" ? { metric: { ageDays: 3, limitDays: 30 } } : {}), ...(over[id] || {}) })) };
   }
   const done = (daysAgo) => ({ status: "done", step: 4, stepName: "launch", startedAt: iso(daysAgo * 86400 + 1500),
     updatedAt: iso(daysAgo * 86400), error: null, stale: false });
@@ -229,7 +230,7 @@ window.Demo = (() => {
     const sqlSrc = sourceInst("SQL01", spanning, { paths: paths(spanning, true, 1) });
     const rd = (h) => readiness("drift", {
       launchTemplate: { status: "crit", fix: fix(h, "configure-drs.sh"), text: "security groups sg-0ffffffffffffffff, expected only the isolated SG (a drill could boot with network access)" },
-      lastDrill: { status: "warn", text: "drill overdue: last drill 41 d ago (limit 30 d)", fix: fix(h, "drs-test.sh drill") },
+      lastDrill: { status: "warn", text: "drill overdue: last drill 41 d ago (limit 30 d)", fix: fix(h, "drs-test.sh drill"), metric: { ageDays: 41, limitDays: 30 } },
     }, done(60));
     const sync = Math.min(99, 40 + Math.round(((Date.now() / 1000) % 120) / 2));
     const webRd = readiness("syncing", { replication: { status: "running", text: `transferring data, ${sync}%`, progress: { pct: sync, etaMinutes: 12, phase: "transferring data" } },
@@ -265,7 +266,7 @@ window.Demo = (() => {
     ] : [];
     const out = { generatedAt: nowIso, source: "demo", region: "ap-southeast-1",
       errors: many ? ["drs-fsxn-dr3: ONTAP unreachable (demo)"] : [], fsxn: A, fileSystems: [A, B, C, ...extra],
-      volumes, hosts, events };
+      volumes, hosts, events, thresholds: { lagSeconds: 300, drillMaxAgeDays: 30 } };
     out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };
     return out;
   }
@@ -387,7 +388,7 @@ window.Demo = (() => {
       hosts.FILE01 = ["protected", steady("FILE01"), rep("FILE01"), readiness("drift", {
         launchTemplate: { status: "crit", fix: fix("FILE01", "configure-drs.sh"),
           text: "security groups sg-0ffffffffffffffff, expected only the isolated SG (a drill could boot with network access)" },
-        lastDrill: { status: "warn", text: "drill overdue: last drill 41 d ago (limit 30 d)", fix: fix("FILE01", "drs-test.sh drill") },
+        lastDrill: { status: "warn", text: "drill overdue: last drill 41 d ago (limit 30 d)", fix: fix("FILE01", "drs-test.sh drill"), metric: { ageDays: 41, limitDays: 30 } },
       }, done(60))];
       // SQL02: a new server onboarded live. onboard.sh steps 1-4, then the initial sync.
       const STEP_AT = [0, 8, 20, 28, 36];  // seconds at which steps 1..4 start, and onboarding ends
@@ -429,6 +430,7 @@ window.Demo = (() => {
       generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn, volumes,
       hosts: Object.entries(hosts).map(([h, [state, insts, r, rd]]) => finishHost(h, state, insts, r, volumes, nowIso, rd)),
       events: events.sort((a, b) => b.time.localeCompare(a.time)),
+      thresholds: { lagSeconds: 300, drillMaxAgeDays: 30 },
     };
     out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };
     return out;

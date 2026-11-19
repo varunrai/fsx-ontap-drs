@@ -93,6 +93,84 @@ class StateLineTest(unittest.TestCase):
         self.assertEqual(got["tone"], "crit")
 
 
+def fleet(*hosts):
+    return "{thresholds:{lagSeconds:300,drillMaxAgeDays:30},hosts:[%s]}" % ",".join(hosts)
+
+
+def host(name, up=2, exp=2, lag=3, age=3, state="protected", health="ok", rd="ready", alerts="[]"):
+    drill = "{id:'lastDrill',status:'pass',metric:{ageDays:%s,limitDays:30}}" % age if age is not None else "{id:'lastDrill',status:'untested'}"
+    return ("{hostname:'%s',state:'%s',health:'%s',alerts:%s,replication:{lagSeconds:%s},readiness:{state:'%s',checks:[%s]},"
+            "instances:[{production:true,luns:[{}],paths:[{sessions:%s,expected:%s,state:'up'}]}]}") % (
+        name, state, health, alerts, "null" if lag is None else lag, rd, drill, up, exp)
+
+
+def by_id(got):
+    return {k["id"]: k for k in got}
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class KpiTest(unittest.TestCase):
+    """Known totals: the expected answers are worked out here, by hand, not by the code under test."""
+
+    def test_healthy_fleet(self):
+        got = by_id(run("S.kpis(%s)" % fleet(host("A"), host("B", age=12), host("C", lag=40))))
+        self.assertEqual((got["hosts"]["value"], got["hosts"]["goal"], got["hosts"]["status"]), (3, 3, "ok"))
+        self.assertEqual((got["paths"]["value"], got["paths"]["goal"], got["paths"]["status"]), (6, 6, "ok"))
+        self.assertEqual((got["drill"]["value"], got["drill"]["goal"], got["drill"]["status"]), (12, 30, "ok"))  # the oldest drill
+        self.assertEqual((got["lag"]["value"], got["lag"]["goal"], got["lag"]["status"]), (40, 300, "ok"))  # the worst lag
+
+    def test_a_host_running_a_drill_is_still_ready_but_one_that_is_syncing_is_not(self):
+        got = by_id(run("S.kpis(%s)" % fleet(host("A"), host("B", rd="drilling"), host("C", rd="syncing"), host("D", rd="onboarding"))))
+        self.assertEqual((got["hosts"]["value"], got["hosts"]["goal"]), (2, 4))
+        self.assertEqual(got["hosts"]["status"], "ok")  # setting up is not a problem
+
+    def test_a_critical_host_is_never_counted_ready_even_while_drilling(self):
+        """The incident demo drew '3 of 3' in red: a host whose post-launch run failed is not ready, whatever its readiness says."""
+        got = by_id(run("S.kpis(%s)" % fleet(host("A"), host("B", rd="drilling"), host("C", rd="drilling", health="crit"))))
+        self.assertEqual((got["hosts"]["value"], got["hosts"]["goal"], got["hosts"]["status"]), (2, 3, "crit"))
+
+    def test_problems_move_the_status(self):
+        got = by_id(run("S.kpis(%s)" % fleet(host("A", up=2, exp=4, age=41, lag=431, rd="drift", health="crit"), host("B"))))
+        self.assertEqual((got["hosts"]["value"], got["hosts"]["status"]), (1, "crit"))
+        self.assertEqual((got["paths"]["value"], got["paths"]["goal"], got["paths"]["status"]), (4, 6, "warn"))
+        self.assertEqual((got["drill"]["value"], got["drill"]["status"]), (41, "warn"))
+        self.assertEqual((got["lag"]["value"], got["lag"]["status"]), (431, "warn"))
+
+    def test_all_paths_down_is_critical(self):
+        got = by_id(run("S.kpis(%s)" % fleet(host("A", up=0, exp=2))))
+        self.assertEqual(got["paths"]["status"], "crit")
+
+    def test_missing_data_is_a_dash_never_a_fake_zero(self):
+        got = by_id(run("S.kpis(%s)" % fleet(host("A", lag=None, age=None))))
+        self.assertIsNone(got["drill"]["value"])
+        self.assertIsNone(got["lag"]["value"])
+        self.assertEqual(got["drill"]["status"], "none")
+        none = by_id(run("S.kpis({hosts:[]})"))
+        self.assertIsNone(none["hosts"]["value"])
+
+    def test_no_thresholds_in_the_payload_means_no_goal_not_a_made_up_one(self):
+        d = "{hosts:[%s]}" % host("A", lag=999)
+        got = by_id(run("S.kpis(%s)" % d))
+        self.assertEqual(got["lag"]["value"], 999)
+        self.assertIsNone(got["lag"]["goal"])
+        self.assertEqual(got["lag"]["status"], "none")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class ProblemsTest(unittest.TestCase):
+    def test_every_active_problem_not_just_the_first(self):
+        a = "[{level:'warn',text:'i-1: MPIO 2/4 paths'}]"
+        b = "[{level:'crit',text:'i-2: post-launch failed (fail-closed)'},{level:'warn',text:'replication lag 431s'}]"
+        got = run("S.problems(%s)" % fleet(host("APP01", alerts=a), host("FILE01", alerts=b), host("SQL01")))
+        self.assertEqual([(p["host"], p["level"]) for p in got], [("FILE01", "crit"), ("APP01", "warn"), ("FILE01", "warn")])
+        self.assertEqual(got[0]["text"], "post-launch failed (fail-closed)")  # the host is named already: no instance id in the chip
+        self.assertEqual(got[1]["text"], "MPIO 2/4 paths")
+
+    def test_none(self):
+        self.assertEqual(run("S.problems(%s)" % fleet(host("A"))), [])
+        self.assertEqual(run("S.problems({})"), [])
+
+
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class AttentionTest(unittest.TestCase):
     def test_worst_first_and_skips_passing(self):

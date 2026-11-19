@@ -71,10 +71,12 @@ def _age(seconds):
         if seconds >= 3600 else f"{int(seconds // 60)} min"
 
 
-def _c(cid, status, text="", fix="", progress=None):
+def _c(cid, status, text="", fix="", progress=None, metric=None):
     c = {"id": cid, "label": LABELS[cid], "status": status, "text": text, "fix": fix}
     if progress is not None:
         c["progress"] = progress  # {"pct": int|None, "etaMinutes": int|None, "phase": str}
+    if metric is not None:
+        c["metric"] = metric  # {"ageDays": float, "limitDays": number}: a number to draw against its limit
     return c
 
 
@@ -338,10 +340,12 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed: {detail}", fix["drill"])
     if kind == "stalled":
         return _c("lastDrill", "crit", f"drill stalled: {detail}", fix["drill"])
-    if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
+    limit = float(cfg.get("drillMaxAgeDays", 30))
+    metric = {"ageDays": round(age / 86400, 1), "limitDays": int(limit) if limit == int(limit) else limit}
+    if age > limit * 86400:
         return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
-                  fix["drill"])
-    return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
+                  fix["drill"], metric=metric)
+    return _c("lastDrill", "pass", f"succeeded {_age(age)} ago", metric=metric)
 
 
 # ------------------------------------------------------------------ evaluate

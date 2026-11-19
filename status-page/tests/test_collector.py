@@ -406,6 +406,12 @@ class ReadinessStatusTest(unittest.TestCase):
         self.assertEqual(len(r["checks"]), 9)
         self.assertEqual(st["readiness"]["counts"], {"ready": 1})
 
+    def test_status_carries_the_thresholds_the_page_draws_goals_from(self):
+        st = collector.build_status(base_raw(), CFG, NOW)
+        self.assertEqual(st["thresholds"], {"lagSeconds": 300, "drillMaxAgeDays": 30})
+        st = collector.build_status(base_raw(), dict(CFG, drillMaxAgeDays=45), NOW)
+        self.assertEqual(st["thresholds"]["drillMaxAgeDays"], 45)
+
     def test_drift_raises_alert(self):
         raw = base_raw()
         raw["readiness"]["bySource"]["s-0bbbbbbbbbbbbbbbb"]["launchTemplate"]["NetworkInterfaces"][0]["Groups"] = ["sg-prod"]

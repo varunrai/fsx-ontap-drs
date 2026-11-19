@@ -35,9 +35,18 @@ class StateStripTest(unittest.TestCase):
         html, css, js = read("index.html"), read("style.css"), read("app.js")
         self.assertRegex(html, r'id="statebar"[^>]*role="status"')
         self.assertLess(html.index("summary.js"), html.index("app.js"))
-        self.assertIn("Summary.stateLine", js)
-        for tone in ("ok", "warn", "crit"):
-            self.assertIn("#statebar.%s" % tone, css)
+        for needle in ("Summary.stateLine", "Summary.kpis", "Summary.problems"):
+            self.assertIn(needle, js)
+        for status in ("ok", "warn", "crit"):  # a tile is calm when healthy and turns warm only on a problem
+            self.assertIn(".kpi.%s" % status, css) if status != "ok" else None
+        self.assertRegex(css, r"\.kpi\.warn \.kbar i")
+        self.assertRegex(css, r"\.host\.h-crit")
+
+    def test_the_strip_shows_no_sentence_only_numbers_and_short_labels(self):
+        """Wordless: the full sentence is for screen readers (aria-label), not drawn on screen."""
+        js = read("app.js")
+        self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
+        self.assertNotIn("class=\"sb-text\"", js)
 
 
 class PathColoursTest(unittest.TestCase):
@@ -65,14 +74,14 @@ class TypeScaleTest(unittest.TestCase):
         css = re.sub(r"/\*.*?\*/", "", read("style.css"), flags=re.S)
         return [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)]
 
-    def test_no_text_under_11px_outside_the_diagram(self):
+    def test_no_text_under_12px_outside_the_diagram(self):
         """Diagram (svg) text scales with the viewBox; everything else is real screen size and must stay readable."""
         small = []
         for sel, body in self.rules():
             if sel.lstrip().startswith("svg") or sel.startswith("@"):
                 continue
             for m in re.finditer(r"font(?:-size)?\s*:\s*(?:[a-z0-9 ]*?\s)?(\d+(?:\.\d+)?)px", body):
-                if float(m.group(1)) < 11:
+                if float(m.group(1)) < 12:
                     small.append((sel, m.group(1)))
         self.assertEqual(small, [])
 

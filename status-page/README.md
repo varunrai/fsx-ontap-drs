@@ -127,6 +127,7 @@ file systems, backend discovery and the hosted requirements are described in [..
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },
+  thresholds{ lagSeconds, drillMaxAgeDays },   // the limits behind the replication-lag alert and the drill-overdue check
   hosts[{ key: "<backend>/<hostname>", fsIds[], hostname, iqn, state, health: ok|warn|crit, alerts[{level, text}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
@@ -140,6 +141,7 @@ file systems, backend discovery and the hosted requirements are described in [..
           readiness{ state: ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over,
                      checks[{ id: preflight|agent|replication|tag|record|launchTemplate|launchConfig|postLaunch|lastDrill,
                               label, status: pass|warn|crit|running|pending|untested|na|unknown, text, fix,
+                              metric{ ageDays, limitDays } (last drill only: its age and the overdue limit),
                               progress{ pct|null, etaMinutes|null, phase, elapsedMinutes? } (replication while syncing, last drill while a drill runs) }],
                      progress{ status: running|done|failed, step, stepName, startedAt, updatedAt, error, stale } } }],
   events[{ time, level: info|warn|error, text }] }
