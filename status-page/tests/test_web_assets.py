@@ -52,7 +52,7 @@ class StateStripTest(unittest.TestCase):
         html, css, js = read("index.html"), read("style.css"), read("app.js")
         self.assertRegex(html, r'id="statebar"[^>]*role="status"')
         self.assertLess(html.index("summary.js"), html.index("app.js"))
-        for needle in ("Summary.stateLine", "Summary.problems"):
+        for needle in ("Summary.stateLine", "Summary.notifications"):
             self.assertIn(needle, js)
         self.assertNotIn("kpi", js + css)  # the headline tiles were removed
         self.assertRegex(css, r"\.host\.h-crit")
@@ -227,8 +227,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "app.js"):
-            self.assertIn(f"{name}?v=26", html)
-        self.assertIn("summary.js?v=26", html)
+            self.assertIn(f"{name}?v=27", html)
+        self.assertIn("summary.js?v=27", html)
         self.assertNotIn("?v=23", html)
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):

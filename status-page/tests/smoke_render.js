@@ -11,7 +11,12 @@ let tick = null;
 const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: "/" }, history: { replaceState() {} }, CSS: { escape: (s) => s }, URLSearchParams, Date, Math, JSON, console,
   setInterval: (fn) => { tick = fn; }, setTimeout() {}, clearTimeout() {}, fetch() {}, getSelection() {}, navigator: {}, innerWidth: 1500, innerHeight: 900, addEventListener() {} };
 ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
-for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) vm.runInContext(fs.readFileSync(path.join(WEB, f), "utf8"), ctx, { filename: f });
+// keep the payload app.js rendered (wrapped before app.js loads), to check the bell against it
+let last = null;
+for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
+  vm.runInContext(fs.readFileSync(path.join(WEB, f), "utf8"), ctx, { filename: f });
+  if (f === "demo.js") { const status = ctx.Demo.status; ctx.Demo.status = () => (last = status()); }
+}
 (async () => {
   const failures = [];
   for (const s of ctx.Demo.scenarios) {
@@ -22,6 +27,16 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) vm.runInContex
         await tick();
         if (!store["#storage"] || !store["#storage"].innerHTML.length) failures.push(`${s.id}/${host}: the storage panel is empty`);
         if (!store["#arch"] || !store["#arch"].innerHTML.length) failures.push(`${s.id}/${host}: the diagram is empty`);
+        const alerts = (last.hosts || []).reduce((n, h) => n + (h.alerts || []).length, 0);
+        const panel = (store["#bell-panel"] || {}).innerHTML || "";
+        if (alerts && !panel.length) failures.push(`${s.id}/${host}: the bell panel is empty with ${alerts} alerts`);
+        if (!alerts && !panel.includes("Nothing needs attention")) failures.push(`${s.id}/${host}: the healthy bell panel does not say so`);
+        const count = (store["#bell-count"] || {}).textContent;
+        if (String(count) !== String(alerts)) failures.push(`${s.id}/${host}: the bell count is ${JSON.stringify(count)}, expected ${alerts}`);
+        const notes = ctx.Summary.notifications(last, []);
+        for (const it of notes.items.flatMap((i) => (i.type === "group" ? i.members : [i]))) {
+          if (!it.target) throw new Error(`${it.id} has no target`);
+        }
       } catch (e) { failures.push(`${s.id}/${host}: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
     }
   }
