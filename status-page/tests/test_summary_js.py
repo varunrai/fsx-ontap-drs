@@ -247,6 +247,33 @@ class BellAgeTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
+class SeenIdsTest(unittest.TestCase):
+    """#137: the pure half of the bell's seen-id storage; app.js only reads and writes localStorage around these."""
+
+    def test_parse_is_defensive(self):
+        self.assertEqual(run("S.parseSeen('[\"a|mpio|i-1\",\"b|lag|\"]')"), ["a|mpio|i-1", "b|lag|"])
+        for raw in ("null", "undefined", "''", "'{not json'", "'{\"a\":1}'", "'\"a\"'", "'42'", "'null'"):
+            self.assertEqual(run("S.parseSeen(%s)" % raw), [], raw)
+        self.assertEqual(run("S.parseSeen('[\"a\",1,null,{\"x\":1},\"b\"]')"), ["a", "b"])  # only strings survive
+
+    def test_merge_is_the_union_without_duplicates(self):
+        self.assertEqual(run("S.mergeSeen(['a','b'],['b','c'])"), ["a", "b", "c"])
+        self.assertEqual(run("S.mergeSeen([],['m'])"), ["m"])  # storage refused writes: memory still counts
+        self.assertEqual(run("S.mergeSeen(null,undefined)"), [])
+
+    def test_prune_keeps_only_active_ids_deduplicated(self):
+        self.assertEqual(run("S.pruneSeen(['a','x','b','a'],['a','b','c'],500)"), ["a", "b"])
+        self.assertEqual(run("S.pruneSeen(['a'],[],500)"), [])
+        self.assertEqual(run("S.pruneSeen(['a','b'],new Set(['b']),500)"), ["b"])  # a Set of active ids works too
+
+    def test_prune_caps_to_the_newest(self):
+        got = run("S.pruneSeen(Array.from({length:600},(_, i)=>'id'+i),Array.from({length:600},(_, i)=>'id'+i),500)")
+        self.assertEqual(len(got), 500)
+        self.assertEqual(got[0], "id100")  # the oldest are dropped, the newest (last) kept
+        self.assertEqual(got[-1], "id599")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
 class AttentionTest(unittest.TestCase):
     def test_worst_first_and_skips_passing(self):
         hosts = ("[{hostname:'A',readiness:{checks:[{id:'agent',label:'DRS agent',status:'pass',text:'ok'},"

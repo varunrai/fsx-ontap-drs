@@ -278,9 +278,25 @@ class AlertTagsTest(unittest.TestCase):
         self.assertEqual(clones["target"], {"view": "status", "focus": "clones"})
         self.assertEqual(clones["since"], clone["expiresAt"])
 
+    def test_several_clones_since_is_the_earliest_expiry(self):
+        """#137: with several clones past their TTL the alert started when the first of them expired, whatever their order."""
+        raw = base_raw()
+        clone = raw["volumes"][1]
+        stem = clone["comment"].rsplit("expires=", 1)[0]
+        now_s = int(NOW.timestamp())
+        later, earliest, future = now_s - 600, now_s - 7200, now_s + 3600
+        clone["comment"] = stem + f"expires={later}"
+        for suffix, exp in (("logs", earliest), ("tmp", future)):
+            raw["volumes"].append(dict(json.loads(json.dumps(clone)), name=f"drl_{DRILL[2:]}_app01_{suffix}", comment=stem + f"expires={exp}"))
+        st = collector.build_status(raw, CFG, NOW)
+        self.assertEqual(sum(1 for v in st["volumes"] if v["kind"] == "clone"), 3)  # the test is looking at three clones
+        clones = next(a for a in st["hosts"][0]["alerts"] if a["kind"] == "clones")
+        self.assertEqual(clones["text"], "2 drill clone(s) past TTL")
+        self.assertEqual(clones["since"], collector._iso(earliest))
+
     def test_mpio_alert_has_ref_and_no_since(self):
         host = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]
-        a = host["alerts"][0]
+        a = next(a for a in host["alerts"] if a["kind"] == "mpio")
         self.assertEqual((a["kind"], a["ref"]), ("mpio", DRILL))
         self.assertEqual(a["target"], {"view": "status", "focus": "instance"})
         self.assertNotIn("since", a)

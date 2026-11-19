@@ -353,6 +353,16 @@ class SeveralFileSystemsTest(unittest.TestCase):
         self.assertIn("opacity:.55", read("app.js"))
 
 
+class DemoParityTest(unittest.TestCase):
+    def test_demo_post_launch_alert_fires_on_the_same_statuses_as_the_collector(self):
+        """#137: the collector raises the post-launch alert for a Failed or TimedOut workflow; the demo mirrors it."""
+        with open(os.path.join(WEB, "..", "collector.py"), encoding="utf-8") as f:
+            py = f.read()
+        self.assertIn('get("status") in ("Failed", "TimedOut"):\n                alerts.append(_alert("crit", f"{i[\'instanceId\']}: post-launch failed', py)
+        line = next(l for l in read("demo.js").splitlines() if '"postlaunch"' in l)
+        self.assertIn('["Failed", "TimedOut"].includes(i.workflow?.status)', line)
+
+
 class FleetDemoTest(unittest.TestCase):
     def test_scenario_is_listed_and_default_unchanged(self):
         js = read("demo.js")

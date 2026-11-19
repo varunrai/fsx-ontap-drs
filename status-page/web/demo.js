@@ -196,7 +196,7 @@ window.Demo = (() => {
         const exp = i.paths.reduce((a, p) => a + p.expected, 0);
         if (i.luns.length && up < exp) alerts.push(alert(up ? "warn" : "crit", `${i.instanceId}: MPIO ${up}/${exp} paths`, "mpio", i.instanceId));
       }
-      if (i.workflow?.status === "Failed") alerts.push(alert("crit", `${i.instanceId}: post-launch failed (fail-closed)`, "postlaunch", i.instanceId, null, null, i.workflow.started));
+      if (["Failed", "TimedOut"].includes(i.workflow?.status)) alerts.push(alert("crit", `${i.instanceId}: post-launch failed (fail-closed)`, "postlaunch", i.instanceId, null, null, i.workflow.started));
       delete i._done;
     });
     if (replication?.lagSeconds > 300) {

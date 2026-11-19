@@ -271,18 +271,14 @@
   ui.firstSeen = new Map();
   ui.cleared = [];
   ui.seenMem = [];
-  // stored ids plus this visit's memory: storage may read but refuse writes (quota, policy), and then only memory has them
+  // only the storage I/O lives here; parsing, the union with this visit's memory and pruning are Summary's (unit-tested)
   function loadSeen() {
-    let stored = [];
-    try {
-      const v = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]");
-      if (Array.isArray(v)) stored = v.filter((x) => typeof x === "string");
-    } catch { /* storage blocked or corrupt: this visit's memory only */ }
-    return [...new Set([...stored, ...ui.seenMem])];
+    let raw = null;
+    try { raw = localStorage.getItem(SEEN_KEY); } catch { /* storage blocked: this visit's memory only */ }
+    return Summary.mergeSeen(Summary.parseSeen(raw), ui.seenMem);
   }
   function saveSeen(ids) {
-    const active = new Set(bell.notes ? allAlerts(bell.notes).map((a) => a.id) : []);
-    const keep = [...new Set(ids)].filter((id) => active.has(id)).slice(-SEEN_MAX);
+    const keep = Summary.pruneSeen(ids, bell.notes ? allAlerts(bell.notes).map((a) => a.id) : [], SEEN_MAX);
     ui.seenMem = keep;
     try { localStorage.setItem(SEEN_KEY, JSON.stringify(keep)); } catch { /* memory only */ }
   }
