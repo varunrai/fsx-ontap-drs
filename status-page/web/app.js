@@ -246,16 +246,17 @@
     render(data);
   }
 
-  // The state strip: no longer drawn (the bell lists the problems); its sentence stays as the aria-label of the
-  // status region, and its class carries the overall tone.
+  // The state strip: no longer drawn (the bell lists the problems). Its sentence is the status region's text, visually
+  // hidden, so screen readers announce it when it changes (#137); it is also the region's aria-label, and the class
+  // carries the overall tone. The text is only rewritten when the sentence changes, or every poll would re-announce it.
   function renderStateBar(d) {
     const el = $("#statebar"), s = Summary.stateLine(d);
-    const sig = JSON.stringify(s);
+    el.className = s.tone;
+    const sig = s.text;
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
-    el.className = s.tone;
     el.setAttribute("aria-label", s.text);
-    el.innerHTML = "";
+    el.innerHTML = `<span class="sr-only">${esc(s.text)}</span>`;
   }
 
   // ------------------------------------------------------------ notification bell (#132)

@@ -63,6 +63,20 @@ class StateStripTest(unittest.TestCase):
         self.assertIn("aria-label", js[js.index("function renderStateBar"):js.index("function banner")])
         self.assertNotIn("class=\"sb-text\"", js)
 
+    def test_the_status_region_holds_the_sentence_visually_hidden_not_display_none(self):
+        """#137: a live region announces its text, not its aria-label, so the sentence is a visually hidden text node;
+        the bar is never display:none (hidden content is not announced) and .sr-only clips rather than hides."""
+        js, css = read("app.js"), read("style.css")
+        body = js[js.index("function renderStateBar"):js.index("// ----", js.index("function renderStateBar"))]
+        self.assertIn('class="sr-only"', body)
+        self.assertIn("esc(s.text)", body)
+        self.assertIn("dataset.sig === sig", body)  # unchanged sentence: no rewrite, no re-announcement
+        self.assertNotRegex(css, r"#statebar:empty\s*\{[^}]*display\s*:\s*none")
+        sr = re.search(r"\.sr-only\s*\{([^}]*)\}", css)
+        self.assertTrue(sr, ".sr-only is missing")
+        self.assertIn("clip", sr.group(1))
+        self.assertNotRegex(sr.group(1), r"display\s*:\s*none|visibility\s*:\s*hidden")
+
 
 class BellPanelTest(unittest.TestCase):
     def test_outside_click_ignores_clicks_from_inside_a_re_rendered_panel(self):

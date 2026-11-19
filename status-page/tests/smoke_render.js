@@ -33,6 +33,8 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
         if (!alerts && !panel.includes("Nothing needs attention")) failures.push(`${s.id}/${host}: the healthy bell panel does not say so`);
         const count = (store["#bell-count"] || {}).textContent;
         if (String(count) !== String(alerts)) failures.push(`${s.id}/${host}: the bell count is ${JSON.stringify(count)}, expected ${alerts}`);
+        const sentence = ctx.Summary.stateLine(last).text, bar = (store["#statebar"] || {}).innerHTML;
+        if (bar !== `<span class="sr-only">${sentence}</span>`) failures.push(`${s.id}/${host}: the status region holds ${JSON.stringify(bar)}, not the state sentence`);
         const notes = ctx.Summary.notifications(last, []);
         for (const it of notes.items.flatMap((i) => (i.type === "group" ? i.members : [i]))) {
           if (!it.target) throw new Error(`${it.id} has no target`);
@@ -64,6 +66,27 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     if (p500 === p440) failures.push("bell: panel markup did not change between lag 500s and 440s (different minutes)");
     fixed = null;
   } catch (e) { failures.push(`bell stability: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #137: the status region (role=status, aria-live) holds the state sentence as text, and is only rewritten when the
+  // sentence changes: a rewrite with the same words is announced again by some screen readers on every poll.
+  try {
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const base = JSON.stringify(last);
+    fixed = () => JSON.parse(base);
+    await tick();
+    const bar = store["#statebar"], first = bar.innerHTML;
+    if (first !== `<span class="sr-only">${ctx.Summary.stateLine(JSON.parse(base)).text}</span>`) failures.push(`status region: ${JSON.stringify(first)} is not the sentence`);
+    bar.innerHTML = "UNTOUCHED";  // a second poll with the same state must not write the region at all
+    await tick();
+    if (bar.innerHTML !== "UNTOUCHED") failures.push("status region: rewritten on a poll whose sentence did not change");
+    bar.innerHTML = first;
+    fixed = () => { const d = JSON.parse(base); d.hosts.forEach((h) => { h.health = "ok"; h.state = "protected"; h.readiness = { state: "ready", checks: [] }; h.alerts = []; }); return d; };
+    await tick();
+    const healthy = ctx.Summary.stateLine(last).text;
+    if (bar.innerHTML !== `<span class="sr-only">${healthy}</span>` || healthy === ctx.Summary.stateLine(JSON.parse(base)).text) failures.push(`status region: did not follow a changed sentence (${JSON.stringify(bar.innerHTML)})`);
+    fixed = null;
+  } catch (e) { failures.push(`status region: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();
