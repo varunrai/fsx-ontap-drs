@@ -25,7 +25,6 @@ class StateLineTest(unittest.TestCase):
         got = run("S.stateLine({hosts:[%s,%s,%s]})" % (HOST, HOST, HOST))
         self.assertEqual(got["tone"], "ok")
         self.assertIn("3 of 3 hosts ready", got["text"])
-        self.assertIsNone(got["phase"])
 
     def test_no_hosts_does_not_throw(self):
         got = run("S.stateLine({hosts:[]})")
@@ -54,43 +53,6 @@ class StateLineTest(unittest.TestCase):
         un = "{hostname:'X',state:'unprotected',health:'ok',instances:[]}"
         self.assertEqual(run("S.stateLine({hosts:[%s]})" % un)["tone"], "crit")
 
-    def test_recovery_phase_counts_steps(self):
-        wf = ("{status:'InProgress',trigger:'Success',steps:[{name:'WaitForSsmOnline',status:'Success'},"
-              "{name:'Prepare',status:'InProgress'},{name:'Finalize',status:'Pending'}]}")
-        h = ("{hostname:'APP01',state:'recovered',health:'warn',instances:[{instanceId:'i-1',role:'recovery',"
-             "state:'running',workflow:%s}]}" % wf)
-        got = run("S.stateLine({hosts:[%s]})" % h)
-        self.assertEqual(got["phase"]["kind"], "recovery")
-        self.assertEqual(got["phase"]["host"], "APP01")
-        self.assertEqual((got["phase"]["step"], got["phase"]["total"]), (3, 4))  # trigger + 3 steps, 3rd in progress
-        self.assertEqual(got["phase"]["status"], "running")
-
-    def test_running_workflow_shows_even_while_host_still_reads_protected(self):
-        """Seen in the failover demo: the host stays `protected` until the run ends, but a recovery run is in flight."""
-        wf = "{status:'InProgress',trigger:'Success',steps:[{name:'Prepare',status:'InProgress'}]}"
-        h = "{hostname:'APP01',state:'protected',health:'ok',instances:[{instanceId:'i',role:'recovery',state:'running',workflow:%s}]}" % wf
-        got = run("S.stateLine({hosts:[%s]})" % h)
-        self.assertEqual(got["phase"]["kind"], "recovery")
-        self.assertIn("Recovery on APP01 is running", got["text"])
-
-    def test_old_finished_workflow_on_a_protected_host_is_ignored(self):
-        wf = "{status:'Success',trigger:'Success',steps:[{name:'Prepare',status:'Success'}]}"
-        h = "{hostname:'A',state:'protected',health:'ok',readiness:{state:'ready',checks:[]},instances:[{instanceId:'i',role:'drill',state:'terminated',workflow:%s}]}" % wf
-        self.assertIsNone(run("S.stateLine({hosts:[%s]})" % h)["phase"])
-
-    def test_finished_workflow_is_done_not_step_zero(self):
-        wf = "{status:'Success',trigger:'Success',steps:[{name:'Prepare',status:'Success'},{name:'Finalize',status:'Success'}]}"
-        h = "{hostname:'A',state:'drill',health:'ok',instances:[{instanceId:'i',role:'drill',state:'running',workflow:%s}]}" % wf
-        got = run("S.stateLine({hosts:[%s]})" % h)
-        self.assertEqual(got["phase"]["status"], "done")
-        self.assertEqual(got["phase"]["step"], got["phase"]["total"])
-
-    def test_failed_workflow_is_failed_and_critical(self):
-        wf = "{status:'Failed',trigger:'Success',steps:[{name:'Prepare',status:'Failed'},{name:'Finalize',status:'Pending'}]}"
-        h = "{hostname:'A',state:'drill',health:'ok',instances:[{instanceId:'i',role:'drill',state:'running',workflow:%s}]}" % wf
-        got = run("S.stateLine({hosts:[%s]})" % h)
-        self.assertEqual(got["phase"]["status"], "failed")
-        self.assertEqual(got["tone"], "crit")
 
 
 def fleet(*hosts):

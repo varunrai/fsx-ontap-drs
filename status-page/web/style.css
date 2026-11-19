@@ -53,14 +53,6 @@ header select { background: var(--panel2); border: 1px solid var(--line); border
 /* ------------------------------------------------ state strip */
 #statebar { display: grid; gap: 10px; margin: 12px 18px 0; }
 #statebar:empty { display: none; }
-.sb-phase { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line);
-  background: var(--panel); font: 14px var(--sans); border-left: 4px solid var(--cyan); }
-.sb-phase.failed { border-left-color: var(--red); background: #2a0f1555; }
-.sb-phase.done { border-left-color: var(--green); }
-.sb-phase .chip { margin: 0; }
-.sb-steps { display: flex; gap: 3px; margin-left: auto; }
-.sb-steps i { width: 18px; height: 6px; border-radius: 3px; background: var(--line); }
-.sb-steps i.done { background: var(--cyan); } .sb-steps i.now { background: var(--cyan); animation: blink 1.2s infinite; }
 .attn { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .attn-chip { display: inline-flex; gap: 8px; max-width: 100%; align-items: center; padding: 4px 12px; border-radius: 99px; cursor: pointer;
   background: var(--panel); color: var(--text); border: 1px solid var(--line); font: 13px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -438,7 +430,7 @@ button.copy:hover, button.copy:focus-visible { border-color: var(--cyan); outlin
 .rd-matrix .rd-fsrow td { text-align: left; background: #0b1426; font: 600 12px var(--mono); color: var(--dim); cursor: default; }
 svg .other-vols { font-style: italic; }
 @media (prefers-reduced-motion: reduce) {
-  svg *, .hdot, .pill.live::before, .sb-steps i { animation: none !important; }
+  svg *, .hdot, .pill.live::before { animation: none !important; }
 }
 #region { white-space: nowrap; }
 

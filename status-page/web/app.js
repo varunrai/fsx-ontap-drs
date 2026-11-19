@@ -247,22 +247,16 @@
     render(data);
   }
 
-  // The state strip: a run in flight (if any) and up to three active problems. No sentence is drawn: the full
-  // sentence is the strip's aria-label for screen readers.
-  const PHASE_WORD = { drill: "Drill", recovery: "Recovery", failback: "Failback" };
+  // The state strip: up to three active problems, worst first (click one to select its host). The strip's sentence is its
+  // aria-label for screen readers; nothing is drawn when all is well.
   function renderStateBar(d) {
-    const el = $("#statebar"), s = Summary.stateLine(d), p = s.phase, probs = Summary.problems(d);
+    const el = $("#statebar"), s = Summary.stateLine(d), probs = Summary.problems(d);
     const sig = JSON.stringify([s, probs]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.className = s.tone;
     el.setAttribute("aria-label", s.text);
-    const phase = p ? `<div class="sb-phase ${esc(p.status)}"><span class="chip">${PHASE_WORD[p.kind]}</span><b>${esc(p.host)}</b>
-        <span>${p.status === "failed" ? `failed at step ${p.step} of ${p.total}` : p.status === "done" ? "finished" : `step ${p.step} of ${p.total}`}</span>
-        ${p.status === "done" ? "" : `<span class="dim">${esc(p.label)}</span>`}
-        ${p.status === "running" ? `<span class="sb-steps" aria-hidden="true">${Array.from({ length: p.total }, (_, i) => `<i class="${i < p.step - 1 ? "done" : i === p.step - 1 ? "now" : ""}"></i>`).join("")}</span>` : ""}</div>` : "";
-    const attn = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
-    el.innerHTML = `${phase}${attn}`;
+    el.innerHTML = probs.length ? `<div class="attn">${probs.slice(0, 3).map((x) => `<button type="button" class="attn-chip ${esc(x.level)}" data-attn-host="${esc(x.key)}" title="${esc(`${x.host}: ${x.text}`)}"><b>${esc(x.host)}</b> ${esc(x.text)}</button>`).join("")}${probs.length > 3 ? `<span class="dim">+${probs.length - 3} more</span>` : ""}</div>` : "";
     el.querySelectorAll("[data-attn-host]").forEach((b) => b.addEventListener("click", () => { ui.selected = b.dataset.attnHost; if (ui.data) render(ui.data); }));
   }
 

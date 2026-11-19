@@ -8,8 +8,9 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
 
 ## What it shows
 
-- **Active problems** under the tabs: up to three chips naming the host and the problem (click one to select its host).
-  During a drill, recovery or failback a bar above them shows the step the run is on, and turns red if the run fails.
+- **Active problems** under the tabs: up to three chips naming the host and the problem, worst first (click one to
+  select its host). Nothing is drawn when all is well. Runs in flight show on each host card and in the post-launch
+  pipeline, because several drills can run at once.
 - **Hosts:** DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag, alerts.
 - **A live architecture diagram:** both AZs, the source, drill and recovery instances, the security-group state,
   the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
