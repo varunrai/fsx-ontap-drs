@@ -8,9 +8,18 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
 
 ## What it shows
 
-- **Active problems** under the tabs: up to three chips naming the host and the problem, worst first (click one to
-  select its host). Nothing is drawn when all is well. Runs in flight show on each host card and in the post-launch
-  pipeline, because several drills can run at once.
+- **Notification bell** in the header: a badge with the number of active alerts, coloured by the worst severity. It
+  replaces the problem chips that used to sit under the tabs. The panel lists **Needs attention** (worst first) and
+  **Setting up** (hosts still onboarding or in their initial sync). The same problem on several hosts folds into one
+  group that expands to the hosts. Clicking an alert jumps to the DR status or Onboarding tab, selects the host and
+  scrolls to the panel that shows the problem. What is new is tracked per browser: unseen alerts carry a dot, and
+  **Mark all seen** clears them. The tab labels get a dot when an alert points at them, and the page title shows the
+  count, for example `(3) DRS × FSxN · DR Status`; the favicon takes the badge colour. A time is shown only where the
+  source data has one: a replication lag alert shows when it began, approximate and marked with `~`, while MPIO and
+  most readiness warnings have no time. Alerts that appear or clear while the page is open get an "appeared hh:mm
+  (while you were watching)" note, and cleared ones are listed until you reload. That note is per visit: there is
+  **no shared alert history yet** (a stored, shared history is [#133](https://github.com/varunrai/fsx-ontap-drs/issues/133)).
+  Runs in flight show on each host card and in the post-launch pipeline, because several drills can run at once.
 - **Hosts:** DR state (protected, drill, failed over, failback), health, MPIO path count, replication lag, alerts.
 - **A live architecture diagram:** both AZs, the source, drill and recovery instances, the security-group state,
   the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
