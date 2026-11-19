@@ -414,7 +414,9 @@
     if (g) { if (e.target.open) bell.open.add(g); else bell.open.delete(g); }
   }, true);
   document.addEventListener("click", (e) => {
-    if (bellIsOpen() && !$("#bell-panel").contains(e.target) && !$("#bell").contains(e.target)) bellOpen(false);
+    // the event path, not contains(): a click inside the panel can re-render it ("Mark all seen"), detaching the target
+    const path = e.composedPath ? e.composedPath() : [];
+    if (bellIsOpen() && e.target.isConnected !== false && !path.includes($("#bell-panel")) && !path.includes($("#bell"))) bellOpen(false);
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && bellIsOpen()) { bellOpen(false); $("#bell").focus(); }

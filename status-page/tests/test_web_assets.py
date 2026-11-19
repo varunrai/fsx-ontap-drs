@@ -64,6 +64,17 @@ class StateStripTest(unittest.TestCase):
         self.assertNotIn("class=\"sb-text\"", js)
 
 
+class BellPanelTest(unittest.TestCase):
+    def test_outside_click_ignores_clicks_from_inside_a_re_rendered_panel(self):
+        """#132: "Mark all seen" re-renders the panel, so the clicked button is detached when the click reaches the
+        document; panel.contains(target) is then false and the panel closed. The event path is fixed at dispatch time."""
+        js = read("app.js")
+        start = js.index("bellIsOpen() && ")
+        handler = js[js.rindex("document.addEventListener(\"click\"", 0, start):js.index("});", start)]
+        self.assertIn("composedPath()", handler)
+        self.assertNotIn(".contains(e.target)", handler)
+
+
 class DrivePanelTest(unittest.TestCase):
     def test_the_panel_uses_the_drive_model_and_has_its_controls(self):
         html, js, css = read("index.html"), read("app.js"), read("style.css")
