@@ -109,6 +109,12 @@ variable "drill_qos_max_mbps" {
   default     = 50
 }
 
+variable "enable_early_trigger" {
+  description = "Start the attach as soon as a DRS launch is running and its SSM agent is online, instead of waiting for DRS's post-launch action (about 6 minutes later), which stays as the fallback (#150). An EventBridge rule sends every EC2 `running` event in the Region to the orchestrator Lambda, which ignores instances that are not isolated DRS launches."
+  type        = bool
+  default     = true
+}
+
 variable "alert_email" {
   description = "Optional e-mail subscribed to the SNS alert topic (empty = no subscription)."
   type        = string

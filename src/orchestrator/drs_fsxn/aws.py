@@ -91,6 +91,9 @@ class AwsAdapter:
         # Intelligent-Tiering: host records can exceed the 4 KB Standard limit.
         self.ssm.put_parameter(Name=name, Value=value, Type="String", Overwrite=True, Tier="Intelligent-Tiering")
 
+    def start_automation(self, document, parameters):
+        return self.ssm.start_automation_execution(DocumentName=document, Parameters=parameters)["AutomationExecutionId"]
+
     def delete_param(self, name):
         try:
             self.ssm.delete_parameter(Name=name)

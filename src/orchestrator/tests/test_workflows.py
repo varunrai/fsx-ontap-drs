@@ -663,6 +663,61 @@ class BootLoginPlanTests(unittest.TestCase):
         self.assertTrue(out["host"]["bootLogin"])
 
 
+class EarlyTriggerTests(unittest.TestCase):
+    """#150: start the attach Automation as soon as an isolated DRS launch is running."""
+
+    def _orch(self, groups=("sg-iso",), tags=(("AWSElasticDisasterRecoveryManaged", "drs.amazonaws.com"),), doc="drs-fsxn-EarlyTrigger"):
+        orch, ontap, aws = build(drill=True)
+        orch.cfg.early_trigger_document = doc
+        aws.instances[DR] = {"InstanceId": DR, "SecurityGroups": [{"GroupId": g} for g in groups],
+                             "NetworkInterfaces": [{"Groups": [{"GroupId": g} for g in groups]}],
+                             "Tags": [{"Key": k, "Value": v} for k, v in tags]}
+        return orch, ontap, aws
+
+    def test_isolated_drs_launch_starts_the_automation(self):
+        orch, ontap, aws = self._orch()
+        res = orch.early_trigger(DR)
+        self.assertTrue(res["started"])
+        self.assertEqual(aws.automations, [("drs-fsxn-EarlyTrigger", {"InstanceId": [DR]})])
+        self.assertEqual(ontap.calls, [])          # nothing on ONTAP
+        self.assertEqual((aws.sgs, aws.tags, aws.stopped), ({}, {}, []))  # nothing on the instance
+
+    def test_copied_host_tag_is_enough(self):
+        orch, _, aws = self._orch(tags=(("drs-fsxn:host", "APP01"),))
+        self.assertTrue(orch.early_trigger(DR)["started"])
+
+    def test_production_or_other_instances_are_ignored(self):
+        for groups, tags in ((("sg-prod",), (("drs-fsxn:host", "APP01"),)),            # the source itself
+                             (("sg-iso", "sg-drill-iscsi"), (("drs-fsxn:host", "APP01"),)),  # already opened
+                             (("sg-iso",), (("Name", "something"),))):               # not a DRS launch
+            orch, _, aws = self._orch(groups=groups, tags=tags)
+            self.assertFalse(orch.early_trigger(DR)["started"], (groups, tags))
+            self.assertEqual(aws.automations, [])
+
+    def test_disabled_or_unknown_instance(self):
+        orch, _, aws = self._orch(doc="")
+        self.assertFalse(orch.early_trigger(DR)["started"])
+        orch, _, aws = self._orch()
+        self.assertEqual(orch.early_trigger("i-0cccccccccccccccc")["reason"], "instance not found")
+        self.assertEqual(aws.automations, [])
+
+    def test_config_from_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).early_trigger_document, "")
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "EARLY_TRIGGER_DOCUMENT": "d"}).early_trigger_document, "d")
+
+    def test_handler_routes_running_to_early_trigger_and_terminated_to_teardown(self):
+        import types
+        from unittest import mock
+        from drs_fsxn import handler
+        orch, _, aws = self._orch()
+        ev = {"detail-type": "EC2 Instance State-change Notification", "detail": {"instance-id": DR, "state": "running"}}
+        with mock.patch.object(handler, "_build", return_value=orch):
+            self.assertTrue(handler.lambda_handler(ev, types.SimpleNamespace())["started"])
+            ev["detail"]["state"] = "terminated"
+            self.assertEqual(handler.lambda_handler(ev, types.SimpleNamespace())["instanceId"], DR)
+        self.assertEqual(len(aws.automations), 1)
+
+
 class OnboardingTests(unittest.TestCase):
     def test_register_validates_luns_and_settings(self):
         orch, _, aws = build()

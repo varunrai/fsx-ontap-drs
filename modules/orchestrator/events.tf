@@ -28,6 +28,25 @@ resource "aws_cloudwatch_event_target" "instance_terminated" {
   arn  = aws_lambda_function.orchestrator.arn
 }
 
+# #150: a DRS launch is running; the Lambda starts the EarlyTrigger Automation for isolated DRS launches only.
+resource "aws_cloudwatch_event_rule" "instance_running" {
+  count       = var.enable_early_trigger ? 1 : 0
+  name        = "${var.name_prefix}-instance-running"
+  description = "Start the FSxN attach for a DRS launch without waiting for DRS's post-launch action"
+  event_pattern = jsonencode({
+    source        = ["aws.ec2"]
+    "detail-type" = ["EC2 Instance State-change Notification"]
+    detail        = { state = ["running"] }
+  })
+  tags = local.tags
+}
+
+resource "aws_cloudwatch_event_target" "instance_running" {
+  count = var.enable_early_trigger ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.instance_running[0].name
+  arn   = aws_lambda_function.orchestrator.arn
+}
+
 resource "aws_cloudwatch_event_rule" "sweep" {
   name                = "${var.name_prefix}-drill-sweep"
   description         = "Daily sweep of orphaned/expired FSxN drill clones"
@@ -42,10 +61,10 @@ resource "aws_cloudwatch_event_target" "sweep" {
 }
 
 resource "aws_lambda_permission" "events" {
-  for_each = {
+  for_each = merge({
     terminated = aws_cloudwatch_event_rule.instance_terminated.arn
     sweep      = aws_cloudwatch_event_rule.sweep.arn
-  }
+  }, var.enable_early_trigger ? { running = aws_cloudwatch_event_rule.instance_running[0].arn } : {})
   statement_id  = "events-${each.key}"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.orchestrator.function_name

@@ -229,6 +229,8 @@ class FakeAws:
         self.sgs = {}
         self.tags = {}
         self.notifications = []
+        self.instances = {}
+        self.automations = []
 
     def recovery_instance(self, iid):
         return self.ri.get(iid)
@@ -268,3 +270,10 @@ class FakeAws:
 
     def notify(self, topic, subject, message):
         self.notifications.append((subject, message))
+
+    def instance(self, iid):
+        return self.instances.get(iid)
+
+    def start_automation(self, document, parameters):
+        self.automations.append((document, parameters))
+        return f"exec-{len(self.automations)}"

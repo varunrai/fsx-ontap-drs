@@ -50,6 +50,8 @@ class Config:
     poll_seconds: int = 10
     # #152: after the old IQN's sessions are shut down, look again this many seconds later (liveness check).
     session_recheck_seconds: int = 5
+    # #150: Automation started for a DRS launch as soon as the instance runs (empty = early trigger off).
+    early_trigger_document: str = ""
 
     @classmethod
     def from_env(cls, env=None):
@@ -67,6 +69,7 @@ class Config:
             sns_topic=env.get("SNS_TOPIC_ARN", ""),
             fence_wait_seconds=int(env.get("FENCE_WAIT_SECONDS", "0") or 0),
             session_recheck_seconds=int(env.get("SESSION_RECHECK_SECONDS", "5") or 5),
+            early_trigger_document=env.get("EARLY_TRIGGER_DOCUMENT", ""),
         )
 
     def host_param(self, host):
@@ -398,6 +401,35 @@ class Orchestrator:
                f"({len(back)} session(s)) after the recovery fenced it. It has no LUN access; stop it.")
         self._note(f"fence: ALERT {msg}")
         self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN {host}: old server still running", msg)
+
+    # ========================================================= early trigger
+    DRS_TAG = ("AWSElasticDisasterRecoveryManaged", "drs.amazonaws.com")
+
+    def early_trigger(self, instance_id):
+        """#150: an instance entered `running`. If it is a DRS launch of a protected host, start the attach now
+        instead of waiting about 6 minutes for DRS's post-launch action, which stays as the fallback.
+
+        Only starts an Automation; it changes nothing on the instance, ONTAP or the host record. The Automation waits
+        for DRS to register the instance and for its SSM agent, then runs the same PostLaunchTrigger document, whose
+        isolated-SG guard and per-instance marker make the later DRS run wait for this one instead of repeating it.
+        """
+        doc = self.cfg.early_trigger_document
+        if not doc:
+            return {"instanceId": instance_id, "started": False, "reason": "early trigger disabled"}
+        inst = self.aws.instance(instance_id)
+        if not inst:
+            return {"instanceId": instance_id, "started": False, "reason": "instance not found"}
+        groups = sorted({g.get("GroupId") for n in inst.get("NetworkInterfaces", []) or []
+                         for g in n.get("Groups", []) or []} | {g.get("GroupId") for g in inst.get("SecurityGroups", []) or []})
+        groups = [g for g in groups if g]
+        if not groups or not self.cfg.isolated_sg_ids or set(groups) != set(self.cfg.isolated_sg_ids):
+            return {"instanceId": instance_id, "started": False, "reason": "not in the isolated security group only"}
+        tags = {t.get("Key"): t.get("Value") for t in inst.get("Tags", []) or []}
+        if tags.get(self.DRS_TAG[0]) != self.DRS_TAG[1] and not tags.get("drs-fsxn:host"):
+            return {"instanceId": instance_id, "started": False, "reason": "not a DRS launch of a protected host"}
+        execution = self.aws.start_automation(doc, {"InstanceId": [instance_id]})
+        self._note(f"#150: early trigger {execution} started for {instance_id}")
+        return {"instanceId": instance_id, "started": True, "executionId": execution}
 
     # ========================================================== open network
     def open_network(self, instance_id, mode_override="auto"):

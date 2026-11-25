@@ -13,9 +13,17 @@ grep -q 'exit 1' "$G" && ! grep -q 'Clear-Fsxn\|Set-Content\|Restart' "$G" && ok
 
 # The document concatenates guard, preamble, trigger commands in that order.
 S="$MOD/ssm.tf"
-LINE="$(grep -n 'runCommand = concat(local.post_launch_guard, local.guest_preamble' "$S" | cut -d: -f1)"
+LINE="$(grep -n 'runCommand = concat(local.post_launch_once, local.post_launch_guard, local.guest_preamble' "$S" | cut -d: -f1)"
 CLR="$(grep -n 'Clear-FsxnPersistentTarget)' "$S" | cut -d: -f1)"
 [ -n "$LINE" ] && [ -n "$CLR" ] && [ "$LINE" -lt "$CLR" ] && ok "guard precedes preamble and Clear-FsxnPersistentTarget" || bad "guard ordering"
 grep -q 'isolated_sg_name *= *aws_security_group.isolated.name' "$S" && grep -q 'isolated_sg_id *= *aws_security_group.isolated.id' "$S" \
   && ok "guard wired to the module's isolated SG" || bad "guard wiring"
+# #150: the once-per-instance block runs first; it only reads (IMDS, its marker) and waits, it changes nothing.
+O="$MOD/ssm/post-launch-once.ps1"
+! grep -qE 'Set-Content|New-Item|Remove-Item|Clear-Fsxn|Restart|Start-SSMAutomationExecution|exit 3010' "$O" \
+  && ok "once block makes no changes" || bad "once block side effects"
+grep -q "CreateNew" "$S" && grep -q 'catch { if (Test-Path $onceMarker) { Wait-FsxnTriggerOwner' "$S" \
+  && ok "marker is created atomically; a losing run waits for the owner" || bad "marker creation"
+M="$(grep -n "CreateNew" "$S" | cut -d: -f1)"
+[ -n "$M" ] && [ "$CLR" -lt "$M" ] && ok "marker created after the reboot step (a rebooting run is rerun by SSM)" || bad "marker order"
 exit $fail

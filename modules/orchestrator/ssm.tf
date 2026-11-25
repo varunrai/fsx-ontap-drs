@@ -128,6 +128,8 @@ locals {
     isolated_sg_name = aws_security_group.isolated.name
     isolated_sg_id   = aws_security_group.isolated.id
   })))
+  # #150: the early trigger and DRS both run the trigger; the first run owns the attach, a later one waits for it.
+  post_launch_once = split("\n", trimspace(file("${path.module}/ssm/post-launch-once.ps1")))
 }
 
 resource "aws_ssm_document" "post_launch_trigger" {
@@ -147,11 +149,13 @@ resource "aws_ssm_document" "post_launch_trigger" {
         # IQN (lab incident L-17). Remove them and reboot (exit 3010 -> SSM reboots and re-runs this
         # script) before the Automation starts, so the trigger survives and no stale login exists.
         # The guard runs before the preamble (which writes to C:) so a refused run changes nothing.
-        runCommand = concat(local.post_launch_guard, local.guest_preamble, [
+        runCommand = concat(local.post_launch_once, local.post_launch_guard, local.guest_preamble, [
           "if ((Clear-FsxnPersistentTarget) -gt 0) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
           "$iid = Get-FsxnImdsInstanceId; $region = Get-FsxnImds 'placement/region'",
+          "if ($onceMarker) { New-Item -ItemType Directory -Path (Split-Path $onceMarker) -Force | Out-Null; try { $fs = [System.IO.File]::Open($onceMarker, 'CreateNew', 'Write'); $fs.Close() } catch { if (Test-Path $onceMarker) { Wait-FsxnTriggerOwner $onceMarker } else { throw } } }",
           "Import-Module AWSPowerShell -ErrorAction SilentlyContinue",
-          "$exec = Start-SSMAutomationExecution -DocumentName '${aws_ssm_document.attach_luns.name}' -Parameter @{ InstanceId = [string]$iid } -Region $region",
+          "try { $exec = Start-SSMAutomationExecution -DocumentName '${aws_ssm_document.attach_luns.name}' -Parameter @{ InstanceId = [string]$iid } -Region $region } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
+          "if ($onceMarker) { @{ executionId = [string]$exec; region = $region; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress | Set-Content -Path $onceMarker -Encoding UTF8 }",
           "Write-Output \"started automation $exec for $iid\"",
           "do { Start-Sleep -Seconds 15; $e = Get-SSMAutomationExecution -AutomationExecutionId $exec -Region $region } while ($e.AutomationExecutionStatus -in 'Pending', 'InProgress', 'Waiting')",
           "Write-Output \"automation $exec finished: $($e.AutomationExecutionStatus) $($e.FailureMessage)\"",
@@ -159,5 +163,67 @@ resource "aws_ssm_document" "post_launch_trigger" {
         ])
       }
     }]
+  })
+}
+
+# #150: started by the orchestrator Lambda when an isolated DRS launch enters `running` (events.tf). It waits for DRS
+# to register the recovery instance and for its SSM agent, then runs the same PostLaunchTrigger document that DRS runs
+# about 6 minutes later. That later run finds this run's marker and only waits for its result. Any failure before the
+# trigger starts aborts quietly: DRS's own post-launch action then does the attach as before.
+resource "aws_ssm_document" "early_trigger" {
+  name            = "${var.name_prefix}-EarlyTrigger"
+  document_type   = "Automation"
+  document_format = "JSON"
+  tags            = local.tags
+  content = jsonencode({
+    schemaVersion = "0.3"
+    description   = "Start the FSxN attach for a DRS launch as soon as its SSM agent is online (#150)."
+    assumeRole    = "{{ AutomationAssumeRole }}"
+    parameters = {
+      InstanceId           = { type = "String", allowedPattern = "^i-[0-9a-f]{8,17}$" }
+      AutomationAssumeRole = { type = "String", default = aws_iam_role.automation.arn }
+    }
+    mainSteps = [
+      {
+        name           = "WaitForDrsRecoveryInstance"
+        action         = "aws:waitForAwsResourceProperty"
+        timeoutSeconds = 900
+        onFailure      = "Abort"
+        inputs = {
+          Service          = "drs"
+          Api              = "DescribeRecoveryInstances"
+          filters          = { recoveryInstanceIDs = ["{{ InstanceId }}"] }
+          PropertySelector = "$.items[0].recoveryInstanceID"
+          DesiredValues    = ["{{ InstanceId }}"]
+        }
+      },
+      {
+        name           = "WaitForSsmOnline"
+        action         = "aws:waitForAwsResourceProperty"
+        timeoutSeconds = 1800
+        onFailure      = "Abort"
+        inputs = {
+          Service                       = "ssm"
+          Api                           = "DescribeInstanceInformation"
+          InstanceInformationFilterList = [{ key = "InstanceIds", valueSet = ["{{ InstanceId }}"] }]
+          PropertySelector              = "$.InstanceInformationList[0].PingStatus"
+          DesiredValues                 = ["Online"]
+        }
+      },
+      {
+        name           = "RunTrigger"
+        action         = "aws:runCommand"
+        timeoutSeconds = 3600
+        isEnd          = true
+        inputs = {
+          DocumentName = aws_ssm_document.post_launch_trigger.name
+          InstanceIds  = ["{{ InstanceId }}"]
+          CloudWatchOutputConfig = {
+            CloudWatchOutputEnabled = true
+            CloudWatchLogGroupName  = aws_cloudwatch_log_group.guest.name
+          }
+        }
+      },
+    ]
   })
 }

@@ -10,7 +10,7 @@ the lab evidence in [validation/evidence.md](./validation/evidence.md).
 |---|---|
 | Infrastructure | Terraform deploys [modules/orchestrator](../modules/orchestrator). `examples/lab` also builds the VPC, FSxN and a Windows source around it. `examples/existing` wires the module to yours. |
 | Operator scripts | Bash on your machine, using the AWS CLI and SSM Run Command. They read their targets from `terraform output` in `TF_DIR`. Every step reads state first, so a rerun changes nothing that is already right. |
-| Runtime | The DRS post-launch action starts an SSM Automation, which calls the orchestrator Lambda and guest PowerShell. EventBridge cleans up when an instance terminates, and once a day. |
+| Runtime | As soon as a DRS launch is running, EventBridge and the Lambda start `EarlyTrigger`, which runs the trigger once the SSM agent is online; DRS's own post-launch action (about 6 minutes later) is the fallback. The trigger starts an SSM Automation, which calls the orchestrator Lambda and guest PowerShell. EventBridge also cleans up when an instance terminates, and once a day. |
 
 ## 1. What Terraform deploys
 
@@ -64,12 +64,13 @@ Deployed by both examples.
 | File | Resources | Role |
 |---|---|---|
 | [lambda.tf](../modules/orchestrator/lambda.tf) | Orchestrator Lambda (540 s timeout, in the VPC) and two log groups | The control plane. It zips `src/orchestrator/drs_fsxn`, calls the ONTAP REST API, EC2, DRS, SSM and SNS, and reads its settings from environment variables. |
-| [ssm.tf](../modules/orchestrator/ssm.tf) | `PostLaunchTrigger` (Command) | DRS runs this on the launched instance. Guard: it does nothing unless the instance is in the isolated security group ([post-launch-guard.ps1.tftpl](../modules/orchestrator/ssm/post-launch-guard.ps1.tftpl)). It clears inherited iSCSI logins and **reboots while isolated**, then starts `AttachLuns` and waits for it. |
+| [ssm.tf](../modules/orchestrator/ssm.tf) | `PostLaunchTrigger` (Command) | DRS runs this on the launched instance. Guard: it does nothing unless the instance is in the isolated security group ([post-launch-guard.ps1.tftpl](../modules/orchestrator/ssm/post-launch-guard.ps1.tftpl)). It clears inherited iSCSI logins and **reboots while isolated**, then starts `AttachLuns` and waits for it. Once per instance: the first run writes `C:\ProgramData\FsxnDr\trigger\<instance-id>.json` and owns the attach; a later run (DRS after the early trigger) only waits for that attach and returns its result ([post-launch-once.ps1](../modules/orchestrator/ssm/post-launch-once.ps1)). |
+| | `EarlyTrigger` (Automation, [#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) | Started by the Lambda for an isolated DRS launch that entered `running`. Waits for DRS to register the recovery instance and for its SSM agent, then runs `PostLaunchTrigger`. Any failure before that aborts quietly and DRS's post-launch action does the attach. Off with `enable_early_trigger = false`. |
 | | `AttachLuns` (Automation, [template](../modules/orchestrator/ssm/attach-luns.automation.yaml.tftpl)) | The pipeline in section 4. On any failure it re-isolates the instance and fails the launch action. |
 | | `GuestAttach` (Command) | Writes [FsxnDr.ps1](../src/guest/FsxnDr.ps1) to `C:\ProgramData\FsxnDr` and runs the phase it is given: `identity`, `login` or `attach`. |
 | | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
 | | [invoke_orchestrator.py](../modules/orchestrator/ssm/invoke_orchestrator.py) | Embedded in every `aws:executeScript` step. It calls the Lambda synchronously and raises on a function error, so any Lambda failure fails the step. |
-| [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
+| [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `running` event triggers `early_trigger` (it starts `EarlyTrigger` only for an instance in the isolated security group with a DRS tag), an EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
 | [security.tf](../modules/orchestrator/security.tf) | `dr-isolated`, `drill-iscsi` and Lambda security groups, plus ingress rules on your FSxN security group | Isolated: outbound HTTPS only, the launch default. Drill-iscsi: outbound 3260 to FSxN only. On FSxN: 3260 from the drill and recovery groups, 443 from the Lambda. |
 | [iam.tf](../modules/orchestrator/iam.tf) | Roles for the Lambda, the Automation and recovery instances; an operator policy | The Lambda can stop only instances tagged `drs-fsxn:host` and tag only DRS-managed ones. The recovery profile lets an instance start `AttachLuns`. |
 | [status_page.tf](../modules/orchestrator/status_page.tf) | Status Lambda and Function URL (off by default) | Optional hosted read-only status page with redacted data. Also tags the orchestrator function (`drs-fsxn:*`) so one status page can find and show several file systems. See [status-page.md](./status-page.md). |
@@ -196,7 +197,8 @@ sequenceDiagram
   participant A as AttachLuns (SSM Automation)
   participant L as Orchestrator Lambda
   participant F as FSxN ONTAP
-  D->>G: launch in the isolated SG, run PostLaunchTrigger
+  D->>G: launch in the isolated SG
+  Note over D,G: EarlyTrigger runs PostLaunchTrigger once SSM is online (#150); DRS runs it again ~6 min later and only waits
   Note over G: guard: must be in the isolated SG
   Note over G: clear inherited logins, reboot while isolated
   G->>A: start AttachLuns for this instance
@@ -297,7 +299,7 @@ is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 | Caller | Actions |
 |---|---|
 | AttachLuns Automation | `prepare`, `open_network`, `verify_sessions`, `finalize` |
-| EventBridge | `teardown` (EC2 terminated), `sweep` (daily) |
+| EventBridge | `early_trigger` (EC2 running), `teardown` (EC2 terminated), `sweep` (daily) |
 | Operator scripts | `register_source`, `preflight_facts`, `inspect`, `ontap_get` |
 | Lab scripts only | `lab_setup`, `lab_cleanup`; refused unless `ENABLE_LAB_ACTIONS=true` |
 
