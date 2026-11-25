@@ -698,7 +698,7 @@ class EarlyTriggerTests(unittest.TestCase):
         orch, _, aws = self._orch(doc="")
         self.assertFalse(orch.early_trigger(DR)["started"])
         orch, _, aws = self._orch()
-        self.assertEqual(orch.early_trigger("i-0ccccccccccccccc0")["reason"], "instance not found")
+        self.assertEqual(orch.early_trigger("i-0cccccccccccccccc")["reason"], "instance not found")
         self.assertEqual(aws.automations, [])
 
     def test_config_from_env(self):
