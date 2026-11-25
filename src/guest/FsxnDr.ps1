@@ -294,7 +294,8 @@ function Convert-FsxnSourceToBootLogin {
     $iid = Get-FsxnImdsInstanceId
     $t = Get-FsxnBootLoginTarget -Connections @(Get-IscsiConnection -ErrorAction SilentlyContinue)
     Install-FsxnBootLogin -InstanceId $iid -Targets $t.Targets -SessionsPerTarget $t.SessionsPerTarget
-    $removed = Clear-FsxnPersistentTarget
+    # Clear-FsxnPersistentTarget also emits its log line; keep only the count.
+    $removed = [int](@(Clear-FsxnPersistentTarget) | Where-Object { $_ -is [int] } | Select-Object -Last 1)
     $left = @(ConvertFrom-FsxnPersistentTargetList -Lines @(& iscsicli.exe ListPersistentTargets)).Count
     $task = [bool](Get-ScheduledTask -TaskName $script:FsxnBootLoginTask -ErrorAction SilentlyContinue)
     [ordered]@{ instanceId = $iid; targets = $t.Targets; sessionsPerTarget = $t.SessionsPerTarget

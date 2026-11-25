@@ -180,6 +180,22 @@ Describe 'Boot login (#153)' {
             Should -Invoke Connect-FsxnTarget -Times 3 -Exactly
         }
     }
+    It 'reports the removed saved logins as a number, not with the log line' {
+        # Windows-only commands do not exist in pwsh on Linux; define them so Pester can mock them.
+        function global:Get-IscsiConnection { }
+        function global:Get-ScheduledTask { }
+        function global:iscsicli.exe { }
+        Mock Get-FsxnImdsInstanceId { 'i-0aaaaaaaaaaaaaaaa' }
+        Mock Get-IscsiConnection { @([pscustomobject]@{ TargetAddress = '10.0.1.10' }) }
+        Mock Install-FsxnBootLogin {}
+        Mock Clear-FsxnPersistentTarget { '2026-11-25T00:00:00Z [INFO] removed 4 inherited persistent iSCSI target(s)'; 4 }
+        Mock ConvertFrom-FsxnPersistentTargetList { @() }
+        Mock iscsicli.exe { @() }
+        Mock Get-ScheduledTask { [pscustomobject]@{ TaskName = 'FsxnBootLogin' } }
+        $r = Convert-FsxnSourceToBootLogin | ConvertFrom-Json
+        $r.removedPersistent | Should -Be 4
+        $r.persistentLeft | Should -Be 0
+    }
     It 'rejects a config with an invalid instance id or target' {
         { Write-FsxnBootLoginConfig -InstanceId 'i-x; calc' -Targets @('10.0.1.10') } | Should -Throw '*invalid instance id*'
         { Write-FsxnBootLoginConfig -InstanceId 'i-0aaaaaaaaaaaaaaaa' -Targets @('10.0.1.10; calc') } | Should -Throw '*invalid target*'
