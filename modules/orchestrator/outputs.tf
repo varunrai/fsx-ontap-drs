@@ -13,6 +13,11 @@ output "post_launch_document" {
   value       = aws_ssm_document.post_launch_trigger.name
 }
 
+output "source_boot_login_document" {
+  description = "SSM Command document that converts a source to boot login (onboard.sh --boot-login, #153)."
+  value       = aws_ssm_document.source_boot_login.name
+}
+
 output "attach_luns_document" {
   description = "SSM Automation document that attaches the LUNs (started by the post-launch trigger)."
   value       = aws_ssm_document.attach_luns.name

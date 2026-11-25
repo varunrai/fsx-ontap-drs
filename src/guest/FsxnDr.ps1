@@ -10,6 +10,8 @@
       attach   - online disks, enforce letters, restart services
     The production source server needs no changes: safety comes from the isolated launch security
     group, IQN-per-instance and IQN rotation on ONTAP (see docs/validation/evidence.md G-01/G-23).
+    Optional (#153): Convert-FsxnSourceToBootLogin replaces the source's saved logins with a startup task that
+    logs in only on the source's own instance ID, so a DRS copy needs no reboot while isolated.
 #>
 
 $script:FsxnDrRoot = 'C:\ProgramData\FsxnDr'
@@ -133,10 +135,14 @@ function Assert-FsxnPlanTarget {
 }
 
 # ---------------------------------------------------------------- iSCSI
-function Set-FsxnInitiatorIqn {
-    param([Parameter(Mandatory)][string]$Iqn)
+function Start-FsxnIscsiService {
     Set-Service -Name MSiSCSI -StartupType Automatic
     Start-Service -Name MSiSCSI
+}
+
+function Set-FsxnInitiatorIqn {
+    param([Parameter(Mandatory)][string]$Iqn)
+    Start-FsxnIscsiService
     $current = Get-FsxnInitiatorIqn
     if (-not $current) { throw 'no iSCSI initiator port found' }
     if ($current -ne $Iqn) {
@@ -148,8 +154,10 @@ function Set-FsxnInitiatorIqn {
 
 function Connect-FsxnTarget {
     # Persistent logins are safe: the IQN is unique to this instance and only ONTAP decides what it sees.
+    # -Persistent:$false for hosts that log in from the FsxnBootLogin startup task instead (#153): a DRS copy of
+    # such a host inherits no saved logins and needs no reboot while isolated.
     # Tolerates one unreachable endpoint (G-16: FSxN node in the failed AZ); requires at least one session.
-    param([Parameter(Mandatory)][string[]]$Targets, [int]$SessionsPerTarget = 2)
+    param([Parameter(Mandatory)][string[]]$Targets, [int]$SessionsPerTarget = 2, [bool]$Persistent = $true)
     $local = Get-FsxnLocalIPv4
     foreach ($t in $Targets) {
         $existing = Get-IscsiTargetPortal | Where-Object { $_.TargetPortalAddress -eq $t }
@@ -175,7 +183,7 @@ function Connect-FsxnTarget {
             for ($i = $have; $i -lt $SessionsPerTarget; $i++) {
                 try {
                     Connect-IscsiTarget -NodeAddress $node -TargetPortalAddress $t -InitiatorPortalAddress $local `
-                        -IsMultipathEnabled $true -IsPersistent $true -ErrorAction Stop | Out-Null
+                        -IsMultipathEnabled $true -IsPersistent $Persistent -ErrorAction Stop | Out-Null
                 }
                 catch { Write-FsxnLog "login $t failed: $_" 'WARN'; break }
             }
@@ -197,6 +205,101 @@ function Clear-FsxnPersistentTarget {
     if ($left -gt 0) { throw "$left persistent iSCSI target(s) could not be removed" }
     if ($entries.Count) { Write-FsxnLog "removed $($entries.Count) inherited persistent iSCSI target(s)" }
     return $entries.Count
+}
+
+# ---------------------------------------------------------- boot login (#153)
+# A source with saved (persistent) logins hands them to every DRS copy, and the copy must reboot while isolated
+# to drop them (L-17). A source converted to boot login keeps none: a SYSTEM startup task logs in, without
+# persistence, only when the IMDS instance ID is the one in boot-login.json. A copy has another instance ID, so it
+# boots with no iSCSI login at all. The instance-ID check is a safety control; treat changes to it like the fencing.
+$script:FsxnBootLoginTask = 'FsxnBootLogin'
+function Get-FsxnBootLoginConfigPath { Join-Path $script:FsxnDrRoot 'boot-login.json' }
+
+function Test-FsxnBootLoginAllowed {
+    # Pure decision: log in only for a non-empty, exact instance-ID match.
+    param([string]$ConfigInstanceId, [string]$ImdsInstanceId)
+    return [bool]($ConfigInstanceId -and $ImdsInstanceId -and ($ConfigInstanceId -ceq $ImdsInstanceId))
+}
+
+function Write-FsxnBootLoginConfig {
+    param([Parameter(Mandatory)][string]$InstanceId, [Parameter(Mandatory)][string[]]$Targets, [int]$SessionsPerTarget = 2)
+    if ($InstanceId -notmatch '^i-[0-9a-f]{8,17}$') { throw "invalid instance id '$InstanceId'" }
+    foreach ($t in $Targets) { if ($t -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "invalid target '$t'" } }
+    $cfg = [ordered]@{ v = 1; instanceId = $InstanceId; targets = @($Targets); sessionsPerTarget = $SessionsPerTarget
+        updatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    if (-not (Test-Path $script:FsxnDrRoot)) { New-Item -ItemType Directory -Path $script:FsxnDrRoot -Force | Out-Null }
+    $cfg | ConvertTo-Json -Compress | Set-Content -Path (Get-FsxnBootLoginConfigPath) -Encoding UTF8
+}
+
+function Read-FsxnBootLoginConfig {
+    $path = Get-FsxnBootLoginConfigPath
+    if (-not (Test-Path $path)) { return $null }
+    return (Get-Content -Path $path -Raw | ConvertFrom-Json)
+}
+
+function Install-FsxnBootLogin {
+    # Writes the config and registers the startup task. The library itself is rewritten to C:\ProgramData\FsxnDr by
+    # every document that uses it, so the task always runs the deployed version.
+    param([Parameter(Mandatory)][string]$InstanceId, [Parameter(Mandatory)][string[]]$Targets, [int]$SessionsPerTarget = 2)
+    Write-FsxnBootLoginConfig -InstanceId $InstanceId -Targets $Targets -SessionsPerTarget $SessionsPerTarget
+    $lib = Join-Path $script:FsxnDrRoot 'FsxnDr.ps1'
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -Command `". '$lib'; Invoke-FsxnBootLogin`""
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+    Register-ScheduledTask -TaskName $script:FsxnBootLoginTask -Action $action -Trigger $trigger -Settings $settings `
+        -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+    Write-FsxnLog "boot login installed for $InstanceId ($($Targets -join ','), $SessionsPerTarget per target)"
+}
+
+function Invoke-FsxnBootLogin {
+    # The startup task. Never throws: a failure leaves the host without its LUNs, which is safe, and is logged.
+    param([int]$Attempts = 6, [int]$DelaySec = 10)
+    try {
+        $cfg = Read-FsxnBootLoginConfig
+        if (-not $cfg) { Write-FsxnLog 'boot login: no config; nothing to do'; return 'no-config' }
+        try { $iid = Get-FsxnImdsInstanceId }
+        catch { Write-FsxnLog "boot login: IMDS unavailable ($_); not logging in" 'WARN'; return 'no-imds' }
+        if (-not (Test-FsxnBootLoginAllowed -ConfigInstanceId $cfg.instanceId -ImdsInstanceId $iid)) {
+            Write-FsxnLog "boot login: this is $iid, config names $($cfg.instanceId); not logging in (a copy)"
+            return 'declined'
+        }
+        Start-FsxnIscsiService
+        for ($i = 1; $i -le $Attempts; $i++) {
+            try {
+                Connect-FsxnTarget -Targets @($cfg.targets) -SessionsPerTarget ([int]$cfg.sessionsPerTarget) -Persistent $false
+                Write-FsxnLog "boot login: logged in as $(Get-FsxnInitiatorIqn) (attempt $i)"
+                return 'logged-in'
+            }
+            catch { Write-FsxnLog "boot login: attempt $i failed: $_" 'WARN'; Start-Sleep -Seconds $DelaySec }
+        }
+        Write-FsxnLog 'boot login: no session after all attempts' 'ERROR'
+        return 'failed'
+    }
+    catch { Write-FsxnLog "boot login: $_" 'ERROR'; return 'failed' }
+}
+
+function Get-FsxnBootLoginTarget {
+    # Targets and sessions per target of the current logins (portal address -> connection count).
+    param([object[]]$Connections = @())
+    $groups = @($Connections | Where-Object { $_.TargetAddress } | Group-Object TargetAddress)
+    if (-not $groups.Count) { throw 'no iSCSI connections: log in first, then convert' }
+    return @{ Targets = @($groups | ForEach-Object { $_.Name } | Sort-Object)
+        SessionsPerTarget = [int](($groups | Measure-Object -Property Count -Maximum).Maximum) }
+}
+
+function Convert-FsxnSourceToBootLogin {
+    # Onboarding (#153): install the startup task from the current logins, then remove the saved logins. The live
+    # sessions stay up; only what Windows replays at boot changes. Returns a JSON summary for onboard.sh.
+    $iid = Get-FsxnImdsInstanceId
+    $t = Get-FsxnBootLoginTarget -Connections @(Get-IscsiConnection -ErrorAction SilentlyContinue)
+    Install-FsxnBootLogin -InstanceId $iid -Targets $t.Targets -SessionsPerTarget $t.SessionsPerTarget
+    $removed = Clear-FsxnPersistentTarget
+    $left = @(ConvertFrom-FsxnPersistentTargetList -Lines @(& iscsicli.exe ListPersistentTargets)).Count
+    $task = [bool](Get-ScheduledTask -TaskName $script:FsxnBootLoginTask -ErrorAction SilentlyContinue)
+    [ordered]@{ instanceId = $iid; targets = $t.Targets; sessionsPerTarget = $t.SessionsPerTarget
+        removedPersistent = $removed; persistentLeft = $left; taskRegistered = $task
+        connections = @(Get-IscsiConnection -ErrorAction SilentlyContinue).Count } | ConvertTo-Json -Compress
 }
 
 function Assert-FsxnMpio {
@@ -362,7 +465,7 @@ function Invoke-FsxnLogin {
     Assert-FsxnPlanTarget -Plan $plan
     if ((Get-FsxnInitiatorIqn) -ne $plan.iqn) { throw "IQN is not $($plan.iqn); identity phase did not run" }
     Assert-FsxnMpio
-    Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget)
+    Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget) -Persistent (-not $plan.bootLogin)
 }
 
 function Invoke-FsxnAttach {
@@ -371,7 +474,12 @@ function Invoke-FsxnAttach {
     Assert-FsxnPlanTarget -Plan $plan
     if ((Get-FsxnInitiatorIqn) -ne $plan.iqn) { throw "IQN is not $($plan.iqn); identity phase did not run" }
     Assert-FsxnMpio
-    Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget)
+    Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget) -Persistent (-not $plan.bootLogin)
+    if ($plan.bootLogin -and $plan.mode -eq 'recovery') {
+        # The recovered server becomes the source: its startup task must name this instance, or the next reboot
+        # (and the next recovery's copy) would find a config for the old one (#153).
+        Install-FsxnBootLogin -InstanceId $plan.instanceId -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget)
+    }
 
     $map = Wait-FsxnDisk -Serials @($plan.disks | ForEach-Object { $_.serial })
     foreach ($d in $map.Values) {

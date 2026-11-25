@@ -42,6 +42,11 @@ output "post_launch_document" {
   value       = module.orchestrator.post_launch_document
 }
 
+output "source_boot_login_document" {
+  description = "SSM Command document that converts a source to boot login (onboard.sh --boot-login)."
+  value       = module.orchestrator.source_boot_login_document
+}
+
 output "svm_name" {
   description = "SVM name."
   value       = var.svm_name

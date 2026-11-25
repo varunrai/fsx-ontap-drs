@@ -20,6 +20,11 @@ Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
   --function-name     orchestrator Lambda function name    (default: orchestrator_function)
   --param-prefix      SSM parameter prefix                 (default: param_prefix)
   --region            AWS region                           (default: REGION, Terraform output, AWS_REGION)
+  --boot-login        log in from a startup task instead of saved logins, so a DRS copy needs no reboot while
+                      isolated (#153); sets bootLogin in the host record. Services that need the LUN drives must
+                      start after the task (a dependency or a delayed start).
+  --verify-reboot     with --boot-login: reboot the server once and check that its iSCSI disks come back
+  --boot-login-doc    boot-login SSM document name         (default: source_boot_login_document)
   --drill             start a first drill (scripts/drs-test.sh drill) after onboarding
 Terraform outputs are read from TF_DIR (default examples/lab; existing servers: TF_DIR=examples/existing).
 USAGE
@@ -28,14 +33,16 @@ bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -gt 0 ]] || { usage >&2; exit 2; }
 
-INSTANCE="" HOST="" IQN="" CG="" SETTINGS="{}" FSX_ID="" DRILL=false
-O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX=""
+INSTANCE="" HOST="" IQN="" CG="" SETTINGS="{}" FSX_ID="" DRILL=false BOOT_LOGIN=false VERIFY_REBOOT=false
+O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX="" O_BL_DOC=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --drill) DRILL=true; shift; continue ;;
+    --boot-login) BOOT_LOGIN=true; shift; continue ;;
+    --verify-reboot) VERIFY_REBOOT=true; shift; continue ;;
     --instance-id|--hostname|--iqn|--cg|--settings|--fsx-id|--dr-subnet-id|--isolated-sg-id|--instance-profile|\
-    --post-launch-doc|--function-name|--param-prefix|--region)
+    --post-launch-doc|--function-name|--param-prefix|--region|--boot-login-doc)
       [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -44,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --settings) SETTINGS="$2" ;; --fsx-id) FSX_ID="$2" ;; --dr-subnet-id) O_SUBNET="$2" ;;
     --isolated-sg-id) O_SG="$2" ;; --instance-profile) O_PROF="$2" ;; --post-launch-doc) O_DOC="$2" ;;
     --function-name) O_FN="$2" ;; --param-prefix) O_PREFIX="$2" ;; --region) REGION="$2" ;;
+    --boot-login-doc) O_BL_DOC="$2" ;;
   esac
   shift 2
 done
@@ -55,6 +63,7 @@ done
 [[ "$IQN" == iqn.* && "$IQN" =~ ^[A-Za-z0-9.:_-]+$ ]] || bad "invalid IQN '$IQN' (must start with iqn.)"
 [[ -z "$CG" || "$CG" =~ ^[A-Za-z0-9_]+$ ]] || bad "invalid consistency group '$CG' (letters, digits, underscore)"
 jq -e 'type == "object"' <<<"$SETTINGS" >/dev/null 2>&1 || bad "--settings must be a JSON object"
+[[ "$VERIFY_REBOOT" == false || "$BOOT_LOGIN" == true ]] || bad "--verify-reboot needs --boot-login"
 [[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
 [[ -n "$O_PREFIX" ]] && export DRS_FSXN_PREFIX="$O_PREFIX"
 
@@ -65,8 +74,10 @@ ISOLATED_SG_ID="${O_SG:-$(tf_out_opt isolated_security_group_id)}"
 RECOVERY_INSTANCE_PROFILE="${O_PROF:-$(tf_out_opt recovery_instance_profile)}"
 POST_LAUNCH_DOC="${O_DOC:-$(tf_out_opt post_launch_document)}"
 FSX_ID="${FSX_ID:-$(tf_out_opt fsx_file_system_id)}"
+BOOT_LOGIN_DOC=""
+$BOOT_LOGIN && BOOT_LOGIN_DOC="${O_BL_DOC:-$(tf_out_opt source_boot_login_document)}"
 missing=""
-for v in FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID; do
+for v in FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID $($BOOT_LOGIN && echo BOOT_LOGIN_DOC); do
   [[ -n "${!v}" ]] || missing+=" $v"
 done
 [[ -z "$missing" ]] || die "unresolved:$missing (pass the matching option or set TF_DIR to a deployed example)"
@@ -153,6 +164,30 @@ if [[ "$cur_tag" == "$HOST_KEY" ]]; then
 else
   log "tagging $INSTANCE drs-fsxn:host=$HOST_KEY${cur_tag:+ (was $cur_tag)}"
   aws ec2 create-tags --resources "$INSTANCE" --tags "Key=drs-fsxn:host,Value=$HOST_KEY"
+fi
+if $BOOT_LOGIN; then
+  # #153: the startup task logs in (without persistence, only on this instance ID) and the saved logins go, so a
+  # DRS copy boots with no iSCSI login and needs no reboot while isolated. The live sessions stay up.
+  log "boot login: converting $INSTANCE ($BOOT_LOGIN_DOC)"
+  bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1)"
+  jq -e --arg i "$INSTANCE" '.instanceId == $i and .persistentLeft == 0 and .taskRegistered == true and .connections > 0' \
+    <<<"$bl" >/dev/null 2>&1 || die "boot login conversion did not verify: ${bl:-no summary}"
+  log "boot login: task registered, $(jq -r '.removedPersistent' <<<"$bl") saved login(s) removed, $(jq -r '.connections' <<<"$bl") live connection(s)"
+  if $VERIFY_REBOOT; then
+    before="$(run_ps "$INSTANCE" "@(Get-Disk | ? BusType -eq 'iSCSI' | ? OperationalStatus -eq 'Online').Count" | tr -d '\r\n ')"
+    log "boot login: rebooting $INSTANCE to check the startup task ($before iSCSI disk(s) online before)"
+    reboot_and_wait "$INSTANCE"
+    after=0
+    for i in $(seq 1 12); do
+      after="$(run_ps "$INSTANCE" "@(Get-Disk | ? BusType -eq 'iSCSI' | ? OperationalStatus -eq 'Online').Count" | tr -d '\r\n ')"
+      [[ "$after" == "$before" ]] && break
+      sleep 10
+    done
+    [[ "$after" == "$before" ]] || die "boot login: $after of $before iSCSI disk(s) online after the reboot"
+    left="$(run_ps "$INSTANCE" "((iscsicli ListPersistentTargets | Select-String 'Total of') -join '')" | tr -d '\r')"
+    log "boot login: $after iSCSI disk(s) back after the reboot; $left"
+  fi
+  SETTINGS="$(jq -c '. + {bootLogin: true}' <<<"$SETTINGS")"
 fi
 settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"
 rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"

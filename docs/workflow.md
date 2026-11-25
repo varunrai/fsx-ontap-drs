@@ -131,6 +131,8 @@ step reads the current state and writes only what differs.
 3. **Fencing tag and host record.**
    - It sets `drs-fsxn:host=<HOST>`. The tag is what allows the Lambda to stop this instance as a fence, and it enrols
      the server in `DiskReport`.
+   - With `--boot-login`, the `SourceBootLogin` document installs the startup-task login and removes the saved
+     logins first ([onboarding](./onboarding.md#boot-login)); the record then gets `bootLogin: true`.
    - The Lambda's `register_source` action checks against ONTAP that the IQN maps LUNs, then writes
      `<prefix>/host/<HOST>`: the IQN, instance id, consistency group, volume-to-letter map, services,
      `allowFenceStop` and `snapshotSelection`.
@@ -182,7 +184,9 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
 
 > **The [L-17](validation/evidence.md#l-17) step.** The C: replica carries the source's persistent iSCSI logins. In the
 > lab, a drill that reached the iSCSI network with them mounted the production LUNs and corrupted NTFS. The trigger
-> therefore clears them and reboots while the instance is still isolated, before anything else runs.
+> therefore clears them and reboots while the instance is still isolated, before anything else runs. A source
+> onboarded with `--boot-login` keeps no saved logins (a startup task logs in only on the source's own instance ID),
+> so there is nothing to clear and no reboot ([L-38](validation/evidence.md#l-38)).
 
 ```mermaid
 sequenceDiagram
@@ -222,7 +226,7 @@ fails, the trigger exits non-zero and DRS marks the launch action failed.
 | Prepare | Lambda `prepare` | Decides drill or recovery from the DRS job and fails closed when unsure. Drill: snapshot, FlexClones, drill igroup. Recovery: fence the old source, rotate the IQN, update the host record. Returns the plan. |
 | GuestIdentity | GuestAttach `identity` | Sets a unique IQN, removes persistent targets and, for a drill, turns off DNS registration. |
 | OpenNetwork | Lambda `open_network` | Drill: isolated plus drill-iscsi security groups. Recovery: the production security groups. |
-| GuestLogin | GuestAttach `login` | Persistent logins with the new IQN, two per LIF, and an MPIO check. |
+| GuestLogin | GuestAttach `login` | Logins with the new IQN, two per LIF, and an MPIO check. Persistent, or without persistence when the host record has `bootLogin`; a recovery then also points the startup task at the new instance. |
 | VerifySessions | Lambda `verify_sessions` | Checks on ONTAP that only the assigned IQN is logged in from this instance. Otherwise it re-isolates the instance and fails. |
 | GuestAttach | GuestAttach `attach` | Brings disks online, restores drive letters and restarts the listed services. |
 | Finalize | Lambda `finalize` | Containment check and SNS notification. |

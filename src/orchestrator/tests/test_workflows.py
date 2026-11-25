@@ -644,6 +644,23 @@ class FenceNoWaitTests(unittest.TestCase):
         self.assertEqual([r["tsih"] for r in c.iscsi_cli_sessions("svm1", PROD_IQN)], [1, 3])
         self.assertEqual(seen["path"], "/private/cli/vserver/iscsi/session")
         self.assertEqual(seen["initiator-name"], PROD_IQN)
+class BootLoginPlanTests(unittest.TestCase):
+    """#153: the plan tells the guest to log in without persistence when the source uses boot login."""
+
+    def test_plan_flag_follows_the_host_record(self):
+        orch, _, aws = build(drill=True)
+        self.assertFalse(plan_of(orch.prepare(DR))["bootLogin"])
+        orch, _, aws = build(drill=False, rec_extra={"bootLogin": True})
+        aws.states[SRC] = "stopped"
+        plan = plan_of(orch.prepare(DR))
+        self.assertTrue(plan["bootLogin"])
+        self.assertEqual(plan["instanceId"], DR)
+        self.assertTrue(rec_of(aws)["bootLogin"])  # kept for the next recovery (the new source)
+
+    def test_register_accepts_boot_login_setting(self):
+        orch, _, aws = build()
+        out = orch.register_source("app01", SRC, PROD_IQN, {"bootLogin": True})
+        self.assertTrue(out["host"]["bootLogin"])
 
 
 class OnboardingTests(unittest.TestCase):

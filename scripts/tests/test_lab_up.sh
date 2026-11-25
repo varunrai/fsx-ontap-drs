@@ -61,6 +61,13 @@ if [[ $RC -eq 0 ]] && grep -q '^onboard --instance-id i-0bbbbbbbbbbbbbbbb --host
 then ok "second file system: APP03 onboarded against its own orchestrator, APP02 against the first"
 else bad "several file systems (rc=$RC)"; fi
 
+# --boot-login passes --boot-login --verify-reboot to onboard (#153)
+reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes --boot-login
+[[ $RC -eq 0 ]] && grep -q '^onboard --instance-id i-0123456789abcdef0 .*--boot-login --verify-reboot' "$LOG" \
+  && ok "--boot-login reaches onboard" || bad "--boot-login (rc=$RC)"
+reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes
+! grep -q -- '--boot-login' "$LOG" && ok "no --boot-login by default" || bad "boot login passed without the flag"
+
 # failing bootstrap stops before onboard
 printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bootstrap.sh"
 reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes
