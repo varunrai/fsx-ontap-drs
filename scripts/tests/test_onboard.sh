@@ -14,7 +14,7 @@ case "${@: -1}" in
   region) printf us-east-1 ;; orchestrator_function) printf drs-fsxn-orchestrator ;; param_prefix) printf /drs-fsxn ;;
   dr_subnet_id) printf subnet-0aaaaaaaaaaaaaaaa ;; isolated_security_group_id) printf sg-0bbbbbbbbbbbbbbbb ;;
   recovery_instance_profile) printf drs-fsxn-recovery ;; post_launch_document) printf drs-fsxn-post-launch ;;
-  fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;
+  fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;; source_boot_login_document) printf drs-fsxn-SourceBootLogin ;;
   svm_name) [[ "${FAKE_TF_SVM:-}" == 1 ]] && printf svm1 || exit 1 ;;
   source_instance_id) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf i-0123456789abcdef0 || exit 1 ;;
   source_hostname) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf APP01 || exit 1 ;;
@@ -266,6 +266,20 @@ reset "$(jq -c '.errors = {"ssm put-parameter": "AccessDenied"}' <<<"$FRESH")"; 
 [[ $RC -eq $RC_A && $RC -eq 0 ]] && grep -q 'progress record not written' "$T/out" && ok "progress: put failure does not change the result" || bad "put failure (rc=$RC vs $RC_A)"
 reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN" --cg cg_app01
 jq -e 'length > 0 and all(.name == "/drs-fsxn/onboarding/APP01")' <<<"$(puts)" >/dev/null && ok "progress: lower-case hostname uses the upper-case key" || bad "progress key case: $(puts)"
+
+# --boot-login (#153): conversion runs, verifies its summary, then the host record gets bootLogin
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}" --boot-login
+[[ $RC -eq 0 ]] && jq -e '.cmds | any(. == "document:drs-fsxn-SourceBootLogin")' "$STATE" >/dev/null \
+  && grep -q 'register_source' "$LOG" && grep -q '"bootLogin":true' "$LOG" \
+  && ok "--boot-login converts the source and sets bootLogin in the host record" || bad "--boot-login (rc=$RC)"
+reset "$(jq -c '.bootlogin = {"instanceId":"i-0123456789abcdef0","persistentLeft":1,"taskRegistered":true,"connections":4}' <<<"$ONBOARDED")"
+run onboard.sh "${ARGS[@]}" --boot-login
+[[ $RC -ne 0 ]] && grep -q 'did not verify' "$T/out" && ! grep -q 'register_source' "$LOG" \
+  && ok "--boot-login stops before the host record when saved logins are left" || bad "--boot-login verify failure (rc=$RC)"
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}" --verify-reboot
+[[ $RC -eq 2 && ! -s "$LOG" ]] && ok "--verify-reboot without --boot-login is refused before any aws call" || bad "--verify-reboot alone (rc=$RC)"
+reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
+! jq -e '.cmds | any(. == "document:drs-fsxn-SourceBootLogin")' "$STATE" >/dev/null && ok "no --boot-login: source left as it is" || bad "boot login ran without the flag"
 
 ONBOARD_ALLOWED_OPS='drs describe-job-log-items
 drs describe-jobs

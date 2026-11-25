@@ -9,12 +9,16 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 
 > **Do not modify or skip the reboot-while-isolated step of the post-launch trigger ([L-17](validation/evidence.md#l-17), [L-18](validation/evidence.md#l-18)).**
 > Any change to it needs a test that proves a drill still cannot reach production.
+> A source converted to boot login (`onboard.sh --boot-login`) keeps no saved logins, so the step finds nothing to
+> remove and does not reboot. The startup task's instance-ID check then carries the same weight: a copy must never
+> log in. Treat any change to `Invoke-FsxnBootLogin` or `Test-FsxnBootLoginAllowed` like a change to the fencing.
 
 ## Layers
 
 | Layer | Control | Protects against |
 |---|---|---|
 | Network | Every DRS-launched instance boots in an **isolated security group** (HTTPS only). The trigger refuses to run outside it, removes inherited persistent iSCSI logins and **reboots while isolated**. iSCSI is opened only after the guest has its unique IQN. | The replica logging in to production at boot ([G-01](validation/evidence.md#g-01)), a drill reaching AD or applications ([G-11](validation/evidence.md#g-11)), one launch template serving both modes ([G-25](validation/evidence.md#g-25)) |
+| Boot login (optional, [#153](https://github.com/varunrai/fsx-ontap-drs/issues/153)) | The source logs in from a SYSTEM startup task, without persistence, only when the IMDS instance ID equals the one in `C:\ProgramData\FsxnDr\boot-login.json`; no saved logins. A recovered server rewrites the file with its own instance ID during the attach. | A copy booting with logins it inherited, without the reboot while isolated |
 | Identity | Unique IQN per instance: `...:drill-<id>` (drill igroup only) or `...:<host>-<id>` (recovery) | The same IQN on source and replica ([G-03](validation/evidence.md#g-03)) |
 | ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition ([G-23](validation/evidence.md#g-23)), live sessions from the old source ([G-02](validation/evidence.md#g-02)) |
 | Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |

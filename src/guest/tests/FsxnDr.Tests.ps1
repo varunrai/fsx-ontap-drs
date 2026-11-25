@@ -127,3 +127,61 @@ Describe 'ConvertTo-FsxnDiskReport (status page)' {
         (ConvertTo-FsxnDiskReport -Disks @() | ConvertFrom-Json).d.Count | Should -Be 0
     }
 }
+
+Describe 'Boot login (#153)' {
+    It 'logs in only for an exact, non-empty instance-ID match' {
+        Test-FsxnBootLoginAllowed -ConfigInstanceId 'i-0aaaaaaaaaaaaaaaa' -ImdsInstanceId 'i-0aaaaaaaaaaaaaaaa' | Should -BeTrue
+        Test-FsxnBootLoginAllowed -ConfigInstanceId 'i-0aaaaaaaaaaaaaaaa' -ImdsInstanceId 'i-0bbbbbbbbbbbbbbbb' | Should -BeFalse
+        Test-FsxnBootLoginAllowed -ConfigInstanceId 'i-0AAAAAAAAAAAAAAAA' -ImdsInstanceId 'i-0aaaaaaaaaaaaaaaa' | Should -BeFalse
+        Test-FsxnBootLoginAllowed -ConfigInstanceId '' -ImdsInstanceId '' | Should -BeFalse
+        Test-FsxnBootLoginAllowed -ConfigInstanceId $null -ImdsInstanceId 'i-0aaaaaaaaaaaaaaaa' | Should -BeFalse
+    }
+    It 'derives targets and sessions per target from the live connections' {
+        $c = @('10.0.2.10', '10.0.1.10', '10.0.1.10', '10.0.2.10') | ForEach-Object { [pscustomobject]@{ TargetAddress = $_ } }
+        $r = Get-FsxnBootLoginTarget -Connections $c
+        $r.Targets -join ',' | Should -Be '10.0.1.10,10.0.2.10'
+        $r.SessionsPerTarget | Should -Be 2
+        { Get-FsxnBootLoginTarget -Connections @() } | Should -Throw '*no iSCSI connections*'
+    }
+    Context 'Invoke-FsxnBootLogin' {
+        BeforeEach {
+            Mock Write-FsxnLog {}
+            Mock Start-FsxnIscsiService {}
+            Mock Start-Sleep {}
+            Mock Get-FsxnInitiatorIqn { 'iqn.1991-05.com.microsoft:app01' }
+            Mock Connect-FsxnTarget {}
+            Mock Read-FsxnBootLoginConfig { [pscustomobject]@{ instanceId = 'i-0aaaaaaaaaaaaaaaa'; targets = @('10.0.1.10'); sessionsPerTarget = 2 } }
+        }
+        It 'logs in without persistence on the registered instance' {
+            Mock Get-FsxnImdsInstanceId { 'i-0aaaaaaaaaaaaaaaa' }
+            Invoke-FsxnBootLogin | Should -Be 'logged-in'
+            Should -Invoke Connect-FsxnTarget -Times 1 -Exactly -ParameterFilter { $Persistent -eq $false -and $SessionsPerTarget -eq 2 }
+        }
+        It 'does not log in on a copy (another instance ID)' {
+            Mock Get-FsxnImdsInstanceId { 'i-0bbbbbbbbbbbbbbbb' }
+            Invoke-FsxnBootLogin | Should -Be 'declined'
+            Should -Invoke Connect-FsxnTarget -Times 0 -Exactly
+        }
+        It 'does not log in when IMDS is unavailable' {
+            Mock Get-FsxnImdsInstanceId { throw 'IMDS instance-id unavailable' }
+            Invoke-FsxnBootLogin | Should -Be 'no-imds'
+            Should -Invoke Connect-FsxnTarget -Times 0 -Exactly
+        }
+        It 'does nothing without a config' {
+            Mock Read-FsxnBootLoginConfig { $null }
+            Mock Get-FsxnImdsInstanceId { 'i-0aaaaaaaaaaaaaaaa' }
+            Invoke-FsxnBootLogin | Should -Be 'no-config'
+            Should -Invoke Connect-FsxnTarget -Times 0 -Exactly
+        }
+        It 'retries a failed login and reports failure without throwing' {
+            Mock Get-FsxnImdsInstanceId { 'i-0aaaaaaaaaaaaaaaa' }
+            Mock Connect-FsxnTarget { throw 'no iSCSI sessions could be established' }
+            Invoke-FsxnBootLogin -Attempts 3 -DelaySec 0 | Should -Be 'failed'
+            Should -Invoke Connect-FsxnTarget -Times 3 -Exactly
+        }
+    }
+    It 'rejects a config with an invalid instance id or target' {
+        { Write-FsxnBootLoginConfig -InstanceId 'i-x; calc' -Targets @('10.0.1.10') } | Should -Throw '*invalid instance id*'
+        { Write-FsxnBootLoginConfig -InstanceId 'i-0aaaaaaaaaaaaaaaa' -Targets @('10.0.1.10; calc') } | Should -Throw '*invalid target*'
+    }
+}

@@ -47,6 +47,28 @@ resource "aws_ssm_document" "guest_attach" {
   })
 }
 
+# #153: convert a source to boot login. Installs the FsxnBootLogin startup task from the current logins (it logs in
+# without persistence, only on this instance ID), then removes the saved logins, so a DRS copy inherits none and needs
+# no reboot while isolated. The live sessions stay up. onboard.sh --boot-login runs it; it is safe to rerun.
+resource "aws_ssm_document" "source_boot_login" {
+  name            = "${var.name_prefix}-SourceBootLogin"
+  document_type   = "Command"
+  document_format = "JSON"
+  tags            = local.tags
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Source server: log in to the FSxN iSCSI targets from a startup task instead of saved logins."
+    mainSteps = [{
+      action = "aws:runPowerShellScript"
+      name   = "convert"
+      inputs = {
+        timeoutSeconds = "300"
+        runCommand     = concat(local.guest_preamble, ["Convert-FsxnSourceToBootLogin"])
+      }
+    }]
+  })
+}
+
 # Status page: the guest publishes drive letter -> LUN serial + usage to <prefix>/disks/<instance-id>.
 # Display only; runs every 30 min on source, drill and recovery instances (DRS copies the tag).
 resource "aws_ssm_document" "disk_report" {

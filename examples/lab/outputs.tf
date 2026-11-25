@@ -58,6 +58,11 @@ output "post_launch_document" {
   value       = module.orchestrator["primary"].post_launch_document
 }
 
+output "source_boot_login_document" {
+  description = "SSM Command document that converts a source to boot login (onboard.sh --boot-login)."
+  value       = module.orchestrator["primary"].source_boot_login_document
+}
+
 output "lab_setup_document" {
   description = "SSM Command document for lab source preparation (MPIO, iSCSI, disks)."
   value       = aws_ssm_document.lab_setup.name
@@ -123,6 +128,7 @@ output "host_backends" {
     svm_name                   = aws_fsx_ontap_storage_virtual_machine.svm[k].name
     iscsi_ips                  = local.iscsi_ips[k]
     post_launch_document       = module.orchestrator[k].post_launch_document
+    source_boot_login_document = module.orchestrator[k].source_boot_login_document
     isolated_security_group_id = module.orchestrator[k].isolated_security_group_id
     recovery_instance_profile  = module.orchestrator[k].recovery_instance_profile
   } }

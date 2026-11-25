@@ -135,7 +135,7 @@ Where the facts come from:
 ```bash
 export TF_DIR=examples/existing
 scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn> --fsx-id <fs-id> \
-  [--cg <name>] [--settings '<json>'] [--region <region>] [--drill]
+  [--cg <name>] [--settings '<json>'] [--region <region>] [--boot-login [--verify-reboot]] [--drill]
 ```
 
 `--hostname` is the Windows computer name (1-15 letters, digits and hyphens). `scripts/onboard.sh --help` lists
@@ -150,6 +150,21 @@ the optional overrides. Each step reads the current state first, so a rerun with
    against ONTAP. `--settings '{"allowFenceStop":true}'` adds host-record settings.
 4. **Launch settings** (`scripts/configure-drs.sh`): the DRS launch configuration, the EC2 launch template (source
    instance type, DR subnet, isolated security group, recovery instance profile) and the post-launch action.
+
+<a id="boot-login"></a>**Boot login (`--boot-login`, recommended).** A source's saved iSCSI logins are copied to every
+DRS launch, and the post-launch trigger must remove them and reboot the copy while it is isolated before anything
+else (about 1.5 to 2 minutes per drill or recovery, [L-17](validation/evidence.md#l-17)). With `--boot-login`, step 3 first runs the
+`SourceBootLogin` document on the source: it registers a SYSTEM startup task (`FsxnBootLogin`) that logs in
+without persistence, and only when the instance ID from the instance metadata equals the one in
+`C:\ProgramData\FsxnDr\boot-login.json`; then it removes the saved logins. The live sessions stay up. The host record
+gets `bootLogin: true`, so a recovered server logs in the same way and points the task at its own instance ID.
+A copy has another instance ID, so it boots with no iSCSI login and the trigger has nothing to remove: in the lab the
+identity step went from about 2 min 10 s to about 41 s ([L-38](validation/evidence.md#l-38)).
+- `--verify-reboot` reboots the source once and checks that its iSCSI disks come back. Use it in a maintenance window.
+- Services that need the LUN drives must start after the task: give them a dependency or a delayed start. In the lab
+  the drives were online about 21 seconds after boot.
+- To undo it, log in persistently again (`Connect-IscsiTarget ... -IsPersistent $true`), delete the task and
+  the file, and set `bootLogin` to false with `scripts/drs-test.sh settings '{"bootLogin":false}'`.
 
 `--drill` runs a first drill afterwards. Replication needs time to reach `CONTINUOUS` after the agent install
 (about 55 minutes for 35 GiB in the lab); start the first drill only after that.

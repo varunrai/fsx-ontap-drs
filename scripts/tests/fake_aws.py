@@ -86,7 +86,7 @@ def main(argv):
     elif (svc, op) == ("ssm", "describe-instance-information"):
         out("Online")
     elif (svc, op) == ("ssm", "send-command"):
-        text = " ".join(json.loads(opt(a, "--parameters")).get("commands", []))
+        text = " ".join(json.loads(opt(a, "--parameters")).get("commands", [])) or f"document:{opt(a, '--document-name')}"
         st["cmds"].append(text)
         if "AwsReplicationWindowsInstaller" in text:
             st["agent"] = True
@@ -95,6 +95,10 @@ def main(argv):
         text = st["cmds"][int(opt(a, "--command-id").split("-")[1]) - 1]
         if q == "Status":
             out("Success")
+        elif text.endswith("SourceBootLogin"):
+            out(json.dumps(st.get("bootlogin", {"instanceId": "i-0123456789abcdef0", "targets": ["10.0.1.10", "10.0.2.10"],
+                                                  "sessionsPerTarget": 2, "removedPersistent": 4, "persistentLeft": 0,
+                                                  "taskRegistered": True, "connections": 4})))
         elif "Multipath-IO" in text:
             out("claimed")
         elif "Get-InitiatorPort" in text:

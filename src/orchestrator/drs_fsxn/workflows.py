@@ -165,6 +165,9 @@ class Orchestrator:
             "diskReportParam": self.cfg.disk_report_param(ctx["instance_id"]),
             "disks": disks, "services": rec.get("services", []), "volumes": rec.get("volumes", {}),
             "disableDnsRegistration": mode == DRILL,
+            # #153: the source logs in from its FsxnBootLogin startup task, so the guest logs in without
+            # persistence and, on a recovery, points the task at the new instance.
+            "bootLogin": bool(rec.get("bootLogin")),
         }
         plan.update(extra or {})
         return plan
@@ -583,7 +586,7 @@ class Orchestrator:
         iqn = iqn or rec.get("iqn") or f"iqn.1991-05.com.microsoft:{host.lower()}"
         luns = self._prod_luns(iqn)
         allowed = {"consistencyGroup", "allowInconsistentSnapshots", "services", "volumes",
-                   "allowFenceStop", "snapshotSelection", "sessionsPerTarget"}
+                   "allowFenceStop", "snapshotSelection", "sessionsPerTarget", "bootLogin"}
         unknown = set(settings or {}) - allowed
         if unknown:
             raise ValueError(f"unknown settings {sorted(unknown)}")
