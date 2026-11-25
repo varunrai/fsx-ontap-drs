@@ -98,6 +98,26 @@ data "aws_iam_policy_document" "lambda" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.alerts.arn]
   }
+  statement {
+    # #150: start the EarlyTrigger Automation (definition, document and execution must all be allowed, L-27).
+    sid     = "EarlyTrigger"
+    actions = ["ssm:StartAutomationExecution"]
+    resources = [
+      "arn:${local.partition}:ssm:${local.region}:${local.account_id}:automation-definition/${var.name_prefix}-EarlyTrigger:*",
+      "arn:${local.partition}:ssm:${local.region}:${local.account_id}:document/${var.name_prefix}-EarlyTrigger",
+      "arn:${local.partition}:ssm:${local.region}:${local.account_id}:automation-execution/*",
+    ]
+  }
+  statement {
+    sid       = "EarlyTriggerPassRole"
+    actions   = ["iam:PassRole"]
+    resources = [aws_iam_role.automation.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ssm.amazonaws.com"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -137,6 +157,7 @@ data "aws_iam_policy_document" "automation" {
     actions = ["ssm:SendCommand"]
     resources = [
       aws_ssm_document.guest_attach.arn,
+      aws_ssm_document.post_launch_trigger.arn, # #150: EarlyTrigger runs the trigger on the launched instance
       "arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/*",
     ]
   }
@@ -144,6 +165,7 @@ data "aws_iam_policy_document" "automation" {
     actions = [
       "ssm:DescribeInstanceInformation", "ssm:ListCommands", "ssm:ListCommandInvocations",
       "ssm:GetCommandInvocation", "ssm:DescribeAutomationExecutions",
+      "drs:DescribeRecoveryInstances", # #150: EarlyTrigger waits for DRS to register the instance
     ]
     resources = ["*"]
   }

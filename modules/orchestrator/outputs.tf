@@ -18,6 +18,11 @@ output "source_boot_login_document" {
   value       = aws_ssm_document.source_boot_login.name
 }
 
+output "early_trigger_document" {
+  description = "SSM Automation document the orchestrator starts for a DRS launch as soon as it runs (#150)."
+  value       = aws_ssm_document.early_trigger.name
+}
+
 output "attach_luns_document" {
   description = "SSM Automation document that attaches the LUNs (started by the post-launch trigger)."
   value       = aws_ssm_document.attach_luns.name

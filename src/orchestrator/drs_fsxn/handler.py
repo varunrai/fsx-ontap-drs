@@ -5,6 +5,7 @@ Actions (event["action"]):
   open_network    - allow iSCSI for the instance after the guest switched IQN (post-launch Automation)
   verify_sessions - gate after guest login: only the assigned IQN may be logged in, else re-isolate
   finalize        - containment check (also on failure) + notification (post-launch Automation)
+  early_trigger   - #150: an instance is running; if it is an isolated DRS launch, start the EarlyTrigger Automation
   teardown        - remove drill FlexClones/igroup/snapshot for an instance
   sweep           - scheduled cleanup of drills whose instance is gone (alerts on expired ones)
   register_source - onboarding: create/update the host record after validating its LUNs
@@ -14,7 +15,8 @@ Actions (event["action"]):
   ontap_get       - read-only ONTAP REST GET (single or batched) for diagnostics and the status page
   preflight_facts - read-only ONTAP facts for the onboarding preflight (LUNs, volumes, consistency group, iSCSI LIFs)
 
-EventBridge "EC2 Instance State-change Notification" events are mapped to teardown.
+EventBridge "EC2 Instance State-change Notification" events: `running` maps to early_trigger (#150: start the attach
+for a DRS launch without waiting for DRS's post-launch action), every other state to teardown.
 """
 
 import json
@@ -49,7 +51,9 @@ def lambda_handler(event, context):
     orch = _build()
 
     if event.get("detail-type") == "EC2 Instance State-change Notification":
-        event = {"action": "teardown", "instanceId": event["detail"]["instance-id"]}
+        detail = event["detail"]
+        action = "early_trigger" if detail.get("state") == "running" else "teardown"
+        event = {"action": action, "instanceId": detail["instance-id"]}
 
     action = event.get("action")
     try:
@@ -69,6 +73,8 @@ def lambda_handler(event, context):
                                  event.get("status", "Success"), event.get("detail", ""))
         if action == "teardown":
             return orch.teardown(event["instanceId"])
+        if action == "early_trigger":
+            return orch.early_trigger(event["instanceId"])
         if action == "sweep":
             return orch.sweep()
         if action == "register_source":
