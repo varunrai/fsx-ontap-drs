@@ -274,6 +274,21 @@ class OntapClient:
     def unmap_lun(self, lun_uuid, igroup_uuid):
         self.delete(f"/protocols/san/lun-maps/{lun_uuid}/{igroup_uuid}")
 
+    def iscsi_cli_sessions(self, svm, iqn):
+        """Sessions of one initiator with the tpgroup and tsih that a shutdown needs (private CLI passthrough,
+        `vserver iscsi session show`). Filtered again here: a shutdown must never reach another initiator."""
+        rows = self.records("/private/cli/vserver/iscsi/session",
+                            **{"vserver": svm, "initiator-name": iqn, "fields": "tpgroup,tsih,initiator-name"})
+        want = (iqn or "").lower()
+        return [r for r in rows
+                if str(r.get("initiator_name") or r.get("initiator-name") or "").lower() == want
+                and r.get("tpgroup") is not None and r.get("tsih") is not None]
+
+    def shutdown_iscsi_session(self, svm, tpgroup, tsih):
+        """`vserver iscsi session shutdown` (#151 T6: works as fsxadmin without a privilege parameter)."""
+        self._request("POST", "/private/cli/vserver/iscsi/session/shutdown", None,
+                      {"vserver": svm, "tpgroup": tpgroup, "tsih": tsih})
+
     def iscsi_sessions(self, svm):
         return self.records(
             "/protocols/san/iscsi/sessions",

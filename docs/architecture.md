@@ -89,11 +89,17 @@ so a function error always fails the step.
 1. If the host record already names this instance and IQN, this is a retry and nothing changes.
 2. **Fence the old source.** Sessions of an instance that EC2 reports stopped or terminated are stale and ignored
    ([L-22](validation/evidence.md#l-22)). Live sessions from a running source fail closed unless `allowFenceStop` is set, in which case the
-   source is force-stopped and the Lambda waits up to 240 s. A partitioned but running source keeps its
-   sessions for about 12 minutes; after that the rotation alone fences it ([L-34](validation/evidence.md#l-34)).
-3. **Rotate the IQN** in every production igroup: add `…:<host>-<id>`, force-remove the old IQN.
+   source is force-stopped and the rotation goes ahead at once. There is no wait for its sessions to clear: ONTAP
+   keeps a stopped server's sessions for about 12 minutes, so a wait never ended early, and the forced removal in
+   the next step is what cuts LUN access ([L-37](validation/evidence.md#l-37)). `FENCE_WAIT_SECONDS` (default 0) brings back a wait if you want one.
+3. **Rotate the IQN** in every production igroup: add `…:<host>-<id>`, force-remove the old IQN. The forced removal
+   is the fence.
 4. Update the host record (`iqn`, `instanceId`, `previousInstanceId`, `previousIqn`, `recoveredAt`).
-5. `open_network` later moves the instance to the production security group.
+5. **Clear the old sessions.** `vserver iscsi session shutdown` for every session of the old IQN, then one look
+   5 s later. None left: ONTAP's session list is accurate at once. Sessions back: the old server is still running
+   (with no LUN access); the recovery continues and an SNS alert asks you to stop it. A failure here is logged and
+   never fails the recovery.
+6. `open_network` later moves the instance to the production security group.
 
 Failback is the same path in the other direction: LUNs never move. Reverse replication, a boot-disk-only agent
 reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md#failback).
