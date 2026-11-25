@@ -96,8 +96,9 @@ so a function error always fails the step.
    is the fence.
 4. Update the host record (`iqn`, `instanceId`, `previousInstanceId`, `previousIqn`, `recoveredAt`).
 5. **Clear the old sessions.** `vserver iscsi session shutdown` for every session of the old IQN, then one look
-   5 s later. None left: ONTAP's session list is accurate at once. Sessions back: the old server is still running
-   (with no LUN access); the recovery continues and an SNS alert asks you to stop it. A failure here is logged and
+   5 s later. None left: ONTAP's session list is accurate at once. Sessions back while the old server is not stopping:
+   it is still running (with no LUN access); the recovery continues and an SNS alert asks you to stop it. A server
+   that is still shutting down from the fencing stop logs back in for a few seconds; that is noted, not alerted. A failure here is logged and
    never fails the recovery.
 6. `open_network` later moves the instance to the production security group.
 

@@ -397,6 +397,16 @@ class Orchestrator:
         if not back:
             self._note(f"fence: sessions of {old_iqn} cleared")
             return
+        # A forced stop takes longer than the recheck (#160): an old server that is stopping or stopped logs back in
+        # for a few seconds and its sessions end with it. Alert only when it is not on its way down. A lookup error
+        # keeps the alert.
+        try:
+            state = self.aws.instance_state(old_instance) if old_instance else "unknown"
+        except Exception:  # noqa: BLE001
+            state = "unknown"
+        if state in ("stopping", "stopped", "shutting-down", "terminated"):
+            self._note(f"fence: old server {old_instance} is {state}; its {len(back)} session(s) end with it")
+            return
         msg = (f"Old server {old_instance or 'unknown'} of {host} logged in again as {old_iqn} "
                f"({len(back)} session(s)) after the recovery fenced it. It has no LUN access; stop it.")
         self._note(f"fence: ALERT {msg}")
