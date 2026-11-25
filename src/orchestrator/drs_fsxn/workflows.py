@@ -44,8 +44,12 @@ class Config:
     drill_sg_ids: list = field(default_factory=list)
     recovery_sg_ids: list = field(default_factory=list)
     sns_topic: str = ""
-    fence_wait_seconds: int = 240
+    # #152: 0 = no wait. ONTAP keeps a stopped host's sessions for about 12 minutes (L-34, #151), so a wait for
+    # them to clear always ran out; the forced initiator removal is the fence. Kept for operators who want it.
+    fence_wait_seconds: int = 0
     poll_seconds: int = 10
+    # #152: after the old IQN's sessions are shut down, look again this many seconds later (liveness check).
+    session_recheck_seconds: int = 5
 
     @classmethod
     def from_env(cls, env=None):
@@ -61,7 +65,8 @@ class Config:
             drill_sg_ids=_ids(env.get("DRILL_SECURITY_GROUP_IDS")),
             recovery_sg_ids=_ids(env.get("RECOVERY_SECURITY_GROUP_IDS")),
             sns_topic=env.get("SNS_TOPIC_ARN", ""),
-            fence_wait_seconds=int(env.get("FENCE_WAIT_SECONDS", "240")),
+            fence_wait_seconds=int(env.get("FENCE_WAIT_SECONDS", "0") or 0),
+            session_recheck_seconds=int(env.get("SESSION_RECHECK_SECONDS", "5") or 5),
         )
 
     def host_param(self, host):
@@ -313,6 +318,7 @@ class Orchestrator:
             self.aws.put_param(self.cfg.host_param(host), json.dumps(
                 {**rec, "iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
                  "previousIqn": old_iqn, "recoveredAt": int(self.clock())}))
+            self._clear_old_sessions(host, old_instance, old_iqn)
 
         self.aws.tag_instance(iid, {"drs-fsxn:mode": "recovery", "drs-fsxn:host": host})
         disks = [{"serial": l["serial_number"], "sourceSerial": l["serial_number"], "lun": l["name"]} for l in luns]
@@ -351,12 +357,44 @@ class Orchestrator:
         if old_instance and state not in ("stopped", "stopping", "terminated", "not-found"):
             self._fence_aws("StopInstances", old_instance, self.aws.stop_instance, old_instance, force=True)
             self._note(f"fence: stop requested for {old_instance}")
+        # #152: no wait by default. The forced initiator removal in the rotation is the fence; the old sessions
+        # are shut down after it (_clear_old_sessions).
         deadline = self.clock() + self.cfg.fence_wait_seconds
         while sessions and self.clock() < deadline:
             self.sleep(self.cfg.poll_seconds)
             sessions = logic.sessions_for_iqn(self.ontap.iscsi_sessions(self.cfg.svm), old_iqn)
         if sessions:
             self._note("fence: sessions still present; forced initiator removal cuts LUN access")
+
+    def _clear_old_sessions(self, host, old_instance, old_iqn):
+        """#152: after the fence, shut down every session of the old IQN, then look once more.
+
+        Cleanup and a liveness signal, never the fence (a live initiator logs back in within a second, #151 T6):
+        no sessions afterwards means ONTAP's list is accurate at once instead of after about 12 minutes; sessions
+        that come back mean the old server is still running. It has no LUN access, so the recovery continues and
+        an alert goes out. Any error here is logged and ignored: the forced removal already fenced the old IQN.
+        """
+        svm = self.cfg.svm
+        try:
+            found = self.ontap.iscsi_cli_sessions(svm, old_iqn)
+            if not found:
+                self._note(f"fence: no sessions of {old_iqn} left")
+                return
+            for s in found:
+                self.ontap.shutdown_iscsi_session(svm, s["tpgroup"], s["tsih"])
+            self._note(f"fence: shut down {len(found)} session(s) of {old_iqn}")
+            self.sleep(self.cfg.session_recheck_seconds)
+            back = self.ontap.iscsi_cli_sessions(svm, old_iqn)
+        except Exception as e:  # noqa: BLE001 - cleanup only; the fence is already in place
+            self._note(f"fence: session cleanup for {old_iqn} skipped ({type(e).__name__}: {e})")
+            return
+        if not back:
+            self._note(f"fence: sessions of {old_iqn} cleared")
+            return
+        msg = (f"Old server {old_instance or 'unknown'} of {host} logged in again as {old_iqn} "
+               f"({len(back)} session(s)) after the recovery fenced it. It has no LUN access; stop it.")
+        self._note(f"fence: ALERT {msg}")
+        self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN {host}: old server still running", msg)
 
     # ========================================================== open network
     def open_network(self, instance_id, mode_override="auto"):

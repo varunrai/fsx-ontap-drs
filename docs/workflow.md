@@ -263,8 +263,11 @@ flowchart LR
 ```
 
 Sessions from a stopped or terminated old source are ignored. Live sessions fail closed unless `allowFenceStop` is
-true; then the Lambda stops the source and waits up to 240 seconds. A partitioned but running source keeps its sessions
-for about 12 minutes ([L-34](validation/evidence.md#l-34)); after that the IQN rotation alone fences it. The host record
+true; then the Lambda requests a forced stop and rotates the IQN straight away, without waiting for the sessions to
+clear ([L-37](validation/evidence.md#l-37)): the forced removal of the old IQN from the igroup is the fence. After the rotation the
+Lambda shuts down the old IQN's sessions and looks again 5 seconds later; sessions that come back mean the old
+server is still running, which raises an SNS alert but does not stop the recovery. A partitioned but running source
+keeps its sessions for about 12 minutes ([L-34](validation/evidence.md#l-34)); after that the IQN rotation alone fences it. The host record
 then gets the new IQN and instance id, and `open_network` moves the instance to the production security group. Failback
 is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 

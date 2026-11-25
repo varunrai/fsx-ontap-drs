@@ -545,6 +545,107 @@ class FenceFailureTests(unittest.TestCase):
         self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": PROD_IQN}])
 
 
+class FenceNoWaitTests(unittest.TestCase):
+    """#152: no wait for old sessions; shut them down after the forced removal and alert if they come back."""
+
+    def _orch(self, live=True):
+        orch, ontap, aws = build(drill=False, rec_extra={"allowFenceStop": True})
+        orch.cfg.fence_wait_seconds = 0
+        if live:
+            ontap.sessions = [SESSION_PROD_FROM_SRC]
+        self.t0 = orch.clock()
+        return orch, ontap, aws
+
+    @staticmethod
+    def _cli(iqn, tsih):
+        return {"initiator_name": iqn, "tpgroup": "iscsi_1", "tsih": tsih}
+
+    def test_default_config_has_no_fence_wait(self):
+        self.assertEqual(Config(svm="s").fence_wait_seconds, 0)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).fence_wait_seconds, 0)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "FENCE_WAIT_SECONDS": "240"}).fence_wait_seconds, 240)
+
+    def test_live_old_server_is_stopped_and_fenced_without_waiting(self):
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions = [self._cli(PROD_IQN, 1), self._cli(PROD_IQN, 2)]
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [SRC])
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", DR)}])
+        # only the 5 s recheck after the shutdown, no 240 s (or 30 s) wait
+        self.assertEqual(orch.clock() - self.t0, orch.cfg.session_recheck_seconds)
+        self.assertEqual([c for c in ontap.calls if c[0] == "shutdown_session"],
+                         [("shutdown_session", "iscsi_1", 1), ("shutdown_session", "iscsi_1", 2)])
+        # the shutdown runs after the forced removal (the fence), never before it
+        names = [c[0] for c in ontap.calls]
+        self.assertLess(names.index("remove_initiator"), names.index("shutdown_session"))
+        self.assertEqual(aws.notifications, [])
+
+    def test_no_sessions_means_no_shutdown_and_no_alert(self):
+        orch, ontap, aws = self._orch(live=False)
+        orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "shutdown_session"])
+        self.assertEqual(aws.notifications, [])
+
+    def test_stale_sessions_of_stopped_old_server_are_cleared(self):
+        orch, ontap, aws = self._orch()
+        aws.states[SRC] = "stopped"
+        ontap.cli_sessions = [self._cli(PROD_IQN, 7)]
+        orch.prepare(DR)
+        self.assertEqual(aws.stopped, [])
+        self.assertEqual(ontap.cli_sessions, [])
+        self.assertEqual(aws.notifications, [])
+        self.assertTrue(any("cleared" in n for n in orch.log))
+
+    def test_sessions_that_come_back_raise_an_alert_but_do_not_fail(self):
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions = [self._cli(PROD_IQN, 3)]
+        ontap.relogin_after_shutdown = PROD_IQN
+        res = orch.prepare(DR)
+        self.assertEqual(res["mode"], "recovery")
+        self.assertEqual(len(aws.notifications), 1)
+        self.assertIn("old server still running", aws.notifications[0][0])
+        self.assertIn(SRC, aws.notifications[0][1])
+        self.assertEqual(rec_of(aws)["instanceId"], DR)
+
+    def test_failed_session_listing_or_shutdown_never_fails_the_recovery(self):
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions_error = RuntimeError("HTTP 403")
+        res = orch.prepare(DR)
+        self.assertEqual(res["mode"], "recovery")
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", DR)}])
+        self.assertTrue(any("skipped" in n for n in orch.log))
+
+    def test_other_initiators_are_never_shut_down(self):
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions = [self._cli("iqn.1991-05.com.microsoft:app02", 9)]
+        orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "shutdown_session"])
+
+    def test_retry_after_success_does_not_shut_down_again(self):
+        orch, ontap, aws = self._orch(live=False)
+        orch.prepare(DR)
+        ontap.calls.clear()
+        orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] in ("cli_sessions", "shutdown_session")])
+
+    def test_ontap_client_filters_cli_rows_by_initiator(self):
+        from drs_fsxn.ontap import OntapClient
+        c = OntapClient.__new__(OntapClient)
+        rows = [{"initiator_name": PROD_IQN, "tpgroup": "t", "tsih": 1},
+                {"initiator_name": "iqn.other", "tpgroup": "t", "tsih": 2},
+                {"initiator_name": PROD_IQN.upper(), "tpgroup": "t", "tsih": 3},
+                {"initiator_name": PROD_IQN, "tpgroup": None, "tsih": 4}]
+        seen = {}
+
+        def records(path, **params):
+            seen.update(params, path=path)
+            return rows
+        c.records = records
+        self.assertEqual([r["tsih"] for r in c.iscsi_cli_sessions("svm1", PROD_IQN)], [1, 3])
+        self.assertEqual(seen["path"], "/private/cli/vserver/iscsi/session")
+        self.assertEqual(seen["initiator-name"], PROD_IQN)
+
+
 class OnboardingTests(unittest.TestCase):
     def test_register_validates_luns_and_settings(self):
         orch, _, aws = build()

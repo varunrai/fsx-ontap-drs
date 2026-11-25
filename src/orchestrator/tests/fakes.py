@@ -22,6 +22,9 @@ class FakeOntap:
         self.qos = set()
         self.recovery_queue = []
         self.calls = []
+        self.cli_sessions = []
+        self.cli_sessions_error = None
+        self.relogin_after_shutdown = None
         self._serial = itertools.count(1000)
 
     # helpers to build state
@@ -199,6 +202,19 @@ class FakeOntap:
 
     def iscsi_sessions(self, svm):
         return list(self.sessions)
+
+    # private CLI view of sessions (#152): rows with initiator_name, tpgroup, tsih
+    def iscsi_cli_sessions(self, svm, iqn):
+        self.calls.append(("cli_sessions", iqn))
+        if self.cli_sessions_error:
+            raise self.cli_sessions_error
+        return [r for r in self.cli_sessions if r["initiator_name"] == iqn]
+
+    def shutdown_iscsi_session(self, svm, tpgroup, tsih):
+        self.calls.append(("shutdown_session", tpgroup, tsih))
+        self.cli_sessions = [r for r in self.cli_sessions if (r["tpgroup"], r["tsih"]) != (tpgroup, tsih)]
+        if self.relogin_after_shutdown:  # a live initiator logs straight back in (#151 T6)
+            self.cli_sessions.append({"initiator_name": self.relogin_after_shutdown, "tpgroup": tpgroup, "tsih": tsih + 100})
 
 
 class FakeAws:
