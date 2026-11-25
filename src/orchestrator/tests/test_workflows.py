@@ -600,12 +600,39 @@ class FenceNoWaitTests(unittest.TestCase):
         orch, ontap, aws = self._orch()
         ontap.cli_sessions = [self._cli(PROD_IQN, 3)]
         ontap.relogin_after_shutdown = PROD_IQN
+        aws.stop_instance = lambda iid, force=True: aws.stopped.append(iid)  # stop accepted, server keeps running
         res = orch.prepare(DR)
         self.assertEqual(res["mode"], "recovery")
         self.assertEqual(len(aws.notifications), 1)
         self.assertIn("old server still running", aws.notifications[0][0])
         self.assertIn(SRC, aws.notifications[0][1])
         self.assertEqual(rec_of(aws)["instanceId"], DR)
+
+    def test_no_alert_while_the_fencing_stop_is_in_progress(self):
+        # #160 (lab run 6): the forced stop was still running when the recheck saw the sessions again
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions = [self._cli(PROD_IQN, 3)]
+        ontap.relogin_after_shutdown = PROD_IQN
+        orch.prepare(DR)
+        self.assertEqual(aws.states[SRC], "stopping")
+        self.assertEqual(aws.notifications, [])
+        self.assertTrue(any("end with it" in n for n in orch.log))
+
+    def test_alert_when_the_old_server_state_cannot_be_read(self):
+        orch, ontap, aws = self._orch()
+        ontap.cli_sessions = [self._cli(PROD_IQN, 3)]
+        ontap.relogin_after_shutdown = PROD_IQN
+        calls = {"n": 0}
+        real = aws.instance_state
+
+        def state(iid):
+            calls["n"] += 1
+            if calls["n"] > 1:  # the fence's own lookup works; the recheck's fails
+                raise RuntimeError("throttled")
+            return real(iid)
+        aws.instance_state = state
+        orch.prepare(DR)
+        self.assertEqual(len(aws.notifications), 1)
 
     def test_failed_session_listing_or_shutdown_never_fails_the_recovery(self):
         orch, ontap, aws = self._orch()
