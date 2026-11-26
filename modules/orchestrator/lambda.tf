@@ -24,7 +24,7 @@ resource "aws_lambda_function" "orchestrator" {
   handler          = "drs_fsxn.handler.lambda_handler"
   filename         = data.archive_file.orchestrator.output_path
   source_code_hash = data.archive_file.orchestrator.output_base64sha256
-  # Automation executeScript caps at 600s; keep Lambda below it.
+  # The longest Automation Lambda step (Prepare, aws:invokeLambdaFunction) times out at 600 s; keep Lambda below it.
   timeout     = 540
   memory_size = 256
 

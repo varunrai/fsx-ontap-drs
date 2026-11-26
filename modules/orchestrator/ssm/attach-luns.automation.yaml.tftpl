@@ -2,9 +2,12 @@ schemaVersion: '0.3'
 description: |-
   AWS DRS post-launch action: attach FSx for NetApp ONTAP iSCSI LUNs to a DRS-launched instance.
   The instance boots in an isolated SG (no iSCSI). Sequence:
-    Prepare (Lambda: mode, clones | fence+IQN rotation) -> GuestIdentity (unique IQN, MSiSCSI restart)
+    Prepare (Lambda: mode, clones | fence+IQN rotation) -> Unpack -> GuestIdentity (unique IQN, MSiSCSI restart)
     -> OpenNetwork (Lambda: drill SG | prod SG) -> GuestLogin -> VerifySessions (Lambda gate)
     -> GuestAttach -> Finalize (containment check). Any failure re-isolates and fails the action.
+  Lambda steps use aws:invokeLambdaFunction: aws:executeScript is reported done only at fixed check points (3.5 s,
+  12.7 s, 39.9 s, then every 27 s), which turned a 14 s Prepare into 40 s (#162, #163). A function error fails the step.
+  The Payload strings substitute only parameters with an allowedPattern or allowedValues, so they stay valid JSON.
 assumeRole: '{{ AutomationAssumeRole }}'
 parameters:
   InstanceId:
@@ -43,21 +46,25 @@ mainSteps:
       PropertySelector: '$.InstanceInformationList[0].PingStatus'
       DesiredValues: [Online]
   - name: Prepare
-    action: aws:executeScript
+    action: aws:invokeLambdaFunction
     timeoutSeconds: 600
+    onFailure: step:NotifyFailure
+    inputs:
+      FunctionName: '${function_name}'
+      Payload: '{"action": "prepare", "instanceId": "{{ InstanceId }}", "modeOverride": "{{ ModeOverride }}", "allowFenceStop": "{{ AllowFenceStop }}", "snapshotSelection": "{{ SnapshotSelection }}"}'
+  # invokeLambdaFunction returns the response as one string; this splits it into outputs (3.5 s).
+  - name: Unpack
+    action: aws:executeScript
+    timeoutSeconds: 60
     onFailure: step:NotifyFailure
     inputs:
       Runtime: python3.11
       Handler: handler
       InputPayload:
-        fn: '${function_name}'
-        action: prepare
+        payload: '{{ Prepare.Payload }}'
         instanceId: '{{ InstanceId }}'
-        modeOverride: '{{ ModeOverride }}'
-        allowFenceStop: '{{ AllowFenceStop }}'
-        snapshotSelection: '{{ SnapshotSelection }}'
       Script: |-
-        ${indent(8, invoker)}
+        ${indent(8, unpacker)}
     outputs:
       - Name: Mode
         Selector: $.Payload.mode
@@ -68,15 +75,18 @@ mainSteps:
       - Name: PlanB64
         Selector: $.Payload.planB64
         Type: String
+      - Name: FinalizePayload
+        Selector: $.Payload.finalizePayload
+        Type: String
   - name: BranchOnMode
     action: aws:branch
     inputs:
       Choices:
         - NextStep: GuestIdentity
           Or:
-            - Variable: '{{ Prepare.Mode }}'
+            - Variable: '{{ Unpack.Mode }}'
               StringEquals: drill
-            - Variable: '{{ Prepare.Mode }}'
+            - Variable: '{{ Unpack.Mode }}'
               StringEquals: recovery
       Default: Finalize
   - name: GuestIdentity
@@ -88,24 +98,17 @@ mainSteps:
       InstanceIds: ['{{ InstanceId }}']
       Parameters:
         Phase: identity
-        PlanB64: '{{ Prepare.PlanB64 }}'
+        PlanB64: '{{ Unpack.PlanB64 }}'
       CloudWatchOutputConfig:
         CloudWatchOutputEnabled: true
         CloudWatchLogGroupName: '${log_group}'
   - name: OpenNetwork
-    action: aws:executeScript
+    action: aws:invokeLambdaFunction
     timeoutSeconds: 300
     onFailure: step:NotifyFailure
     inputs:
-      Runtime: python3.11
-      Handler: handler
-      InputPayload:
-        fn: '${function_name}'
-        action: open_network
-        instanceId: '{{ InstanceId }}'
-        modeOverride: '{{ ModeOverride }}'
-      Script: |-
-        ${indent(8, invoker)}
+      FunctionName: '${function_name}'
+      Payload: '{"action": "open_network", "instanceId": "{{ InstanceId }}", "modeOverride": "{{ ModeOverride }}"}'
   - name: GuestLogin
     action: aws:runCommand
     timeoutSeconds: 600
@@ -115,24 +118,17 @@ mainSteps:
       InstanceIds: ['{{ InstanceId }}']
       Parameters:
         Phase: login
-        PlanB64: '{{ Prepare.PlanB64 }}'
+        PlanB64: '{{ Unpack.PlanB64 }}'
       CloudWatchOutputConfig:
         CloudWatchOutputEnabled: true
         CloudWatchLogGroupName: '${log_group}'
   - name: VerifySessions
-    action: aws:executeScript
+    action: aws:invokeLambdaFunction
     timeoutSeconds: 300
     onFailure: step:NotifyFailure
     inputs:
-      Runtime: python3.11
-      Handler: handler
-      InputPayload:
-        fn: '${function_name}'
-        action: verify_sessions
-        instanceId: '{{ InstanceId }}'
-        modeOverride: '{{ ModeOverride }}'
-      Script: |-
-        ${indent(8, invoker)}
+      FunctionName: '${function_name}'
+      Payload: '{"action": "verify_sessions", "instanceId": "{{ InstanceId }}", "modeOverride": "{{ ModeOverride }}"}'
   - name: GuestAttach
     action: aws:runCommand
     timeoutSeconds: 1800
@@ -142,45 +138,26 @@ mainSteps:
       InstanceIds: ['{{ InstanceId }}']
       Parameters:
         Phase: attach
-        PlanB64: '{{ Prepare.PlanB64 }}'
+        PlanB64: '{{ Unpack.PlanB64 }}'
       CloudWatchOutputConfig:
         CloudWatchOutputEnabled: true
         CloudWatchLogGroupName: '${log_group}'
   - name: Finalize
-    action: aws:executeScript
+    action: aws:invokeLambdaFunction
     timeoutSeconds: 300
     onFailure: step:NotifyFailure
     isEnd: true
     inputs:
-      Runtime: python3.11
-      Handler: handler
-      InputPayload:
-        fn: '${function_name}'
-        action: finalize
-        instanceId: '{{ InstanceId }}'
-        mode: '{{ Prepare.Mode }}'
-        hostname: '{{ Prepare.Hostname }}'
-        status: Success
-      Script: |-
-        ${indent(8, invoker)}
+      FunctionName: '${function_name}'
+      Payload: '{{ Unpack.FinalizePayload }}'
   - name: NotifyFailure
-    action: aws:executeScript
+    action: aws:invokeLambdaFunction
     timeoutSeconds: 120
     onFailure: step:FailExecution
     nextStep: FailExecution
     inputs:
-      Runtime: python3.11
-      Handler: handler
-      InputPayload:
-        fn: '${function_name}'
-        action: finalize
-        instanceId: '{{ InstanceId }}'
-        mode: unknown
-        hostname: ''
-        status: Failed
-        detail: 'automation {{ automation:EXECUTION_ID }}'
-      Script: |-
-        ${indent(8, invoker)}
+      FunctionName: '${function_name}'
+      Payload: '{"action": "finalize", "instanceId": "{{ InstanceId }}", "mode": "unknown", "hostname": "", "status": "Failed", "detail": "automation {{ automation:EXECUTION_ID }}"}'
   - name: FailExecution
     action: aws:executeScript
     isEnd: true

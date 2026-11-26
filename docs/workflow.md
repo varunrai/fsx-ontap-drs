@@ -69,7 +69,8 @@ Deployed by both examples.
 | | `AttachLuns` (Automation, [template](../modules/orchestrator/ssm/attach-luns.automation.yaml.tftpl)) | The pipeline in section 4. On any failure it re-isolates the instance and fails the launch action. |
 | | `GuestAttach` (Command) | Writes [FsxnDr.ps1](../src/guest/FsxnDr.ps1) to `C:\ProgramData\FsxnDr` and runs the phase it is given: `identity`, `login` or `attach`. |
 | | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
-| | [invoke_orchestrator.py](../modules/orchestrator/ssm/invoke_orchestrator.py) | Embedded in every `aws:executeScript` step. It calls the Lambda synchronously and raises on a function error, so any Lambda failure fails the step. |
+| | [unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py) | The `Unpack` step. Lambda steps are `aws:invokeLambdaFunction`, which returns Prepare's response as one string; this splits it into the mode, hostname and plan, and builds Finalize's payload with `json.dumps`. |
+| | [ssm-client.ps1](../modules/orchestrator/ssm/ssm-client.ps1) | Used by `PostLaunchTrigger` to start and watch `AttachLuns` through the two AWS SDK assemblies inside the AWSPowerShell module, without importing the module (the import took 44 to 47 s, [L-41](./validation/evidence.md#l-41)). Falls back to the module if the SDK cannot be loaded. |
 | [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `running` event triggers `early_trigger` (it starts `EarlyTrigger` only for an instance in the isolated security group with a DRS tag), an EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
 | [security.tf](../modules/orchestrator/security.tf) | `dr-isolated`, `drill-iscsi` and Lambda security groups, plus ingress rules on your FSxN security group | Isolated: outbound HTTPS only, the launch default. Drill-iscsi: outbound 3260 to FSxN only. On FSxN: 3260 from the drill and recovery groups, 443 from the Lambda. |
 | [iam.tf](../modules/orchestrator/iam.tf) | Roles for the Lambda, the Automation and recovery instances; an operator policy | The Lambda can stop only instances tagged `drs-fsxn:host` and tag only DRS-managed ones. The recovery profile lets an instance start `AttachLuns`. |
@@ -219,13 +220,16 @@ sequenceDiagram
   Note over A,L: any failure: NotifyFailure re-isolates a drill and alerts, FailExecution fails the action
 ```
 
-All Lambda calls go through one `aws:executeScript` invoker, so a function error always fails the step. If any step
-fails, the trigger exits non-zero and DRS marks the launch action failed.
+Lambda steps are `aws:invokeLambdaFunction`, so a function error always fails the step ([L-40](./validation/evidence.md#l-40)
+explains why not `aws:executeScript`). A failed Lambda step reports only that the function failed; the error itself is
+in the orchestrator Lambda's CloudWatch log. If any step fails, the trigger exits non-zero and DRS marks the launch
+action failed.
 
 | Step | Runs as | What it does |
 |---|---|---|
 | WaitForSsmOnline | Automation | Waits for the instance's SSM ping status to be Online (up to 30 minutes). |
 | Prepare | Lambda `prepare` | Decides drill or recovery from the DRS job and fails closed when unsure. Drill: snapshot, FlexClones, drill igroup. Recovery: fence the old source, rotate the IQN, update the host record. Returns the plan. |
+| Unpack | Automation script | Splits Prepare's response into the mode, hostname and plan, and builds Finalize's payload. About 3.5 s. |
 | GuestIdentity | GuestAttach `identity` | Sets a unique IQN, removes persistent targets and, for a drill, turns off DNS registration. |
 | OpenNetwork | Lambda `open_network` | Drill: isolated plus drill-iscsi security groups. Recovery: the production security groups. |
 | GuestLogin | GuestAttach `login` | Logins with the new IQN, two per LIF, and an MPIO check. Persistent, or without persistence when the host record has `bootLogin`; a recovery then also points the startup task at the new instance. |
