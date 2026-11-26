@@ -196,6 +196,16 @@ Describe 'Boot login (#153)' {
         $r.removedPersistent | Should -Be 4
         $r.persistentLeft | Should -Be 0
     }
+    It 'points the startup task at the attached instance in a drill and a recovery (#166)' {
+        Test-FsxnAttachNamesThisInstance -Mode 'drill' -BootLogin $true | Should -BeTrue
+        Test-FsxnAttachNamesThisInstance -Mode 'recovery' -BootLogin $true | Should -BeTrue
+    }
+    It 'leaves the startup task alone without boot login or for another mode' {
+        Test-FsxnAttachNamesThisInstance -Mode 'drill' -BootLogin $false | Should -BeFalse
+        Test-FsxnAttachNamesThisInstance -Mode 'recovery' -BootLogin $false | Should -BeFalse
+        Test-FsxnAttachNamesThisInstance -Mode 'noop' -BootLogin $true | Should -BeFalse
+        Test-FsxnAttachNamesThisInstance -Mode '' -BootLogin $true | Should -BeFalse
+    }
     It 'rejects a config with an invalid instance id or target' {
         { Write-FsxnBootLoginConfig -InstanceId 'i-x; calc' -Targets @('10.0.1.10') } | Should -Throw '*invalid instance id*'
         { Write-FsxnBootLoginConfig -InstanceId 'i-0aaaaaaaaaaaaaaaa' -Targets @('10.0.1.10; calc') } | Should -Throw '*invalid target*'

@@ -157,7 +157,9 @@ else (about 1.5 to 2 minutes per drill or recovery, [L-17](validation/evidence.m
 `SourceBootLogin` document on the source: it registers a SYSTEM startup task (`FsxnBootLogin`) that logs in
 without persistence, and only when the instance ID from the instance metadata equals the one in
 `C:\ProgramData\FsxnDr\boot-login.json`; then it removes the saved logins. The live sessions stay up. The host record
-gets `bootLogin: true`, so a recovered server logs in the same way and points the task at its own instance ID.
+gets `bootLogin: true`, so a recovered server and a drill instance log in the same way and point the task at their own
+instance ID. They log back in after a reboot, such as the restart DRS's post-convert step makes a few minutes into every
+OPTIMAL launch ([#166](https://github.com/varunrai/fsx-ontap-drs/issues/166)).
 A copy has another instance ID, so it boots with no iSCSI login and the trigger has nothing to remove: in the lab the
 identity step went from about 2 min 10 s to about 41 s ([L-38](validation/evidence.md#l-38)).
 - `--verify-reboot` reboots the source once and checks that its iSCSI disks come back. Use it in a maintenance window.
