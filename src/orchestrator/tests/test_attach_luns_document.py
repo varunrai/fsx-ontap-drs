@@ -72,25 +72,25 @@ class TemplateTests(unittest.TestCase):
 class UnpackTests(unittest.TestCase):
     def test_splits_prepare_response(self):
         body = {"mode": "drill", "reason": "job", "hostname": "APP01", "planB64": "eyJ9", "notes": ["a"]}
-        out = unpack.handler({"payload": json.dumps(body), "instanceId": "i-0abc12345"}, None)
+        out = unpack.handler({"payload": json.dumps(body), "instanceId": "i-0bbbbbbbbbbbbbbbb"}, None)
         self.assertEqual((out["mode"], out["hostname"], out["planB64"]), ("drill", "APP01", "eyJ9"))
-        self.assertEqual(json.loads(out["finalizePayload"]), {"action": "finalize", "instanceId": "i-0abc12345",
+        self.assertEqual(json.loads(out["finalizePayload"]), {"action": "finalize", "instanceId": "i-0bbbbbbbbbbbbbbbb",
                                                               "mode": "drill", "hostname": "APP01", "status": "Success"})
 
     def test_noop_has_empty_plan_and_host(self):
         out = unpack.handler({"payload": json.dumps({"mode": "noop", "reason": "x", "hostname": "", "planB64": ""}),
-                              "instanceId": "i-0abc12345"}, None)
+                              "instanceId": "i-0bbbbbbbbbbbbbbbb"}, None)
         self.assertEqual((out["mode"], out["hostname"], out["planB64"]), ("noop", "", ""))
 
     def test_finalize_payload_is_valid_json_for_any_hostname(self):
         out = unpack.handler({"payload": json.dumps({"mode": "recovery", "hostname": 'A"B\\C', "planB64": "x"}),
-                              "instanceId": "i-0abc12345"}, None)
+                              "instanceId": "i-0bbbbbbbbbbbbbbbb"}, None)
         self.assertEqual(json.loads(out["finalizePayload"])["hostname"], 'A"B\\C')
 
     def test_fails_without_json_or_mode(self):
         for payload in ("", "not json", "null", json.dumps({"hostname": "A"}), json.dumps(["drill"])):
             with self.assertRaises(Exception):
-                unpack.handler({"payload": payload, "instanceId": "i-0abc12345"}, None)
+                unpack.handler({"payload": payload, "instanceId": "i-0bbbbbbbbbbbbbbbb"}, None)
 
 
 if __name__ == "__main__":

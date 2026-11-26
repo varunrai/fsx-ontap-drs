@@ -68,9 +68,9 @@ Describe 'Start-FsxnAutomation and Get-FsxnAutomation with the module' {
     BeforeEach { $script:FsxnSsmClient = 'module' }
     It 'passes the instance ID as a plain string (L-12) and returns the execution ID' {
         Mock Start-SSMAutomationExecution { 'exec-1' }
-        Start-FsxnAutomation -DocumentName 'drs-fsxn-AttachLuns' -InstanceId 'i-0abc12345' -Region 'ap-southeast-1' | Should -Be 'exec-1'
+        Start-FsxnAutomation -DocumentName 'drs-fsxn-AttachLuns' -InstanceId 'i-0bbbbbbbbbbbbbbbb' -Region 'ap-southeast-1' | Should -Be 'exec-1'
         Should -Invoke Start-SSMAutomationExecution -Times 1 -ParameterFilter {
-            $DocumentName -eq 'drs-fsxn-AttachLuns' -and $Region -eq 'ap-southeast-1' -and $Parameter.InstanceId -is [string] -and $Parameter.InstanceId -eq 'i-0abc12345'
+            $DocumentName -eq 'drs-fsxn-AttachLuns' -and $Region -eq 'ap-southeast-1' -and $Parameter.InstanceId -is [string] -and $Parameter.InstanceId -eq 'i-0bbbbbbbbbbbbbbbb'
         }
     }
     It 'returns status and failure message' {
