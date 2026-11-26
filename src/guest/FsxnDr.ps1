@@ -469,6 +469,18 @@ function Invoke-FsxnLogin {
     Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget) -Persistent (-not $plan.bootLogin)
 }
 
+function Test-FsxnAttachNamesThisInstance {
+    # With boot login the attach logs in without persistence, so after a reboot only the startup task logs back in,
+    # and only for the instance its config names. Both attach modes point it at this instance (#153, #166):
+    # - recovery: the recovered server becomes the source, so the next reboot and the next recovery's copy find the
+    #   right instance;
+    # - drill: a drill must survive a reboot too. DRS's post-convert step restarts every OPTIMAL launch a few minutes
+    #   after boot, which left a drill without its LUNs. It logs back in with its drill IQN, which sees only the
+    #   drill igroup (clones); every other copy still declines.
+    param([string]$Mode, [bool]$BootLogin)
+    return [bool]($BootLogin -and $Mode -in @('drill', 'recovery'))
+}
+
 function Invoke-FsxnAttach {
     param([Parameter(Mandatory)][string]$PlanB64)
     $plan = ConvertFrom-FsxnPlan -PlanB64 $PlanB64
@@ -476,9 +488,7 @@ function Invoke-FsxnAttach {
     if ((Get-FsxnInitiatorIqn) -ne $plan.iqn) { throw "IQN is not $($plan.iqn); identity phase did not run" }
     Assert-FsxnMpio
     Connect-FsxnTarget -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget) -Persistent (-not $plan.bootLogin)
-    if ($plan.bootLogin -and $plan.mode -eq 'recovery') {
-        # The recovered server becomes the source: its startup task must name this instance, or the next reboot
-        # (and the next recovery's copy) would find a config for the old one (#153).
+    if (Test-FsxnAttachNamesThisInstance -Mode $plan.mode -BootLogin ([bool]$plan.bootLogin)) {
         Install-FsxnBootLogin -InstanceId $plan.instanceId -Targets @($plan.targets) -SessionsPerTarget ([int]$plan.sessionsPerTarget)
     }
 
