@@ -13,7 +13,7 @@ grep -q 'exit 1' "$G" && ! grep -q 'Clear-Fsxn\|Set-Content\|Restart' "$G" && ok
 
 # The document concatenates guard, preamble, trigger commands in that order.
 S="$MOD/ssm.tf"
-LINE="$(grep -n 'runCommand = concat(local.post_launch_once, local.post_launch_guard, local.guest_preamble' "$S" | cut -d: -f1)"
+LINE="$(grep -n 'runCommand = concat(local.ssm_client, local.post_launch_once, local.post_launch_guard, local.guest_preamble' "$S" | cut -d: -f1)"
 CLR="$(grep -n 'Clear-FsxnPersistentTarget)' "$S" | cut -d: -f1)"
 [ -n "$LINE" ] && [ -n "$CLR" ] && [ "$LINE" -lt "$CLR" ] && ok "guard precedes preamble and Clear-FsxnPersistentTarget" || bad "guard ordering"
 grep -q 'isolated_sg_name *= *aws_security_group.isolated.name' "$S" && grep -q 'isolated_sg_id *= *aws_security_group.isolated.id' "$S" \
@@ -26,4 +26,11 @@ grep -q "CreateNew" "$S" && grep -q 'catch { if (Test-Path $onceMarker) { Wait-F
   && ok "marker is created atomically; a losing run waits for the owner" || bad "marker creation"
 M="$(grep -n "CreateNew" "$S" | cut -d: -f1)"
 [ -n "$M" ] && [ "$CLR" -lt "$M" ] && ok "marker created after the reboot step (a rebooting run is rerun by SSM)" || bad "marker order"
+# #163: the SSM client only defines functions and makes no changes; the trigger no longer imports AWSPowerShell itself.
+C="$MOD/ssm/ssm-client.ps1"
+! grep -qE 'Set-Content|New-Item|Remove-Item|Clear-Fsxn|Restart|exit ' "$C" && ! grep -vE '^\s*(#|$)' "$C" | grep -qvE '^(function |\$script:FsxnSsmClient = \$null|\s|\})' \
+  && ok "ssm client defines functions only and makes no changes" || bad "ssm client side effects"
+! grep -q '{{' "$C" && ok "ssm client has no SSM parameter syntax" || bad "ssm client braces"
+! grep -q 'Import-Module AWSPowerShell' "$S" "$O" && grep -q 'Start-FsxnAutomation' "$S" && grep -q 'Get-FsxnAutomation' "$O" \
+  && ok "trigger and once block use the SDK client" || bad "trigger still imports AWSPowerShell"
 exit $fail

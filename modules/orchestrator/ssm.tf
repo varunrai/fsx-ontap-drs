@@ -116,7 +116,7 @@ resource "aws_ssm_document" "attach_luns" {
     function_name       = aws_lambda_function.orchestrator.function_name
     guest_document      = aws_ssm_document.guest_attach.name
     log_group           = aws_cloudwatch_log_group.guest.name
-    invoker             = file("${path.module}/ssm/invoke_orchestrator.py")
+    unpacker            = file("${path.module}/ssm/unpack_prepare.py")
   })
 }
 
@@ -130,6 +130,9 @@ locals {
   })))
   # #150: the early trigger and DRS both run the trigger; the first run owns the attach, a later one waits for it.
   post_launch_once = split("\n", trimspace(file("${path.module}/ssm/post-launch-once.ps1")))
+  # #163: start and watch the Automation through the AWS SDK instead of importing AWSPowerShell (44 to 47 s).
+  # Function definitions only; first, because the once block's waiting path uses them.
+  ssm_client = split("\n", trimspace(file("${path.module}/ssm/ssm-client.ps1")))
 }
 
 resource "aws_ssm_document" "post_launch_trigger" {
@@ -149,17 +152,16 @@ resource "aws_ssm_document" "post_launch_trigger" {
         # IQN (lab incident L-17). Remove them and reboot (exit 3010 -> SSM reboots and re-runs this
         # script) before the Automation starts, so the trigger survives and no stale login exists.
         # The guard runs before the preamble (which writes to C:) so a refused run changes nothing.
-        runCommand = concat(local.post_launch_once, local.post_launch_guard, local.guest_preamble, [
+        runCommand = concat(local.ssm_client, local.post_launch_once, local.post_launch_guard, local.guest_preamble, [
           "if ((Clear-FsxnPersistentTarget) -gt 0) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
           "$iid = Get-FsxnImdsInstanceId; $region = Get-FsxnImds 'placement/region'",
           "if ($onceMarker) { New-Item -ItemType Directory -Path (Split-Path $onceMarker) -Force | Out-Null; try { $fs = [System.IO.File]::Open($onceMarker, 'CreateNew', 'Write'); $fs.Close() } catch { if (Test-Path $onceMarker) { Wait-FsxnTriggerOwner $onceMarker } else { throw } } }",
-          "Import-Module AWSPowerShell -ErrorAction SilentlyContinue",
-          "try { $exec = Start-SSMAutomationExecution -DocumentName '${aws_ssm_document.attach_luns.name}' -Parameter @{ InstanceId = [string]$iid } -Region $region } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
+          "try { $exec = Start-FsxnAutomation -DocumentName '${aws_ssm_document.attach_luns.name}' -InstanceId ([string]$iid) -Region $region } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
           "if ($onceMarker) { @{ executionId = [string]$exec; region = $region; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress | Set-Content -Path $onceMarker -Encoding UTF8 }",
           "Write-Output \"started automation $exec for $iid\"",
-          "do { Start-Sleep -Seconds 15; $e = Get-SSMAutomationExecution -AutomationExecutionId $exec -Region $region } while ($e.AutomationExecutionStatus -in 'Pending', 'InProgress', 'Waiting')",
-          "Write-Output \"automation $exec finished: $($e.AutomationExecutionStatus) $($e.FailureMessage)\"",
-          "if ($e.AutomationExecutionStatus -ne 'Success') { exit 1 }",
+          "do { Start-Sleep -Seconds 15; $e = Get-FsxnAutomation -ExecutionId $exec -Region $region } while ($e.Status -in 'Pending', 'InProgress', 'Waiting')",
+          "Write-Output \"automation $exec finished: $($e.Status) $($e.FailureMessage)\"",
+          "if ($e.Status -ne 'Success') { exit 1 }",
         ])
       }
     }]

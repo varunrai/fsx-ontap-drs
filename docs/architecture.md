@@ -55,12 +55,14 @@ parameter for the instance id is rejected at run time, so the trigger reads its 
 1. refuses to run, changing nothing, unless the instance is in the isolated security group;
 2. removes persistent iSCSI logins inherited from the source and **reboots while isolated** (`exit 3010`; SSM
    re-runs the trigger after the reboot). This step is mandatory ([L-17](validation/evidence.md#l-17));
-3. starts the Automation `<prefix>-AttachLuns` for itself and waits. It exits non-zero unless the Automation
+3. starts the Automation `<prefix>-AttachLuns` for itself and waits (through the AWS SDK, without importing
+   AWSPowerShell; [L-41](validation/evidence.md#l-41)). It exits non-zero unless the Automation
    succeeded, which is how DRS marks the launch action succeeded or failed.
 
 ```
 WaitForSsmOnline
 Prepare        Lambda prepare         mode and plan; drill: clones, recovery: fence and IQN rotation
+Unpack         script                 splits Prepare's response into mode, hostname, plan
 BranchOnMode   noop -> Finalize
 GuestIdentity  guest, Phase=identity  unique IQN, no persistent targets, drill: DNS registration off
 OpenNetwork    Lambda open_network    drill: isolated + drill-iSCSI SG; recovery: production SG
@@ -71,8 +73,11 @@ Finalize       Lambda finalize        containment check and SNS notification
 on failure     NotifyFailure (re-isolates drills) -> FailExecution (DRS marks the action failed)
 ```
 
-All Lambda calls go through one `aws:executeScript` invoker ([invoke_orchestrator.py](../modules/orchestrator/ssm/invoke_orchestrator.py)),
-so a function error always fails the step.
+Lambda steps are `aws:invokeLambdaFunction` steps, so a function error always fails the step. Prepare's response
+comes back as one string; a short `Unpack` step ([unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py))
+splits it into the mode, hostname and plan and builds Finalize's payload. Not `aws:executeScript`: SSM reports that
+step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), which turned a 14 s Prepare into 40 s
+([#162](https://github.com/varunrai/fsx-ontap-drs/issues/162), [L-40](./validation/evidence.md#l-40)).
 
 ### Drill (`prepare`)
 

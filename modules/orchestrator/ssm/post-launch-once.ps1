@@ -10,14 +10,14 @@ function Wait-FsxnTriggerOwner([string]$Marker) {
     Start-Sleep -Seconds 10
   }
   if (-not ($m -and $m.executionId)) { Write-Output 'trigger: another run owns this instance but started no attach within 15 minutes'; exit 1 }
-  Import-Module AWSPowerShell -ErrorAction SilentlyContinue
   Write-Output "trigger: attach $($m.executionId) was started by another run; waiting for it"
+  # #163: Get-FsxnAutomation (ssm-client.ps1) uses the SDK, so this run does not load AWSPowerShell while the attach runs.
   do {
-    $e = Get-SSMAutomationExecution -AutomationExecutionId $m.executionId -Region $m.region
-    if ($e.AutomationExecutionStatus -in 'Pending', 'InProgress', 'Waiting') { Start-Sleep -Seconds 15 }
-  } while ($e.AutomationExecutionStatus -in 'Pending', 'InProgress', 'Waiting')
-  Write-Output "automation $($m.executionId) finished: $($e.AutomationExecutionStatus) $($e.FailureMessage)"
-  if ($e.AutomationExecutionStatus -ne 'Success') { exit 1 }
+    $e = Get-FsxnAutomation -ExecutionId $m.executionId -Region $m.region
+    if ($e.Status -in 'Pending', 'InProgress', 'Waiting') { Start-Sleep -Seconds 15 }
+  } while ($e.Status -in 'Pending', 'InProgress', 'Waiting')
+  Write-Output "automation $($m.executionId) finished: $($e.Status) $($e.FailureMessage)"
+  if ($e.Status -ne 'Success') { exit 1 }
   exit 0
 }
 $onceHdr = @{}
