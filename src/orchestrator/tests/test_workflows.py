@@ -18,6 +18,37 @@ PROD_IQN = "iqn.1991-05.com.microsoft:app01"
 HOST_PARAM = "/drs-fsxn/host/APP01"
 
 
+class HelperTests(unittest.TestCase):
+    def test_instance_id_round_trips_through_the_drill_tag(self):
+        self.assertEqual(logic.instance_id_from_tag(logic.drill_tag(DR)), DR)
+
+    def test_validate_instance_id_rejects_garbage(self):
+        logic.validate_instance_id(DR)
+        for bad in (None, "", "vol-0123456789abcdef0", "i-xyz"):
+            with self.assertRaises(ValueError):
+                logic.validate_instance_id(bad)
+
+    def test_clone_name_is_capped_at_the_ontap_limit(self):
+        self.assertEqual(len(logic.clone_name(DR, "v" * 300)), logic.MAX_VOLUME_NAME_LENGTH)
+
+    def test_config_empty_numbers_fall_back_to_defaults(self):
+        cfg = Config.from_env({"SVM_NAME": "svm1", "DRILL_TTL_HOURS": "", "SESSION_RECHECK_SECONDS": "",
+                               "QOS_MAX_IOPS": "500"})
+        self.assertEqual((cfg.drill_ttl_hours, cfg.session_recheck_seconds, cfg.qos_max_iops), (72, 5, 500))
+
+    def test_register_source_rejects_unknown_settings_before_touching_ontap(self):
+        orch, ontap, _ = build(drill=True)
+        with self.assertRaises(ValueError):
+            orch.register_source("app01", DR, settings={"nope": 1})
+        self.assertEqual(ontap.calls, [])
+
+    def test_noop_prepare_has_the_same_response_shape(self):
+        orch, _, aws = build(drill=True)
+        aws.jobs[aws.ri[DR]["jobID"]]["initiatedBy"] = "DIAGNOSTIC"
+        aws.ri[DR]["isDrill"] = False
+        self.assertIn("notes", orch.prepare(DR))
+
+
 class DecideModeTests(unittest.TestCase):
     def test_drill(self):
         self.assertEqual(logic.decide_mode(True, "START_DRILL")[0], "drill")

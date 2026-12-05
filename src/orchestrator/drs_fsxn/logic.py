@@ -16,6 +16,13 @@ DRILL_MARKER = "drs-fsxn-drill"
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
+# EC2 instance states, as the orchestrator groups them.
+GONE_STATES = ("terminated", "not-found")
+STOPPED_STATES = ("stopped", "shutting-down", "terminated", "not-found")  # cannot carry I/O any more
+GOING_DOWN_STATES = ("stopping", "stopped", "shutting-down", "terminated")
+
+MAX_VOLUME_NAME_LENGTH = 203  # ONTAP limit for a volume name
+
 
 class FailClosed(Exception):
     """Raised when it is not provably safe to continue. Production must not be touched."""
@@ -43,18 +50,11 @@ def decide_mode(is_drill, initiated_by, override="auto"):
                 f"cannot determine launch type (isDrill={is_drill}, initiatedBy={initiated_by}); "
                 "re-run with an explicit mode override after manual verification"
             )
-        if override != "auto":
-            allowed = None  # None: the present signal does not constrain the override
-            if is_drill is True or initiated_by == "START_DRILL":
-                allowed = DRILL
-            elif is_drill is False or initiated_by in RECOVERY_INITIATORS:
-                allowed = RECOVERY
-            elif initiated_by == "DIAGNOSTIC":
-                allowed = NOOP  # neither a drill nor a recovery override is acceptable
-            if allowed is not None and override != allowed:
-                raise FailClosed(
-                    f"override '{override}' contradicts the available DRS signal "
-                    f"(isDrill={is_drill}, initiatedBy={initiated_by})")
+        allowed = _mode_allowed_by_signals(is_drill, initiated_by)
+        if allowed is not None and override != allowed:
+            raise FailClosed(
+                f"override '{override}' contradicts the available DRS signal "
+                f"(isDrill={is_drill}, initiatedBy={initiated_by})")
         return override, f"operator override '{override}' (DRS signals unavailable)"
 
     if initiated_by == "DIAGNOSTIC":
@@ -71,10 +71,26 @@ def decide_mode(is_drill, initiated_by, override="auto"):
     return detected, f"isDrill={is_drill}, initiatedBy={initiated_by}"
 
 
+def _mode_allowed_by_signals(is_drill, initiated_by):
+    """The one mode a partial DRS signal permits, or None when the signal present does not constrain it."""
+    if is_drill is True or initiated_by == "START_DRILL":
+        return DRILL
+    if is_drill is False or initiated_by in RECOVERY_INITIATORS:
+        return RECOVERY
+    if initiated_by == "DIAGNOSTIC":
+        return NOOP  # neither a drill nor a recovery override is acceptable
+    return None
+
+
 # ---------------------------------------------------------------- naming
-def _instance_suffix(instance_id):
+def validate_instance_id(instance_id):
+    """Raise ValueError unless this is an EC2 instance id."""
     if not re.fullmatch(r"i-[0-9a-f]{8,17}", instance_id or ""):
         raise ValueError(f"invalid EC2 instance id '{instance_id}'")
+
+
+def _instance_suffix(instance_id):
+    validate_instance_id(instance_id)
     return instance_id[2:]
 
 
@@ -83,8 +99,13 @@ def drill_tag(instance_id):
     return DRILL_PREFIX + _instance_suffix(instance_id)
 
 
+def instance_id_from_tag(tag):
+    """Inverse of drill_tag: the instance id a drill igroup/snapshot name stands for."""
+    return "i-" + tag[len(DRILL_PREFIX):]
+
+
 def clone_name(instance_id, parent_volume):
-    return f"{drill_tag(instance_id)}_{parent_volume}"[:203]
+    return f"{drill_tag(instance_id)}_{parent_volume}"[:MAX_VOLUME_NAME_LENGTH]
 
 
 def drill_iqn(instance_id):
@@ -113,6 +134,11 @@ def parse_drill_comment(comment):
     if not comment or DRILL_MARKER not in comment:
         return None
     return dict(re.findall(r"(\w+)=(\S+)", comment))
+
+
+def lun_volume(lun):
+    """Name of the volume a LUN record lives in."""
+    return lun["location"]["volume"]["name"]
 
 
 # ---------------------------------------------------------------- guards

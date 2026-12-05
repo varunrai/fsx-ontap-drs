@@ -5,6 +5,8 @@ import time
 
 from .logic import FailClosed
 
+SNS_SUBJECT_MAX = 100
+
 
 class AwsAdapter:
     def __init__(self, session=None, sleep=time.sleep):
@@ -116,4 +118,4 @@ class AwsAdapter:
 
     def notify(self, topic_arn, subject, message):
         if topic_arn:
-            self.sns.publish(TopicArn=topic_arn, Subject=subject[:100], Message=message)
+            self.sns.publish(TopicArn=topic_arn, Subject=subject[:SNS_SUBJECT_MAX], Message=message)
