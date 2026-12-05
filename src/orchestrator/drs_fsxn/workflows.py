@@ -238,14 +238,7 @@ class Orchestrator:
                 self.ontap.set_volume_qos(self.ontap.volume(svm, cname)["uuid"], self.cfg.qos_policy)
             clones[v] = cname
 
-        ig = self.ontap.igroup(svm, tag)
-        if not ig:
-            self.ontap.create_igroup(svm, tag, [iqn])
-        elif {i["name"] for i in ig.get("initiators", [])} != {iqn}:
-            raise FailClosed(f"drill igroup {tag} has unexpected initiators")
-        others = [g["name"] for g in self.ontap.igroups_with_initiator(svm, iqn) if g["name"] != tag]
-        if others:
-            raise FailClosed(f"drill IQN {iqn} present in non-drill igroups {others}")
+        self._ensure_drill_igroup(tag, iqn)
 
         disks = []
         for lun in luns:
@@ -262,101 +255,145 @@ class Orchestrator:
         self.aws.tag_instance(iid, {"drs-fsxn:mode": "drill", "drs-fsxn:host": ctx["host"]})
         return self._plan(ctx, DRILL, iqn, disks, {"snapshot": snap, "clones": sorted(clones.values())})
 
+    def _ensure_drill_igroup(self, tag, iqn):
+        svm = self.cfg.svm
+        ig = self.ontap.igroup(svm, tag)
+        if not ig:
+            self.ontap.create_igroup(svm, tag, [iqn])
+        elif self._members(ig) != {iqn}:
+            raise FailClosed(f"drill igroup {tag} has unexpected initiators")
+        others = [g["name"] for g in self.ontap.igroups_with_initiator(svm, iqn) if g["name"] != tag]
+        if others:
+            raise FailClosed(f"drill IQN {iqn} present in non-drill igroups {others}")
+
     def _drill_snapshot(self, ctx, volumes, selection):
+        """Name of the snapshot every parent volume has for this drill: an existing one at the DRS point in time,
+        else a drill snapshot (created here when missing)."""
         svm, iid, rec = self.cfg.svm, ctx["instance_id"], ctx["rec"]
         vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
         pit = ctx["ri"].get("pointInTimeSnapshotDateTime")
         if selection == "matchDrsPit" and pit:
-            if len(volumes) > 1 and not rec.get("allowInconsistentSnapshots"):
-                # Scheduled snapshots of different volumes are not taken atomically (G-09).
-                self._note("G-12: matchDrsPit ignored for multi-volume host; using a new CG snapshot")
-            else:
-                by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
-                name = logic.pick_snapshot_for_pit(by_vol, pit)
-                if name:
-                    self._note(f"G-12: using existing snapshot {name} (<= DRS PIT {pit})")
-                    return name
-                self._note(f"G-12: no snapshot <= DRS PIT {pit}; creating a new one")
+            existing = self._snapshot_at_pit(rec, vol_objs, pit)
+            if existing:
+                return existing
 
         name = logic.drill_tag(iid)
-
-        def exists(v):
-            return any(s["name"] == name for s in self.ontap.snapshots(vol_objs[v]["uuid"], name))
-
-        if all(exists(v) for v in volumes):
+        if all(self._has_snapshot(vol_objs[v], name) for v in volumes):
             return name
         if len(volumes) > 1:
-            cg_name = rec.get("consistencyGroup")
-            if cg_name:
-                cg = self.ontap.cg(svm, cg_name)
-                if not cg:
-                    raise FailClosed(f"consistency group {cg_name} not found")
-                self.ontap.create_cg_snapshot(cg["uuid"], name, logic.DRILL_MARKER)
-                self._note(f"G-09: CG snapshot {cg_name}@{name}")
-                return name
-            if not rec.get("allowInconsistentSnapshots"):
-                raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
-            self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
+            if rec.get("consistencyGroup"):
+                return self._create_cg_snapshot(rec["consistencyGroup"], name)
+            self._require_inconsistent_snapshots_allowed(rec, volumes)
         for v in volumes:
-            if not exists(v):
+            if not self._has_snapshot(vol_objs[v], name):
                 self.ontap.create_snapshot(vol_objs[v]["uuid"], name, logic.DRILL_MARKER)
         return name
 
+    def _snapshot_at_pit(self, rec, vol_objs, pit):
+        """G-12: newest existing snapshot at or before the DRS point in time, or None (a new one is created)."""
+        if len(vol_objs) > 1 and not rec.get("allowInconsistentSnapshots"):
+            # Scheduled snapshots of different volumes are not taken atomically (G-09).
+            self._note("G-12: matchDrsPit ignored for multi-volume host; using a new CG snapshot")
+            return None
+        by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
+        name = logic.pick_snapshot_for_pit(by_vol, pit)
+        if name:
+            self._note(f"G-12: using existing snapshot {name} (<= DRS PIT {pit})")
+        else:
+            self._note(f"G-12: no snapshot <= DRS PIT {pit}; creating a new one")
+        return name
+
+    def _has_snapshot(self, volume, name):
+        return any(s["name"] == name for s in self.ontap.snapshots(volume["uuid"], name))
+
+    def _create_cg_snapshot(self, cg_name, name):
+        cg = self.ontap.cg(self.cfg.svm, cg_name)
+        if not cg:
+            raise FailClosed(f"consistency group {cg_name} not found")
+        self.ontap.create_cg_snapshot(cg["uuid"], name, logic.DRILL_MARKER)
+        self._note(f"G-09: CG snapshot {cg_name}@{name}")
+        return name
+
+    def _require_inconsistent_snapshots_allowed(self, rec, volumes):
+        if not rec.get("allowInconsistentSnapshots"):
+            raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
+        self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
+
     # -------------------------------------------------------------- recovery
     def _prepare_recovery(self, ctx, allow_fence_stop):
-        iid, svm, host, rec = ctx["instance_id"], self.cfg.svm, ctx["host"], ctx["rec"]
+        iid, host, rec = ctx["instance_id"], ctx["host"], ctx["rec"]
         new_iqn = logic.recovery_iqn(host, iid)
 
         if rec.get("instanceId") == iid and rec.get("iqn") == new_iqn:
             self._note("recovery already prepared for this instance (retry)")
             luns = self._prod_luns(new_iqn)
         else:
-            old_iqn = rec["iqn"]
-            old_instance = rec.get("instanceId") or ctx["hints"].get("awsInstanceID")
-            if old_instance == iid:
-                raise FailClosed("host record points to this instance with a different IQN")
-            luns = self._prod_luns(old_iqn, new_iqn)
-            names = sorted({lun["igroup"] for lun in luns})
-            for name in names:  # I-5: one host per IQN, no shared igroups; checked before any change
-                members = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
-                extra = members - {old_iqn, new_iqn}
-                if extra:
-                    raise FailClosed(f"igroup {name} holds unexpected initiator(s) {sorted(extra)}; "
-                                     "refusing to rotate (possible concurrent recovery); nothing was changed")
-            self._fence_old_source(old_instance, old_iqn, allow_fence_stop)
-            for name in names:
-                g = self.ontap.igroup(svm, name)
-                members = {i["name"] for i in g.get("initiators", [])}
-                if members - {old_iqn, new_iqn}:
-                    raise FailClosed(f"igroup {name} holds unexpected initiator(s) "
-                                     f"{sorted(members - {old_iqn, new_iqn})}; refusing to rotate "
-                                     "(possible concurrent recovery)")
-                if new_iqn not in members:
-                    self.ontap.add_igroup_initiator(g["uuid"], new_iqn)
-                    # No atomic compare-and-set in ONTAP REST: re-read after our add. A foreign initiator
-                    # now means a concurrent recovery. Undo our add, keep the old IQN, fail closed (#52b).
-                    now = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
-                    if now - {old_iqn, new_iqn}:
-                        self.ontap.remove_igroup_initiator(g["uuid"], new_iqn)
-                        raise FailClosed(f"igroup {name} gained initiator(s) {sorted(now - {old_iqn, new_iqn})} "
-                                         "during rotation (concurrent recovery); rolled back, old IQN kept")
-                if old_iqn in members:
-                    self.ontap.remove_igroup_initiator(g["uuid"], old_iqn)
-                self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
-            for name in names:
-                final = {i["name"] for i in (self.ontap.igroup(svm, name) or {}).get("initiators", [])}
-                if final != {new_iqn}:
-                    raise FailClosed(f"igroup {name} initiators after rotation are {sorted(final)}, "
-                                     f"expected only {new_iqn}")
-            self.aws.put_param(self.cfg.host_param(host), json.dumps(
-                {**rec, "iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
-                 "previousIqn": old_iqn, "recoveredAt": int(self.clock())}))
-            self._clear_old_sessions(host, old_instance, old_iqn)
+            luns = self._rotate_iqn(ctx, new_iqn, allow_fence_stop)
 
         self.aws.tag_instance(iid, {"drs-fsxn:mode": "recovery", "drs-fsxn:host": host})
         disks = [{"serial": lun["serial_number"], "sourceSerial": lun["serial_number"], "lun": lun["name"]}
                  for lun in luns]
         return self._plan(ctx, RECOVERY, new_iqn, disks)
+
+    def _rotate_iqn(self, ctx, new_iqn, allow_fence_stop):
+        """Fence the old source, then swap the production IQN for new_iqn in every igroup. Returns the LUNs."""
+        iid, host, rec = ctx["instance_id"], ctx["host"], ctx["rec"]
+        old_iqn = rec["iqn"]
+        old_instance = rec.get("instanceId") or ctx["hints"].get("awsInstanceID")
+        if old_instance == iid:
+            raise FailClosed("host record points to this instance with a different IQN")
+        luns = self._prod_luns(old_iqn, new_iqn)
+        names = sorted({lun["igroup"] for lun in luns})
+        for name in names:  # I-5: one host per IQN, no shared igroups; checked before any change
+            self._assert_only_our_initiators(name, self._igroup_members(name), old_iqn, new_iqn,
+                                             "; nothing was changed")
+        self._fence_old_source(old_instance, old_iqn, allow_fence_stop)
+        for name in names:
+            self._rotate_igroup(name, old_iqn, new_iqn)
+        for name in names:
+            final = self._igroup_members(name)
+            if final != {new_iqn}:
+                raise FailClosed(f"igroup {name} initiators after rotation are {sorted(final)}, "
+                                 f"expected only {new_iqn}")
+        self.aws.put_param(self.cfg.host_param(host), json.dumps(
+            {**rec, "iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
+             "previousIqn": old_iqn, "recoveredAt": int(self.clock())}))
+        self._clear_old_sessions(host, old_instance, old_iqn)
+        return luns
+
+    def _igroup_members(self, name):
+        return self._members(self.ontap.igroup(self.cfg.svm, name))
+
+    @staticmethod
+    def _members(igroup):
+        return {i["name"] for i in (igroup or {}).get("initiators", [])}
+
+    @staticmethod
+    def _assert_only_our_initiators(name, members, old_iqn, new_iqn, suffix=""):
+        extra = members - {old_iqn, new_iqn}
+        if extra:
+            raise FailClosed(f"igroup {name} holds unexpected initiator(s) {sorted(extra)}; "
+                             f"refusing to rotate (possible concurrent recovery){suffix}")
+
+    def _rotate_igroup(self, name, old_iqn, new_iqn):
+        g = self.ontap.igroup(self.cfg.svm, name)
+        if not g:
+            raise FailClosed(f"igroup {name} disappeared during rotation")
+        members = self._members(g)
+        # Checked again right before the change: it can differ from the check made before the fence.
+        self._assert_only_our_initiators(name, members, old_iqn, new_iqn)
+        if new_iqn not in members:
+            self.ontap.add_igroup_initiator(g["uuid"], new_iqn)
+            # No atomic compare-and-set in ONTAP REST: re-read after our add. A foreign initiator
+            # now means a concurrent recovery. Undo our add, keep the old IQN, fail closed (#52b).
+            now = self._igroup_members(name)
+            if now - {old_iqn, new_iqn}:
+                self.ontap.remove_igroup_initiator(g["uuid"], new_iqn)
+                raise FailClosed(f"igroup {name} gained initiator(s) {sorted(now - {old_iqn, new_iqn})} "
+                                 "during rotation (concurrent recovery); rolled back, old IQN kept")
+        if old_iqn in members:
+            self.ontap.remove_igroup_initiator(g["uuid"], old_iqn)
+        self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
 
     def _fence_aws(self, operation, instance, fn, *args, **kwargs):
         """Run an AWS call that the fencing decision depends on; an AWS API error fails closed."""
@@ -572,11 +609,7 @@ class Orchestrator:
             logic.assert_drill_owned_volume(vol, instance_id)
 
         for vol in clones:
-            for lun in self.ontap.luns(svm, **{"location.volume.name": vol["name"]}):
-                for mp in self.ontap.lun_maps(svm, **{"lun.name": lun["name"]}):
-                    if mp["igroup"]["name"] != tag:
-                        raise logic.SafetyError(f"clone LUN {lun['name']} mapped to foreign igroup")
-                    self.ontap.unmap_lun(mp["lun"]["uuid"], mp["igroup"]["uuid"])
+            self._unmap_clone_luns(vol, tag)
         if ig:
             self.ontap.delete_igroup(ig["uuid"])
             removed.append(f"igroup:{tag}")
@@ -588,6 +621,15 @@ class Orchestrator:
         removed += self._delete_drill_snapshots(tag, sorted(filter(None, parents)))
         self._note(f"teardown {instance_id}: {removed}")
         return {"instanceId": instance_id, "removed": removed}
+
+    def _unmap_clone_luns(self, vol, tag):
+        """Unmap every LUN of a drill clone; a map to any igroup but the drill's own stops the teardown."""
+        svm = self.cfg.svm
+        for lun in self.ontap.luns(svm, **{"location.volume.name": vol["name"]}):
+            for mp in self.ontap.lun_maps(svm, **{"lun.name": lun["name"]}):
+                if mp["igroup"]["name"] != tag:
+                    raise logic.SafetyError(f"clone LUN {lun['name']} mapped to foreign igroup")
+                self.ontap.unmap_lun(mp["lun"]["uuid"], mp["igroup"]["uuid"])
 
     def _delete_drill_snapshots(self, tag, parent_volumes):
         """Delete snapshot `tag` (ours only) from the parents; CG-owned snapshots via the CG API."""
