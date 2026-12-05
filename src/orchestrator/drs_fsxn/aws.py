@@ -3,12 +3,17 @@
 import json
 import time
 
+from .logic import FailClosed
+
 
 class AwsAdapter:
-    def __init__(self, session=None):
-        import boto3  # imported lazily so unit tests do not need boto3
+    def __init__(self, session=None, sleep=time.sleep):
+        if session is None:
+            import boto3  # imported lazily so unit tests do not need boto3
 
-        s = session or boto3.session.Session()
+            session = boto3.session.Session()
+        s = session
+        self._sleep = sleep
         self.drs = s.client("drs")
         self.ec2 = s.client("ec2")
         self.ssm = s.client("ssm")
@@ -18,13 +23,14 @@ class AwsAdapter:
     # ------------------------------------------------------------------ DRS
     def recovery_instance(self, instance_id, attempts=4, delay=15):
         """Post-launch actions start after DRS registered the instance; retry briefly for eventual consistency."""
-        for _ in range(attempts):
+        for attempt in range(attempts):
             items = self.drs.describe_recovery_instances(
                 filters={"recoveryInstanceIDs": [instance_id]}
             ).get("items", [])
             if items:
                 return items[0]
-            time.sleep(delay)
+            if attempt < attempts - 1:  # no point waiting after the last look
+                self._sleep(delay)
         return None
 
     def job(self, job_id):
@@ -41,12 +47,11 @@ class AwsAdapter:
 
     # ------------------------------------------------------------------ EC2
     def instance(self, instance_id):
-        from botocore.exceptions import ClientError
-
         try:
             r = self.ec2.describe_instances(InstanceIds=[instance_id])
-        except ClientError as e:
-            if "InvalidInstanceID" in e.response["Error"]["Code"]:
+        except Exception as e:  # botocore ClientError, duck-typed so botocore is not needed to import this module
+            code = ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code", "")
+            if "InvalidInstanceID" in code:
                 return None
             raise
         for res in r.get("Reservations", []):
@@ -70,8 +75,12 @@ class AwsAdapter:
 
     def set_security_groups(self, instance_id, group_ids):
         inst = self.instance(instance_id)
-        eni = next(n["NetworkInterfaceId"] for n in inst["NetworkInterfaces"]
-                   if n.get("Attachment", {}).get("DeviceIndex") == 0)
+        if not inst:
+            raise FailClosed(f"cannot set security groups: {instance_id} not found")
+        eni = next((n["NetworkInterfaceId"] for n in inst.get("NetworkInterfaces", [])
+                    if n.get("Attachment", {}).get("DeviceIndex") == 0), None)
+        if not eni:
+            raise FailClosed(f"cannot set security groups: {instance_id} has no primary network interface")
         self.ec2.modify_network_interface_attribute(NetworkInterfaceId=eni, Groups=list(group_ids))
 
     def tag_instance(self, instance_id, tags):

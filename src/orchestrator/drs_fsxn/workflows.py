@@ -127,14 +127,20 @@ class Orchestrator:
     def _expected_iqn(self, mode, host, instance_id):
         return logic.drill_iqn(instance_id) if mode == DRILL else logic.recovery_iqn(host, instance_id)
 
-    def _assert_no_unexpected_sessions(self, instance_id, expected_iqn):
-        """G-01 detective control. With the isolated launch SG this should never trigger."""
+    def _instance_sessions(self, instance_id, expected_iqn):
+        """G-01 detective control, one ONTAP read: the instance's iSCSI sessions, FailClosed if any uses another
+        IQN than the one assigned. With the isolated launch SG this should never trigger."""
         ips = self.aws.instance_private_ips(instance_id)
-        hits = logic.unexpected_sessions(self.ontap.iscsi_sessions(self.cfg.svm), ips, [expected_iqn])
+        sessions = logic.sessions_from_ips(self.ontap.iscsi_sessions(self.cfg.svm), ips)
+        hits = logic.unexpected_sessions(sessions, ips, [expected_iqn])
         if hits:
             names = sorted({(h.get("initiator") or {}).get("name") for h in hits})
             raise FailClosed(f"G-01 VIOLATION: {instance_id} ({ips}) has iSCSI sessions as {names}, "
                              f"expected only {expected_iqn}")
+        return sessions
+
+    def _assert_no_unexpected_sessions(self, instance_id, expected_iqn):
+        self._instance_sessions(instance_id, expected_iqn)
 
     # =============================================================== prepare
     def prepare(self, instance_id, mode_override="auto", allow_fence_stop=None, snapshot_selection=None):
@@ -476,13 +482,11 @@ class Orchestrator:
         host, _, _ = self._host_of(ri)
         expected = self._expected_iqn(mode, host, instance_id)
         try:
-            self._assert_no_unexpected_sessions(instance_id, expected)
+            ok = self._instance_sessions(instance_id, expected)
         except FailClosed as e:
             self._isolate(instance_id, str(e))
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN CONTAINED {instance_id}", str(e))
             raise
-        ips = self.aws.instance_private_ips(instance_id)
-        ok = [s for s in logic.sessions_from_ips(self.ontap.iscsi_sessions(self.cfg.svm), ips)]
         if not ok:
             raise FailClosed(f"{instance_id} has no iSCSI session as {expected}")
         return {"mode": mode, "sessions": len(ok), "iqn": expected}
@@ -587,35 +591,47 @@ class Orchestrator:
         return removed
 
     def sweep(self):
-        report = {"tornDown": [], "expiredRunning": []}
+        """Scheduled cleanup. One failing drill is recorded in report["errors"]; it never stops the others."""
+        report = {"tornDown": [], "expiredRunning": [], "orphanSnapshots": [], "errors": []}
         seen = {}
         for vol in self.ontap.volumes(self.cfg.svm, f"{logic.DRILL_PREFIX}*"):
             meta = logic.parse_drill_comment(vol.get("comment"))
             if meta and "instance" in meta:
                 seen.setdefault(meta["instance"], meta)
         for iid, meta in seen.items():
-            state = self.aws.instance_state(iid)
-            if state in ("terminated", "not-found"):
-                self.teardown(iid)
-                report["tornDown"].append(iid)
-            elif int(meta.get("expires", "0")) < self.clock():
-                report["expiredRunning"].append(iid)
+            self._sweep_step(report, iid, self._sweep_drill, iid, meta, report)
         # Orphaned drill snapshots (clones already gone, snapshot deletion failed earlier).
-        report["orphanSnapshots"] = []
         for vol in self.ontap.volumes(self.cfg.svm, "*"):
-            if vol["name"].startswith(logic.DRILL_PREFIX):
-                continue
-            for s in self.ontap.snapshots(vol["uuid"], f"{logic.DRILL_PREFIX}*"):
-                iid = "i-" + s["name"][len(logic.DRILL_PREFIX):]
-                if logic.DRILL_MARKER not in (s.get("comment") or "") or iid in seen:
-                    continue
-                if self.ontap.volumes(self.cfg.svm, f"{s['name']}_*"):
-                    continue  # clones still exist; their teardown owns the snapshot
-                if self.aws.instance_state(iid) in ("terminated", "not-found"):
-                    report["orphanSnapshots"] += self._delete_drill_snapshots(s["name"], [vol["name"]])
-        if report["expiredRunning"]:
-            self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: expired drills still running", json.dumps(report))
+            if not vol["name"].startswith(logic.DRILL_PREFIX):
+                self._sweep_step(report, vol["name"], self._sweep_orphan_snapshots, vol, seen, report)
+        if report["expiredRunning"] or report["errors"]:
+            self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: drill sweep needs attention", json.dumps(report))
         return report
+
+    def _sweep_step(self, report, subject, fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001 - keep sweeping; the failure is reported, not swallowed
+            self._note(f"sweep: {subject} failed ({type(e).__name__}: {e})")
+            report["errors"].append({"subject": subject, "error": f"{type(e).__name__}: {e}"})
+
+    def _sweep_drill(self, iid, meta, report):
+        state = self.aws.instance_state(iid)
+        if state in ("terminated", "not-found"):
+            self.teardown(iid)
+            report["tornDown"].append(iid)
+        elif int(meta.get("expires", "0")) < self.clock():
+            report["expiredRunning"].append(iid)
+
+    def _sweep_orphan_snapshots(self, vol, seen, report):
+        for s in self.ontap.snapshots(vol["uuid"], f"{logic.DRILL_PREFIX}*"):
+            iid = "i-" + s["name"][len(logic.DRILL_PREFIX):]
+            if logic.DRILL_MARKER not in (s.get("comment") or "") or iid in seen:
+                continue
+            if self.ontap.volumes(self.cfg.svm, f"{s['name']}_*"):
+                continue  # clones still exist; their teardown owns the snapshot
+            if self.aws.instance_state(iid) in ("terminated", "not-found"):
+                report["orphanSnapshots"] += self._delete_drill_snapshots(s["name"], [vol["name"]])
 
     # ============================================================ onboarding
     def register_source(self, hostname, instance_id, iqn=None, settings=None):
