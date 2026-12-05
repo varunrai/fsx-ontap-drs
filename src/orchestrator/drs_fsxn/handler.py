@@ -26,8 +26,11 @@ import traceback
 from .aws import AwsAdapter
 from .logic import FailClosed, SafetyError
 from .ontap import OntapClient
-from .preflight_facts import gather as gather_preflight_facts
+from .preflight_facts import gather as gather_preflight_facts, parse_request as parse_preflight_request
 from .workflows import Config, Orchestrator
+
+
+LAB_ACTIONS = frozenset({"lab_setup", "lab_cleanup"})
 
 
 def _build():
@@ -46,64 +49,65 @@ def _require_lab_actions(action):
         raise ValueError(f"lab actions are disabled: '{action}' needs ENABLE_LAB_ACTIONS=true (lab deployments only)")
 
 
+def _from_state_change(event):
+    """EventBridge 'EC2 Instance State-change Notification' -> the action event it stands for."""
+    detail = event["detail"]
+    action = "early_trigger" if detail.get("state") == "running" else "teardown"
+    return {"action": action, "instanceId": detail["instance-id"]}
+
+
+def _ontap_get(orch, event):
+    """Read-only diagnostics (GET only), e.g. {"path": "/storage/volumes", "params": {...}}, or a batch:
+    {"requests": [{"path": ..., "params": {...}}, ...]} -> list of responses (status page)."""
+    if "requests" in event:
+        return [orch.ontap.get(r["path"], **r.get("params", {})) for r in event["requests"]]
+    return orch.ontap.get(event["path"], **event.get("params", {}))
+
+
+def _preflight_facts(orch, event):
+    svm, iqn, consistency_group = parse_preflight_request(event)
+    return gather_preflight_facts(orch.ontap, svm or orch.cfg.svm, iqn, consistency_group)
+
+
+def _actions(orch):
+    """action name -> function(event). Built per call because the orchestrator is."""
+    mode = lambda event: event.get("modeOverride", "auto")  # noqa: E731
+    return {
+        "prepare": lambda e: orch.prepare(e["instanceId"], mode_override=mode(e),
+                                          allow_fence_stop=e.get("allowFenceStop"),
+                                          snapshot_selection=e.get("snapshotSelection")),
+        "open_network": lambda e: orch.open_network(e["instanceId"], mode(e)),
+        "verify_sessions": lambda e: orch.verify_sessions(e["instanceId"], mode(e)),
+        "finalize": lambda e: orch.finalize(e["instanceId"], e.get("mode", ""), e.get("hostname", ""),
+                                            e.get("status", "Success"), e.get("detail", "")),
+        "teardown": lambda e: orch.teardown(e["instanceId"]),
+        "early_trigger": lambda e: orch.early_trigger(e["instanceId"]),
+        "sweep": lambda e: orch.sweep(),
+        "register_source": lambda e: orch.register_source(e["hostname"], e["instanceId"], e.get("iqn"),
+                                                          e.get("settings")),
+        "lab_setup": lambda e: orch.lab_setup(e["iqn"], e["igroup"], e["luns"], e.get("consistencyGroup")),
+        "lab_cleanup": lambda e: orch.lab_cleanup(e["consistencyGroup"]),
+        "inspect": lambda e: orch.inspect(e.get("instanceId")),
+        "ontap_get": lambda e: _ontap_get(orch, e),
+        "preflight_facts": lambda e: _preflight_facts(orch, e),
+    }
+
+
 def lambda_handler(event, context):
     print(json.dumps({"event": event}))
     orch = _build()
 
     if event.get("detail-type") == "EC2 Instance State-change Notification":
-        detail = event["detail"]
-        action = "early_trigger" if detail.get("state") == "running" else "teardown"
-        event = {"action": action, "instanceId": detail["instance-id"]}
+        event = _from_state_change(event)
 
     action = event.get("action")
     try:
-        if action == "prepare":
-            return orch.prepare(
-                event["instanceId"],
-                mode_override=event.get("modeOverride", "auto"),
-                allow_fence_stop=event.get("allowFenceStop"),
-                snapshot_selection=event.get("snapshotSelection"),
-            )
-        if action == "open_network":
-            return orch.open_network(event["instanceId"], event.get("modeOverride", "auto"))
-        if action == "verify_sessions":
-            return orch.verify_sessions(event["instanceId"], event.get("modeOverride", "auto"))
-        if action == "finalize":
-            return orch.finalize(event["instanceId"], event.get("mode", ""), event.get("hostname", ""),
-                                 event.get("status", "Success"), event.get("detail", ""))
-        if action == "teardown":
-            return orch.teardown(event["instanceId"])
-        if action == "early_trigger":
-            return orch.early_trigger(event["instanceId"])
-        if action == "sweep":
-            return orch.sweep()
-        if action == "register_source":
-            return orch.register_source(event["hostname"], event["instanceId"], event.get("iqn"),
-                                        event.get("settings"))
-        if action == "lab_setup":
+        handler = _actions(orch).get(action)
+        if handler is None:
+            raise ValueError(f"unknown action '{action}'")
+        if action in LAB_ACTIONS:
             _require_lab_actions(action)
-            return orch.lab_setup(event["iqn"], event["igroup"], event["luns"], event.get("consistencyGroup"))
-        if action == "lab_cleanup":
-            _require_lab_actions(action)
-            return orch.lab_cleanup(event["consistencyGroup"])
-        if action == "inspect":
-            return orch.inspect(event.get("instanceId"))
-        if action == "ontap_get":
-            # Read-only diagnostics (GET only), e.g. {"path": "/storage/volumes", "params": {...}}, or a batch:
-            # {"requests": [{"path": ..., "params": {...}}, ...]} -> list of responses (status page).
-            if "requests" in event:
-                return [orch.ontap.get(r["path"], **r.get("params", {})) for r in event["requests"]]
-            return orch.ontap.get(event["path"], **event.get("params", {}))
-        if action == "preflight_facts":
-            iqn = event.get("iqn")
-            if not isinstance(iqn, str) or not iqn.strip():
-                raise ValueError("preflight_facts needs a non-empty 'iqn'")
-            for field in ("svm", "consistencyGroup"):
-                if event.get(field) is not None and not isinstance(event[field], str):
-                    raise ValueError(f"preflight_facts: '{field}' must be a string")
-            return gather_preflight_facts(orch.ontap, event.get("svm") or orch.cfg.svm, iqn,
-                                          event.get("consistencyGroup") or None)
-        raise ValueError(f"unknown action '{action}'")
+        return handler(event)
     except (FailClosed, SafetyError) as e:
         orch.aws.notify(orch.cfg.sns_topic, f"DRS-FSxN {action} FAILED CLOSED", f"{e}\n\n{traceback.format_exc()}")
         raise

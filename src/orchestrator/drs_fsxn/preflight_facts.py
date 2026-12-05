@@ -86,6 +86,17 @@ def lif_ips(resp):
     return good, dropped
 
 
+def parse_request(event):
+    """(svm or None, iqn, consistency group or None) from a preflight_facts event; ValueError when malformed."""
+    iqn = event.get("iqn")
+    if not isinstance(iqn, str) or not iqn.strip():
+        raise ValueError("preflight_facts needs a non-empty 'iqn'")
+    for field in ("svm", "consistencyGroup"):
+        if event.get(field) is not None and not isinstance(event[field], str):
+            raise ValueError(f"preflight_facts: '{field}' must be a string")
+    return event.get("svm") or None, iqn, event.get("consistencyGroup") or None
+
+
 def _scope(params, svm):
     return {**params, "svm.name": svm} if svm else params
 
