@@ -33,14 +33,16 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
   groups) and are refused unless the module input `enable_lab_actions` is `true` (Lambda environment variable
   `ENABLE_LAB_ACTIONS`). It defaults to `false`; only `examples/lab` sets it. Leave it `false` everywhere else.
 - **Post-launch trigger guard**: the `PostLaunchTrigger` SSM document refuses (exit 1, no changes) unless the
-  instance is in the module's isolated security group, read from instance metadata. Its behaviour on real
-  DRS recovery instances has not been verified in a lab run yet.
+  instance is in the module's isolated security group, read from instance metadata. It passed on real DRS drills
+  and recoveries; no live test has tried to make it refuse ([F-10](docs/validation/evidence.md#f-10)).
 - **Instance metadata**: `scripts/configure-drs.sh` sets IMDSv2 (`HttpTokens: required`) in the DR launch template.
-- **The status page** binds to `127.0.0.1` only and is read-only.
+- **The local status page** binds to `127.0.0.1` only and is read-only. The optional hosted page (off by default)
+  has **no authentication yet**: anyone with its URL can read the redacted data, so enable it only on a lab or test
+  account ([docs/status-page.md](docs/status-page.md#hosted-status-page-optional-off-by-default)).
 
 ## Known hardening items still open
 
-These are not implemented in v0.1.0 and are tracked as GitHub issues, many labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity):
+These are not implemented yet and are tracked as GitHub issues, many labelled [`security`](https://github.com/varunrai/fsx-ontap-drs/issues?q=is%3Aissue+label%3Asecurity):
 
 - CHAP for production iSCSI initiators, so ONTAP rejects a login that uses a production IQN without the secret ([#22](https://github.com/varunrai/fsx-ontap-drs/issues/22)).
 - A narrower ONTAP role for the orchestrator ([#83](https://github.com/varunrai/fsx-ontap-drs/issues/83)). Custom roles cannot be created on FSx for ONTAP and the built-in

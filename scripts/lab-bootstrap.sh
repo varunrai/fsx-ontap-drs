@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lab bootstrap of one lab source after `terraform apply` (lab-up.sh runs it once per source, in parallel):
-#   wait for hostname -> MPIO (2 passes) -> LUNs/igroup/CG on FSxN -> iSCSI login -> format lab disks
+#   wait for hostname -> MPIO (up to 3 passes) -> LUNs/igroup/CG on FSxN -> iSCSI login -> format lab disks
 #   -> marker data for drill/recovery verification. The host record is written by onboard.sh.
 # Usage: lab-bootstrap.sh [--host <HOST>]   (default: the primary source, Terraform output source_hostname)
 # Names per host (hyphens become underscores in ONTAP names): volumes <host>_data / <host>_log, igroup ig_<host>,

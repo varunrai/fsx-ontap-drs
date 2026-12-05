@@ -109,9 +109,11 @@ source server with the same `onboard.sh`.
 
 - **Validated in a lab.** Drills, a real recovery including a network partition with the old source still
   running, failback, iSCSI path loss and FSxN HA failover under I/O, in two AWS accounts.
-- **Re-validated after the refactor (2026-11).** Two live runs on the refactored repository: `lab-up`, `onboard`
-  (idempotent rerun), a drill, a real recovery (fencing the old source) and a clean `lab-down`. The first run
-  found defects, which were fixed and confirmed in the second.
+- **Re-validated after the refactor (2026-11).** Live runs on the refactored repository: `lab-up`, `onboard`
+  (idempotent rerun), a drill, a real recovery (fencing the old source) and a clean `lab-down` (the first run found
+  defects, which were fixed and confirmed in the second), then the hosted status page, the ONTAP roles and the
+  scoped IAM tags. The later attach-time and fencing changes were measured in further lab runs
+  ([L-37](docs/validation/evidence.md#l-37) to [L-42](docs/validation/evidence.md#l-42)).
   The record, the findings and what was not covered are in
   [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
 - **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
@@ -123,7 +125,8 @@ source server with the same `onboard.sh`.
 
 ## Documents
 
-- [docs/architecture.md](docs/architecture.md): scope, why it works, post-launch workflow, components
+- [docs/architecture.md](docs/architecture.md): scope, why it works, post-launch workflow, components, orchestrator code layout
+- [docs/workflow.md](docs/workflow.md): what Terraform deploys, what each script does, the launch pipeline step by step
 - [docs/safety-model.md](docs/safety-model.md): the control layers and fail-closed rules
 - [docs/onboarding.md](docs/onboarding.md): onboard an existing server
 - [docs/lab-guide.md](docs/lab-guide.md): the end-to-end lab

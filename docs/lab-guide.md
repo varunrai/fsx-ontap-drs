@@ -55,14 +55,14 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
 
 ```bash
 scripts/lab-up.sh --dry-run          # print the stages, call nothing
-scripts/lab-up.sh [--yes] [--region <region>]
+scripts/lab-up.sh [--yes] [--onboard-all] [--boot-login] [--region <region>]
 ```
 
 `lab-up.sh` runs `terraform init`, `terraform apply` (asks for confirmation unless `--yes`),
 `scripts/lab-bootstrap.sh --host <HOST>` for every source in parallel, and `scripts/onboard.sh --cg cg_<host>` for the
 primary source. Additional sources are prepared (MPIO, LUNs, iSCSI, lab disks) but not onboarded: `lab-up.sh` prints
 their `onboard.sh` command so you can run it and watch the onboarding on the status page. `--onboard-all` onboards
-every source. It is resumable: each stage reads the current
+every source, and `--boot-login` onboards with the startup-task login and a reboot check ([onboarding](./onboarding.md#boot-login)). It is resumable: each stage reads the current
 state and changes nothing that is already right, so rerun it after any failure.
 
 Times seen in the lab: Multi-AZ FSxN creation about 45 minutes, MPIO setup about 20 minutes, and the initial DRS
@@ -78,7 +78,7 @@ The test driver is `scripts/drs-test.sh`:
 
 | Command | What it does |
 |---|---|
-| `scripts/drs-test.sh drill` | Start a DRS drill and wait for the launch and the post-launch action. About 28 minutes: DRS conversion about 15, boot about 5, trigger and reboot about 5, attach about 2.5 |
+| `scripts/drs-test.sh drill` | Start a DRS drill and wait for the launch and the post-launch action. About 28 minutes in the first lab runs ([L-29](validation/evidence.md#l-29)): DRS conversion about 15, boot about 5, trigger and reboot about 5, attach about 2.5. That was before the early trigger and boot login, which cut the trigger and reboot part ([L-38](validation/evidence.md#l-38), [L-39](validation/evidence.md#l-39)); DRS's recovery mode sets the rest ([#149](https://github.com/varunrai/fsx-ontap-drs/issues/149)) |
 | `scripts/drs-test.sh inspect [instance]` | iSCSI sessions on the SVM and drill resources |
 | `scripts/drs-test.sh verify <instance>` | Guest view: IQN, sessions, MPIO paths, disks, marker files, guest log |
 | `scripts/drs-test.sh prod-check` | The source is still healthy: sessions, write and read a marker |
