@@ -1,0 +1,63 @@
+"""Orchestrator configuration (environment) and host-name normalisation."""
+
+import os
+from dataclasses import dataclass, field
+
+
+def _ids(value):
+    return [g for g in (value or "").split(",") if g]
+
+
+@dataclass
+class Config:
+    svm: str
+    param_prefix: str = "/drs-fsxn"
+    qos_policy: str = ""
+    qos_max_iops: int = 0
+    qos_max_mbps: int = 0
+    drill_ttl_hours: int = 72
+    isolated_sg_ids: list = field(default_factory=list)
+    drill_sg_ids: list = field(default_factory=list)
+    recovery_sg_ids: list = field(default_factory=list)
+    sns_topic: str = ""
+    # #152: 0 = no wait. ONTAP keeps a stopped host's sessions for about 12 minutes (L-34, #151), so a wait for
+    # them to clear always ran out; the forced initiator removal is the fence. Kept for operators who want it.
+    fence_wait_seconds: int = 0
+    poll_seconds: int = 10
+    # #152: after the old IQN's sessions are shut down, look again this many seconds later (liveness check).
+    session_recheck_seconds: int = 5
+    # #150: Automation started for a DRS launch as soon as the instance runs (empty = early trigger off).
+    early_trigger_document: str = ""
+
+    @classmethod
+    def from_env(cls, env=None):
+        env = env if env is not None else os.environ
+
+        def number(key, default):
+            return int(env.get(key, str(default)) or default)  # an empty value means the default
+
+        return cls(
+            svm=env["SVM_NAME"],
+            param_prefix=env.get("PARAM_PREFIX", "/drs-fsxn").rstrip("/"),
+            qos_policy=env.get("QOS_POLICY_NAME", ""),
+            qos_max_iops=number("QOS_MAX_IOPS", 0),
+            qos_max_mbps=number("QOS_MAX_MBPS", 0),
+            drill_ttl_hours=number("DRILL_TTL_HOURS", 72),
+            isolated_sg_ids=_ids(env.get("ISOLATED_SECURITY_GROUP_IDS")),
+            drill_sg_ids=_ids(env.get("DRILL_SECURITY_GROUP_IDS")),
+            recovery_sg_ids=_ids(env.get("RECOVERY_SECURITY_GROUP_IDS")),
+            sns_topic=env.get("SNS_TOPIC_ARN", ""),
+            fence_wait_seconds=number("FENCE_WAIT_SECONDS", 0),
+            session_recheck_seconds=number("SESSION_RECHECK_SECONDS", 5),
+            early_trigger_document=env.get("EARLY_TRIGGER_DOCUMENT", ""),
+        )
+
+    def host_param(self, host):
+        return f"{self.param_prefix}/host/{host}"
+
+    def disk_report_param(self, instance_id):
+        return f"{self.param_prefix}/disks/{instance_id}"
+
+
+def normalize_host(name):
+    return (name or "").split(".")[0].upper()

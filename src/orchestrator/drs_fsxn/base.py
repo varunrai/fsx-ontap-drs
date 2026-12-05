@@ -1,0 +1,101 @@
+"""Shared state and helpers for the orchestrator workflows (detection, session guard, plan building)."""
+
+import time
+
+from . import logic
+from .logic import DRILL, NOOP, FailClosed
+
+from .config import normalize_host  # noqa: F401
+
+
+class OrchestratorBase:
+    """Dependencies plus the helpers every workflow uses. Workflows are mixins on top of it."""
+
+
+    def __init__(self, cfg, ontap, aws, sleep=time.sleep, clock=time.time):
+        self.cfg, self.ontap, self.aws = cfg, ontap, aws
+        self.sleep, self.clock = sleep, clock
+        self.log = []
+
+    def _note(self, msg):
+        self.log.append(msg)
+        print(msg)
+
+    def _detect(self, instance_id, mode_override="auto"):
+        ri = self.aws.recovery_instance(instance_id)
+        job = self.aws.job((ri or {}).get("jobID"))
+        mode, reason = logic.decide_mode((ri or {}).get("isDrill"), (job or {}).get("initiatedBy"), mode_override)
+        if mode != NOOP and ri is None:
+            raise FailClosed(f"{instance_id} is not a DRS recovery instance")
+        return mode, reason, ri
+
+    def _host_of(self, ri):
+        src = self.aws.source_server(ri["sourceServerID"]) or {}
+        hints = (src.get("sourceProperties") or {}).get("identificationHints") or {}
+        host = normalize_host(hints.get("hostname"))
+        if not host:
+            raise FailClosed(f"no hostname hint for source server {ri['sourceServerID']}")
+        rec = self.aws.get_json_param(self.cfg.host_param(host))
+        if not rec or not rec.get("iqn"):
+            raise FailClosed(f"host {host} is not registered ({self.cfg.host_param(host)})")
+        return host, rec, hints
+
+    def _expected_iqn(self, mode, host, instance_id):
+        return logic.drill_iqn(instance_id) if mode == DRILL else logic.recovery_iqn(host, instance_id)
+
+    def _instance_sessions(self, instance_id, expected_iqn):
+        """G-01 detective control, one ONTAP read: the instance's iSCSI sessions, FailClosed if any uses another
+        IQN than the one assigned. With the isolated launch SG this should never trigger."""
+        ips = self.aws.instance_private_ips(instance_id)
+        sessions = logic.sessions_from_ips(self.ontap.iscsi_sessions(self.cfg.svm), ips)
+        hits = logic.unexpected_sessions(sessions, ips, [expected_iqn])
+        if hits:
+            names = sorted({(h.get("initiator") or {}).get("name") for h in hits})
+            raise FailClosed(f"G-01 VIOLATION: {instance_id} ({ips}) has iSCSI sessions as {names}, "
+                             f"expected only {expected_iqn}")
+        return sessions
+
+    def _assert_no_unexpected_sessions(self, instance_id, expected_iqn):
+        self._instance_sessions(instance_id, expected_iqn)
+
+    def _isolate(self, instance_id, reason):
+        if self.cfg.isolated_sg_ids:
+            self.aws.set_security_groups(instance_id, self.cfg.isolated_sg_ids)
+        self._note(f"CONTAINED {instance_id}: {reason}")
+
+    def _prod_luns(self, *iqns):
+        # Union over all IQNs: a retry after a partial multi-igroup rotation has LUNs under both.
+        luns, seen = [], set()
+        for iqn in iqns:
+            for lun in self.ontap.luns_for_iqn(self.cfg.svm, iqn):
+                key = (lun["name"], lun.get("igroup"))
+                if logic.lun_volume(lun).startswith(logic.DRILL_PREFIX) or key in seen:
+                    continue
+                seen.add(key)
+                luns.append(lun)
+        if luns:
+            return luns
+        raise FailClosed(f"no production LUNs mapped to {list(iqns)}")
+
+    def _plan(self, ctx, mode, iqn, disks, extra=None):
+        rec = ctx["rec"]
+        plan = {
+            "schema": 2, "mode": mode, "instanceId": ctx["instance_id"], "hostname": ctx["host"],
+            "iqn": iqn, "targets": ctx["targets"], "sessionsPerTarget": int(rec.get("sessionsPerTarget", 2)),
+            # status page: the guest publishes its disk letters/usage here after attach
+            "diskReportParam": self.cfg.disk_report_param(ctx["instance_id"]),
+            "disks": disks, "services": rec.get("services", []), "volumes": rec.get("volumes", {}),
+            "disableDnsRegistration": mode == DRILL,
+            # #153: the source logs in from its FsxnBootLogin startup task, so the guest logs in without
+            # persistence and, on a recovery, points the task at the new instance.
+            "bootLogin": bool(rec.get("bootLogin")),
+        }
+        plan.update(extra or {})
+        return plan
+
+    def _igroup_members(self, name):
+        return self._members(self.ontap.igroup(self.cfg.svm, name))
+
+    @staticmethod
+    def _members(igroup):
+        return {i["name"] for i in (igroup or {}).get("initiators", [])}

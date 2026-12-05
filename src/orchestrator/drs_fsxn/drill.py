@@ -1,0 +1,209 @@
+"""Drill workflows: FlexClone preparation, snapshot selection, teardown and the scheduled sweep."""
+
+import json
+
+from . import logic
+from .logic import DRILL, FailClosed
+
+
+class DrillMixin:
+    def _prepare_drill(self, ctx, selection):
+        iid, svm, rec = ctx["instance_id"], self.cfg.svm, ctx["rec"]
+        tag, iqn = logic.drill_tag(iid), logic.drill_iqn(iid)
+        luns = self._prod_luns(rec["iqn"])
+
+        if self.cfg.qos_policy:
+            self.ontap.ensure_qos_policy(svm, self.cfg.qos_policy, self.cfg.qos_max_iops, self.cfg.qos_max_mbps)
+        volumes = sorted({logic.lun_volume(lun) for lun in luns})
+        snap = self._drill_snapshot(ctx, volumes, selection)
+        comment = logic.drill_comment(iid, ctx["job_id"], ctx["host"], self.cfg.drill_ttl_hours, self.clock())
+
+        clones = {}
+        for v in volumes:
+            cname = logic.clone_name(iid, v)
+            if not self.ontap.volume(svm, cname):
+                self.ontap.create_flexclone(svm, cname, v, snap, comment)
+                self._note(f"created FlexClone {cname} from {v}@{snap}")
+            if self.cfg.qos_policy:
+                self.ontap.set_volume_qos(self.ontap.volume(svm, cname)["uuid"], self.cfg.qos_policy)
+            clones[v] = cname
+
+        self._ensure_drill_igroup(tag, iqn)
+
+        disks = []
+        for lun in luns:
+            v = logic.lun_volume(lun)
+            cpath = logic.clone_lun_path(lun["name"], v, clones[v])
+            clun = (self.ontap.luns(svm, name=cpath) or [None])[0]
+            if not clun:
+                raise FailClosed(f"clone LUN {cpath} not found")
+            if not self.ontap.lun_maps(svm, **{"lun.name": cpath, "igroup.name": tag}):
+                self.ontap.map_lun(svm, cpath, tag, lun.get("lunId"))
+            disks.append({"serial": clun["serial_number"], "sourceSerial": lun["serial_number"], "lun": cpath})
+            self._note(f"mapped {cpath} -> {tag}")
+
+        self.aws.tag_instance(iid, {"drs-fsxn:mode": "drill", "drs-fsxn:host": ctx["host"]})
+        return self._plan(ctx, DRILL, iqn, disks, {"snapshot": snap, "clones": sorted(clones.values())})
+
+    def _ensure_drill_igroup(self, tag, iqn):
+        svm = self.cfg.svm
+        ig = self.ontap.igroup(svm, tag)
+        if not ig:
+            self.ontap.create_igroup(svm, tag, [iqn])
+        elif self._members(ig) != {iqn}:
+            raise FailClosed(f"drill igroup {tag} has unexpected initiators")
+        others = [g["name"] for g in self.ontap.igroups_with_initiator(svm, iqn) if g["name"] != tag]
+        if others:
+            raise FailClosed(f"drill IQN {iqn} present in non-drill igroups {others}")
+
+    def _drill_snapshot(self, ctx, volumes, selection):
+        """Name of the snapshot every parent volume has for this drill: an existing one at the DRS point in time,
+        else a drill snapshot (created here when missing)."""
+        svm, iid, rec = self.cfg.svm, ctx["instance_id"], ctx["rec"]
+        vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
+        pit = ctx["ri"].get("pointInTimeSnapshotDateTime")
+        if selection == "matchDrsPit" and pit:
+            existing = self._snapshot_at_pit(rec, vol_objs, pit)
+            if existing:
+                return existing
+
+        name = logic.drill_tag(iid)
+        if all(self._has_snapshot(vol_objs[v], name) for v in volumes):
+            return name
+        if len(volumes) > 1:
+            if rec.get("consistencyGroup"):
+                return self._create_cg_snapshot(rec["consistencyGroup"], name)
+            self._require_inconsistent_snapshots_allowed(rec, volumes)
+        for v in volumes:
+            if not self._has_snapshot(vol_objs[v], name):
+                self.ontap.create_snapshot(vol_objs[v]["uuid"], name, logic.DRILL_MARKER)
+        return name
+
+    def _snapshot_at_pit(self, rec, vol_objs, pit):
+        """G-12: newest existing snapshot at or before the DRS point in time, or None (a new one is created)."""
+        if len(vol_objs) > 1 and not rec.get("allowInconsistentSnapshots"):
+            # Scheduled snapshots of different volumes are not taken atomically (G-09).
+            self._note("G-12: matchDrsPit ignored for multi-volume host; using a new CG snapshot")
+            return None
+        by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
+        name = logic.pick_snapshot_for_pit(by_vol, pit)
+        if name:
+            self._note(f"G-12: using existing snapshot {name} (<= DRS PIT {pit})")
+        else:
+            self._note(f"G-12: no snapshot <= DRS PIT {pit}; creating a new one")
+        return name
+
+    def _has_snapshot(self, volume, name):
+        return any(s["name"] == name for s in self.ontap.snapshots(volume["uuid"], name))
+
+    def _create_cg_snapshot(self, cg_name, name):
+        cg = self.ontap.cg(self.cfg.svm, cg_name)
+        if not cg:
+            raise FailClosed(f"consistency group {cg_name} not found")
+        self.ontap.create_cg_snapshot(cg["uuid"], name, logic.DRILL_MARKER)
+        self._note(f"G-09: CG snapshot {cg_name}@{name}")
+        return name
+
+    def _require_inconsistent_snapshots_allowed(self, rec, volumes):
+        if not rec.get("allowInconsistentSnapshots"):
+            raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
+        self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
+
+    def teardown(self, instance_id):
+        svm, tag = self.cfg.svm, logic.drill_tag(instance_id)
+        removed = []
+        if self.aws.delete_param(self.cfg.disk_report_param(instance_id)):
+            removed.append("disk-report")
+        clones = self.ontap.volumes(svm, f"{tag}_*")
+        ig = self.ontap.igroup(svm, tag)
+        if not clones and not ig:
+            return {"instanceId": instance_id, "removed": removed}
+        if ig:
+            logic.assert_drill_owned_name(ig["name"], instance_id)
+        for vol in clones:
+            logic.assert_drill_owned_volume(vol, instance_id)
+
+        for vol in clones:
+            self._unmap_clone_luns(vol, tag)
+        if ig:
+            self.ontap.delete_igroup(ig["uuid"])
+            removed.append(f"igroup:{tag}")
+        parents = set()
+        for vol in clones:
+            parents.add(((vol.get("clone") or {}).get("parent_volume") or {}).get("name"))
+            self.ontap.delete_volume(vol["uuid"])
+            removed.append(f"volume:{vol['name']}")
+        removed += self._delete_drill_snapshots(tag, sorted(filter(None, parents)))
+        self._note(f"teardown {instance_id}: {removed}")
+        return {"instanceId": instance_id, "removed": removed}
+
+    def _unmap_clone_luns(self, vol, tag):
+        """Unmap every LUN of a drill clone; a map to any igroup but the drill's own stops the teardown."""
+        svm = self.cfg.svm
+        for lun in self.ontap.luns(svm, **{"location.volume.name": vol["name"]}):
+            for mp in self.ontap.lun_maps(svm, **{"lun.name": lun["name"]}):
+                if mp["igroup"]["name"] != tag:
+                    raise logic.SafetyError(f"clone LUN {lun['name']} mapped to foreign igroup")
+                self.ontap.unmap_lun(mp["lun"]["uuid"], mp["igroup"]["uuid"])
+
+    def _delete_drill_snapshots(self, tag, parent_volumes):
+        """Delete snapshot `tag` (ours only) from the parents; CG-owned snapshots via the CG API."""
+        svm, removed = self.cfg.svm, []
+        if self.ontap.purge_recovery_queue(svm, f"{tag}_*"):
+            removed.append(f"recovery-queue:{tag}_*")
+        for p in parent_volumes:
+            for cg in self.ontap.cgs_for_volume(svm, p):
+                for s in self.ontap.cg_snapshots(cg["uuid"], tag):
+                    if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
+                        self.ontap.delete_cg_snapshot(cg["uuid"], s["uuid"])
+                        removed.append(f"cg-snapshot:{cg['name']}@{tag}")
+        for p in parent_volumes:
+            pv = self.ontap.volume(svm, p)
+            for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
+                if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
+                    self.ontap.delete_snapshot(pv["uuid"], s["uuid"])
+                    removed.append(f"snapshot:{p}@{tag}")
+        return removed
+
+    def sweep(self):
+        """Scheduled cleanup. One failing drill is recorded in report["errors"]; it never stops the others."""
+        report = {"tornDown": [], "expiredRunning": [], "orphanSnapshots": [], "errors": []}
+        seen = {}
+        for vol in self.ontap.volumes(self.cfg.svm, f"{logic.DRILL_PREFIX}*"):
+            meta = logic.parse_drill_comment(vol.get("comment"))
+            if meta and "instance" in meta:
+                seen.setdefault(meta["instance"], meta)
+        for iid, meta in seen.items():
+            self._sweep_step(report, iid, self._sweep_drill, iid, meta, report)
+        # Orphaned drill snapshots (clones already gone, snapshot deletion failed earlier).
+        for vol in self.ontap.volumes(self.cfg.svm, "*"):
+            if not vol["name"].startswith(logic.DRILL_PREFIX):
+                self._sweep_step(report, vol["name"], self._sweep_orphan_snapshots, vol, seen, report)
+        if report["expiredRunning"] or report["errors"]:
+            self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: drill sweep needs attention", json.dumps(report))
+        return report
+
+    def _sweep_step(self, report, subject, fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001 - keep sweeping; the failure is reported, not swallowed
+            self._note(f"sweep: {subject} failed ({type(e).__name__}: {e})")
+            report["errors"].append({"subject": subject, "error": f"{type(e).__name__}: {e}"})
+
+    def _sweep_drill(self, iid, meta, report):
+        state = self.aws.instance_state(iid)
+        if state in logic.GONE_STATES:
+            self.teardown(iid)
+            report["tornDown"].append(iid)
+        elif int(meta.get("expires", "0")) < self.clock():
+            report["expiredRunning"].append(iid)
+
+    def _sweep_orphan_snapshots(self, vol, seen, report):
+        for s in self.ontap.snapshots(vol["uuid"], f"{logic.DRILL_PREFIX}*"):
+            iid = logic.instance_id_from_tag(s["name"])
+            if logic.DRILL_MARKER not in (s.get("comment") or "") or iid in seen:
+                continue
+            if self.ontap.volumes(self.cfg.svm, f"{s['name']}_*"):
+                continue  # clones still exist; their teardown owns the snapshot
+            if self.aws.instance_state(iid) in logic.GONE_STATES:
+                report["orphanSnapshots"] += self._delete_drill_snapshots(s["name"], [vol["name"]])

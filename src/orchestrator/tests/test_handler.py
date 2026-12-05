@@ -30,8 +30,8 @@ class LabActionGateTests(unittest.TestCase):
             orch, res = self._call(ev, None)
             self.assertIsInstance(res, ValueError)
             self.assertIn("lab actions are disabled", str(res))
-            orch.lab_setup.assert_not_called()
-            orch.lab_cleanup.assert_not_called()
+            orch.lab.lab_setup.assert_not_called()
+            orch.lab.lab_cleanup.assert_not_called()
 
     def test_refused_unless_exactly_true(self):
         for flag in ("false", "", "True", "1"):
@@ -41,9 +41,9 @@ class LabActionGateTests(unittest.TestCase):
 
     def test_allowed_when_enabled(self):
         orch, _ = self._call(LAB_EVENTS[0], "true")
-        orch.lab_setup.assert_called_once()
+        orch.lab.lab_setup.assert_called_once()
         orch, _ = self._call(LAB_EVENTS[1], "true")
-        orch.lab_cleanup.assert_called_once_with("cg_app01")
+        orch.lab.lab_cleanup.assert_called_once_with("cg_app01")
 
     def test_other_actions_unaffected(self):
         orch, _ = self._call({"action": "sweep"}, None)
