@@ -163,7 +163,8 @@ configuration, post-launch action and last drill ([status-page.md](./status-page
    - The Lambda's `lab_setup` creates the LUNs (`app01_data` 50 GB, `app01_log` 20 GB), the igroup `ig_app01` and the
      consistency group `cg_app01`.
    - The `LabSetup` document logs in with two sessions per LIF and formats D: and E:.
-   - It calls `register_source` and writes `drs-marker.txt` on D: and E:, which later proves what a drill sees.
+   - It writes `drs-marker.txt` on D: and E:, which later proves what a drill sees. The host record comes later,
+     from `onboard.sh` (section 2).
 4. `onboard.sh --cg cg_app01`, the same path as section 2, for the primary source. With
    `additional_source_hostnames` the lab builds more sources; `lab-bootstrap.sh --host <HOST>` prepares each in
    parallel, and `lab-up.sh` prints the `onboard.sh` command for the others (`--onboard-all` onboards them too).
@@ -239,7 +240,7 @@ action failed.
 
 On termination, EventBridge calls `teardown`, which removes the instance's igroup, clones and snapshot and purges the
 SVM recovery queue ([L-16](validation/evidence.md#l-16)). A daily `sweep` removes orphaned drills and alerts on expired
-ones.
+ones and on anything it could not clean up.
 
 ## 5. Drill vs recovery: what changes on ONTAP
 
@@ -289,7 +290,7 @@ is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 |---|---|---|---|
 | [common.sh](../scripts/common.sh) | all | library | Terraform output reader, Region resolution, `invoke_lambda`, `run_ps` and `run_doc` over SSM, reboot and wait, source-server lookups, replication settings. |
 | [lab-up.sh](../scripts/lab-up.sh) | lab | creates | init, apply, bootstrap, onboard. |
-| [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs, igroup, consistency group, iSCSI login, disks, host record, marker files. |
+| [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs, igroup, consistency group, iSCSI login, disks, marker files. |
 | [preflight.sh](../scripts/preflight.sh) | both | read only | Collects facts; `onboarding.preflight` judges them. |
 | [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs; writes the progress record the status page shows. |
 | [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |

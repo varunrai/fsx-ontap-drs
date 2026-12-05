@@ -49,8 +49,13 @@ igroups, Linux guests, on-premises servers.
 
 ## Post-launch action
 
-DRS runs the **Command** document `<prefix>-PostLaunchTrigger` on the launched instance. (The DRS `DYNAMIC`
-parameter for the instance id is rejected at run time, so the trigger reads its own id from IMDS, [L-11](validation/evidence.md#l-11).) The trigger:
+The **Command** document `<prefix>-PostLaunchTrigger` runs on the launched instance. DRS starts it about 6 minutes
+after the instance is reachable ([L-39](validation/evidence.md#l-39)), so the module starts it earlier: when EC2 reports
+an isolated DRS launch as `running`, the Lambda starts the `<prefix>-EarlyTrigger` Automation, which runs the trigger as
+soon as the instance's SSM agent is online ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)). The trigger
+is once per instance: the first run owns the attach, and DRS's later run only waits for that attach and returns its
+result. (The DRS `DYNAMIC` parameter for the instance id is rejected at run time, so the trigger reads its own id from
+IMDS, [L-11](validation/evidence.md#l-11).) The trigger:
 
 1. refuses to run, changing nothing, unless the instance is in the isolated security group;
 2. removes persistent iSCSI logins inherited from the source and **reboots while isolated** (`exit 3010`; SSM
@@ -84,7 +89,8 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
 1. The host record gives the production LUNs: the LUN maps of the igroups that contain the host IQN.
 2. Snapshot: one volume gets a volume snapshot (with `snapshotSelection=matchDrsPit`, the newest one not later
    than the DRS point in time). Several volumes get a **consistency-group snapshot**; without a configured
-   consistency group the drill fails closed.
+   consistency group the drill fails closed, unless the host record sets `allowInconsistentSnapshots`
+   ([safety-model.md](./safety-model.md#fail-closed-rules)).
 3. One FlexClone per volume, `drl_<id>_<volume>`, with the comment
    `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos`.
 4. An igroup `drl_<id>` containing only `…:drill-<id>`; the clone LUNs are mapped with the production LUN ids.
@@ -115,14 +121,15 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
 - When an instance terminates, EventBridge calls `teardown`: it deletes the instance's disk report, unmaps and
   deletes the igroup and clones, **purges the clones from the SVM recovery queue** (they would pin the snapshot
   for 12 hours, [L-16](validation/evidence.md#l-16)) and deletes the drill snapshot (consistency-group snapshots through the CG API).
-- A daily `sweep` tears down drills whose instance is gone, deletes orphaned `drl_*` snapshots that carry our
-  marker, and alerts on expired drills that are still running.
+- A daily `sweep` tears down drills whose instance is gone and deletes orphaned `drl_*` snapshots that carry our
+  marker. It alerts on expired drills that are still running and on anything it could not clean up. A failure on
+  one drill is reported and never stops the sweep of the others.
 
 ## Components
 
 | Component | Where |
 |---|---|
-| Orchestrator Lambda (stdlib ONTAP REST client, mode logic, workflows) | [src/orchestrator/drs_fsxn](../src/orchestrator/drs_fsxn) |
+| Orchestrator Lambda (stdlib ONTAP REST client, mode logic, workflows); layout [below](#orchestrator-code-layout) | [src/orchestrator/drs_fsxn](../src/orchestrator/drs_fsxn) |
 | Guest library | [src/guest/FsxnDr.ps1](../src/guest/FsxnDr.ps1) |
 | Terraform module (Lambda, SSM documents, EventBridge, IAM, SNS, security groups) and the Automation template | [modules/orchestrator/](../modules/orchestrator) |
 | Lab infrastructure and the existing-server example | [examples/lab/](../examples/lab), [examples/existing/](../examples/existing) |
@@ -130,6 +137,24 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
 | Operator scripts | [scripts/](../scripts) |
 | Status page (local, read-only, plus an optional hosted Lambda; one or several file systems, one orchestrator deployment each) | [status-page/](../status-page), [status-page.md](./status-page.md) |
 | Guest disk report `<prefix>/disks/<instance-id>` (drive letters on the status page, display only) | `Publish-FsxnDiskReport`, SSM association every 30 minutes |
+
+### Orchestrator code layout
+
+Package `drs_fsxn` in [src/orchestrator/drs_fsxn](../src/orchestrator/drs_fsxn). The workflows take their ONTAP client and
+AWS adapter as arguments, so the unit tests run against in-memory fakes.
+
+| Module | Role |
+|---|---|
+| [handler.py](../src/orchestrator/drs_fsxn/handler.py) | Lambda entry point: a table from action name to function, the EventBridge translation, the fail-closed notification, the lab-action gate |
+| [workflows.py](../src/orchestrator/drs_fsxn/workflows.py) | `Orchestrator`, the mixins below on `OrchestratorBase`, and `prepare` |
+| [base.py](../src/orchestrator/drs_fsxn/base.py) | Shared state and helpers: mode detection, the session check, plan building |
+| [drill.py](../src/orchestrator/drs_fsxn/drill.py) | Drill preparation and snapshot selection, `teardown`, `sweep` |
+| [recovery.py](../src/orchestrator/drs_fsxn/recovery.py) | Fencing, IQN rotation, clearing the old sessions |
+| [launch.py](../src/orchestrator/drs_fsxn/launch.py) | `early_trigger`, `open_network`, `verify_sessions`, containment, `finalize` |
+| [onboarding.py](../src/orchestrator/drs_fsxn/onboarding.py) | `register_source`, `inspect` |
+| [lab.py](../src/orchestrator/drs_fsxn/lab.py) | `LabTools` (`lab_setup`, `lab_cleanup`), reachable only with `ENABLE_LAB_ACTIONS=true` |
+| [config.py](../src/orchestrator/drs_fsxn/config.py), [logic.py](../src/orchestrator/drs_fsxn/logic.py) | Environment settings; the pure rules (mode, naming, ownership guards) |
+| [ontap.py](../src/orchestrator/drs_fsxn/ontap.py), [aws.py](../src/orchestrator/drs_fsxn/aws.py), [preflight_facts.py](../src/orchestrator/drs_fsxn/preflight_facts.py) | The ONTAP REST client, the boto3 adapter, the read-only preflight facts |
 
 ### Host record `<prefix>/host/<HOST>`
 
@@ -145,6 +170,9 @@ Written only by the Lambda: created by `register_source` (validated against ONTA
   "services": ["MSSQLSERVER"],
   "allowFenceStop": false,
   "snapshotSelection": "latest",
-  "sessionsPerTarget": 2
+  "sessionsPerTarget": 2,
+  "bootLogin": false
 }
 ```
+
+`register_source` accepts these keys as settings, plus `allowInconsistentSnapshots`; any other key is refused.

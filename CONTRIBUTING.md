@@ -64,6 +64,9 @@ request that touches them should say which control changed and which test covers
 ## Style
 
 - Keep changes focused; do not reformat unrelated files.
+- Orchestrator: put new code in the module for its concern (`drill.py`, `recovery.py`, `launch.py`, `onboarding.py`;
+  see [the code layout](docs/architecture.md#orchestrator-code-layout)), not back in `workflows.py`. Adapters import
+  boto3 lazily or duck-type its errors, because the unit tests run without it.
 - Terraform: keep the existing style, avoid renaming variables or outputs unless required (the scripts read
   output names).
 - Scripts must be idempotent where the existing ones are, and every command shown in docs must exist in

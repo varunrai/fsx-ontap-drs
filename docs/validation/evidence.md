@@ -2,7 +2,7 @@
 
 What was tested, what it found and what closed it. The solution was validated in a lab (two AWS accounts: drills,
 a real recovery including a network partition with the old source still running, failback, iSCSI path loss and FSxN
-HA failover) and again after the refactor (2026-11, four live runs). Every gap and bug found is fixed and has a
+HA failover) and again after the refactor (2026-11, the live runs listed in section 5). Every gap and bug found is fixed and has a
 regression test. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
 each safety control is in [safety-model.md](../safety-model.md) and [architecture.md](../architecture.md).
 
@@ -154,6 +154,7 @@ Live runs of the refactored repository (module, `examples/lab`, `scripts/`), fro
 | 3 | Hosted status page on a lab | Pass: routes, redaction, structure, timing (cold 5-7 s, cached 0.04 s) |
 | 4 | Which ONTAP roles work on FSx for ONTAP, plus the status Lambda with that user | Findings below |
 | 5 | Scoped `ec2:CreateTags` ([#52a](https://github.com/varunrai/fsx-ontap-drs/issues/52)) on a live drill | Pass: both tags written, nothing denied. The recovery instance carries `AWSElasticDisasterRecoveryManaged`; its primary ENI carries no tags |
+| 6 | Calls that must be refused ([#70](https://github.com/varunrai/fsx-ontap-drs/issues/70)) on a live drill | Partly covered, see [F-10](#f-10) |
 
 | ID | Finding | Status |
 |----|---------|--------|
