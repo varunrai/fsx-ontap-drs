@@ -13,6 +13,17 @@ class OntapError(Exception):
     pass
 
 
+class OntapConnectionError(OntapError):
+    """The management endpoint could not be reached (as opposed to an HTTP error answer)."""
+
+
+CONNECT_RETRY_SECONDS = 10      # pause between attempts while the endpoint is unreachable (GET only)
+JOB_POLL_SECONDS = 2
+JOB_TIMEOUT_SECONDS = 300
+QUEUE_POLL_SECONDS = 5
+QUEUE_TIMEOUT_SECONDS = 300
+
+
 class OntapClient:
     def __init__(self, host, username, password, verify_tls=False, timeout=30, connect_wait=150,
                  sleep=time.sleep, clock=time.time):
@@ -39,10 +50,10 @@ class OntapClient:
         while True:
             try:
                 return self._request_once(method, path, params, body)
-            except OntapError as e:
-                if not getattr(e, "connection", False) or self._clock() >= deadline:
+            except OntapConnectionError:
+                if self._clock() >= deadline:
                     raise
-                self._sleep(10)
+                self._sleep(CONNECT_RETRY_SECONDS)
 
     def _request_once(self, method, path, params=None, body=None):
         url = self.base + path
@@ -58,23 +69,21 @@ class OntapClient:
             detail = e.read().decode(errors="replace")
             raise OntapError(f"{method} {path} -> HTTP {e.code}: {detail}") from e
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            err = OntapError(f"{method} {path} -> {getattr(e, 'reason', e)}")
-            err.connection = True
-            raise err from e
+            raise OntapConnectionError(f"{method} {path} -> {getattr(e, 'reason', e)}") from e
 
-    def _wait_job(self, resp, timeout=300):
+    def _wait_job(self, resp, timeout=JOB_TIMEOUT_SECONDS):
         job = (resp or {}).get("job")
         if not job:
             return resp
         uuid = job["uuid"]
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = self._clock() + timeout
+        while self._clock() < deadline:
             j = self._request("GET", f"/cluster/jobs/{uuid}", {"fields": "state,message,code"})
             if j.get("state") == "success":
                 return j
             if j.get("state") == "failure":
                 raise OntapError(f"ONTAP job {uuid} failed: {j.get('message')} (code {j.get('code')})")
-            time.sleep(2)
+            self._sleep(JOB_POLL_SECONDS)
         raise OntapError(f"ONTAP job {uuid} timed out")
 
     def get(self, path, **params):
@@ -144,11 +153,11 @@ class OntapClient:
         names = queued()
         for name in names:
             self._request("POST", "/private/cli/volume/recovery-queue/purge", None, {"vserver": svm, "volume": name})
-        deadline = time.time() + 300
+        deadline = self._clock() + QUEUE_TIMEOUT_SECONDS
         while names and queued():
-            if time.time() > deadline:
+            if self._clock() > deadline:
                 raise OntapError(f"recovery-queue purge of {volume_glob} did not complete")
-            time.sleep(5)
+            self._sleep(QUEUE_POLL_SECONDS)
         return bool(names)
 
     # --------------------------------------------------------- consistency

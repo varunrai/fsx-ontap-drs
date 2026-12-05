@@ -252,6 +252,18 @@ class DrillTests(unittest.TestCase):
             orch.verify_sessions(DR)
         self.assertEqual(aws.sgs[DR], ["sg-iso"])
 
+    def test_verify_sessions_reads_the_session_list_once(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        aws.ips[DR] = ["10.0.2.50"]
+        ontap.sessions = [{"initiator": {"name": logic.drill_iqn(DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        reads = []
+        real = ontap.iscsi_sessions
+        ontap.iscsi_sessions = lambda svm: reads.append(svm) or real(svm)
+        orch.verify_sessions(DR)
+        self.assertEqual(len(reads), 1)
+
     def test_verify_sessions_passes_with_drill_iqn(self):
         orch, ontap, aws = build(drill=True)
         orch.prepare(DR)
@@ -858,6 +870,26 @@ class TeardownTests(unittest.TestCase):
         aws.states[DR] = "terminated"
         self.assertEqual(orch.sweep()["tornDown"], [DR])
         self.assertFalse(ontap.volumes("svm1", "drl_*"))
+
+    def test_sweep_continues_after_a_failing_teardown_and_reports_it(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        other = "i-0cccccccccccccccc"
+        ontap.add_volume(f"drl_{other[2:]}_app01_data", flexclone=True,
+                         comment=logic.drill_comment(other, "job-2", "APP02", 72, 0))
+        aws.states[DR] = aws.states[other] = "terminated"
+        real = orch.teardown
+
+        def teardown(iid):
+            if iid == other:
+                raise SafetyError("not ours")
+            return real(iid)
+        orch.teardown = teardown
+        report = orch.sweep()
+        self.assertEqual(report["tornDown"], [DR])
+        self.assertEqual([e["subject"] for e in report["errors"]], [other])
+        self.assertIn("SafetyError", report["errors"][0]["error"])
+        self.assertTrue(any("needs attention" in subject for subject, _ in aws.notifications))
 
 
 if __name__ == "__main__":
