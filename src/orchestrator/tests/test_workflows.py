@@ -49,6 +49,18 @@ class HelperTests(unittest.TestCase):
         self.assertIn("notes", orch.prepare(DR))
 
 
+class LabToolsTests(unittest.TestCase):
+    def test_setup_is_idempotent_and_cleanup_reports_the_group(self):
+        orch, ontap, _ = build()
+        luns = [{"volume": "v1", "name": "lun0", "sizeGb": 1}, {"volume": "v2", "name": "lun1", "sizeGb": 1}]
+        first = orch.lab.lab_setup(PROD_IQN, "g_lab", luns, "cg_lab")
+        self.assertEqual(first["luns"], ["/vol/v1/lun0", "/vol/v2/lun1"])
+        self.assertEqual(len(ontap.luns_), 2)
+        orch.lab.lab_setup(PROD_IQN, "g_lab", luns, "cg_lab")
+        self.assertEqual((len(ontap.luns_), len(ontap.maps), list(ontap.cgs)), (2, 2, ["cg_lab"]))
+        self.assertEqual(orch.lab.lab_cleanup("nope"), {"deletedConsistencyGroup": False})
+
+
 class DecideModeTests(unittest.TestCase):
     def test_drill(self):
         self.assertEqual(logic.decide_mode(True, "START_DRILL")[0], "drill")
