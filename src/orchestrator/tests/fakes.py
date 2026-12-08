@@ -340,6 +340,10 @@ class FakeAws:
     def put_param(self, name, value):
         self.params[name] = value
 
+    def list_params(self, path):
+        base = path.rstrip("/") + "/"
+        return {k: v for k, v in self.params.items() if k.startswith(base) and "/" not in k[len(base):]}
+
     def delete_param(self, name):
         return self.params.pop(name, None) is not None
 

@@ -235,9 +235,36 @@ class DrillMixin:
         for vol in self.ontap.volumes(self.cfg.svm, "*"):
             if not vol["name"].startswith(logic.DRILL_PREFIX):
                 self._sweep_step(report, vol["name"], self._sweep_orphan_snapshots, vol, seen, report)
-        if report["expiredRunning"] or report["errors"]:
+        report["restorePoints"] = {"missing": [], "expiring": [], "expired": []}
+        self._sweep_step(report, "restore points", self._sweep_restore_points, report["restorePoints"])
+        if report["expiredRunning"] or report["errors"] or any(report["restorePoints"].values()):
             self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: drill sweep needs attention", json.dumps(report))
         return report
+
+    def _sweep_restore_points(self, out):
+        """#180: per host, whether a verified-good restore point exists and how long its lock still holds.
+        Hosts on snapshotSelection=latest opted out of locked restore points and are skipped."""
+        now = self._now()
+        warn = now + logic.timedelta(hours=self.cfg.verified_warn_hours)
+        path = self.cfg.host_param("").rstrip("/")
+        for name, value in sorted(self.aws.list_params(path).items()):
+            host = name[len(path) + 1:]
+            try:
+                rec = json.loads(value)
+            except ValueError:
+                out["expired"].append(host)  # an unreadable record cannot show a held restore point
+                continue
+            if rec.get("snapshotSelection") == "latest":
+                continue
+            mark = rec.get("lastVerifiedGood") or {}
+            if not mark.get("snapshot"):
+                out["missing"].append(host)
+                continue
+            until = logic.lock_expiry({logic.LOCK_FIELD: mark.get("lockUntil")})
+            if until is None or until <= now:
+                out["expired"].append(host)
+            elif until <= warn:
+                out["expiring"].append(host)
 
     def _sweep_step(self, report, subject, fn, *args):
         try:

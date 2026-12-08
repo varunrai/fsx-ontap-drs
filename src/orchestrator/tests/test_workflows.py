@@ -1278,6 +1278,42 @@ class VerifiedTests(unittest.TestCase):
         self.assertTrue(any("verified-good" in subj and "not marked" in subj for subj, _ in aws.notifications))
 
 
+class RestorePointSweepTests(unittest.TestCase):
+    """#180: sweep warns when a host's verified-good restore point is missing, about to lose its lock, or unlocked."""
+    NOW = datetime.fromtimestamp(1_000_000, timezone.utc)
+
+    def _hosts(self, aws, **records):
+        for host, extra in records.items():
+            aws.params[f"/drs-fsxn/host/{host}"] = json.dumps({"hostname": host, "iqn": f"iqn.{host}", **extra})
+
+    def _mark(self, hours):
+        return {"lastVerifiedGood": {"snapshot": LOCKED,
+                                     "lockUntil": logic.iso_utc(self.NOW + logic.timedelta(hours=hours))}}
+
+    def test_sweep_reports_missing_expiring_expired_verified_points(self):
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        self._hosts(aws, NEW={}, SOON=self._mark(47), GONE=self._mark(-1), FRESH=self._mark(49),
+                    OPTOUT={"snapshotSelection": "latest"})
+        report = orch.sweep()
+        self.assertEqual(report["restorePoints"], {"missing": ["NEW"], "expiring": ["SOON"], "expired": ["GONE"]})
+        self.assertIn("restorePoints", json.loads(aws.notifications[-1][1]))
+
+    def test_unreadable_lock_until_counts_as_expired(self):
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        self._hosts(aws, BAD={"lastVerifiedGood": {"snapshot": LOCKED, "lockUntil": "garbage"}})
+        self.assertEqual(orch.sweep()["restorePoints"]["expired"], ["BAD"])
+
+    def test_sweep_quiet_when_all_fresh(self):
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        self._hosts(aws, FRESH=self._mark(49))
+        report = orch.sweep()
+        self.assertEqual(report["restorePoints"], {"missing": [], "expiring": [], "expired": []})
+        self.assertEqual(aws.notifications, [])
+
+
 class TeardownTests(unittest.TestCase):
     def test_teardown_removes_only_drill_resources(self):
         orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})

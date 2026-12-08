@@ -102,6 +102,17 @@ class AwsAdapter:
         # Intelligent-Tiering: host records can exceed the 4 KB Standard limit.
         self.ssm.put_parameter(Name=name, Value=value, Type="String", Overwrite=True, Tier="Intelligent-Tiering")
 
+    def list_params(self, path):
+        """{name: value} of every parameter directly under path (one level), all pages."""
+        out, token = {}, None
+        while True:
+            kwargs = {"Path": path, "Recursive": False, **({"NextToken": token} if token else {})}
+            page = self.ssm.get_parameters_by_path(**kwargs)
+            out.update({p["Name"]: p["Value"] for p in page.get("Parameters", [])})
+            token = page.get("NextToken")
+            if not token:
+                return out
+
     def start_automation(self, document, parameters):
         return self.ssm.start_automation_execution(DocumentName=document, Parameters=parameters)["AutomationExecutionId"]
 
