@@ -150,7 +150,7 @@ class FakeOntap:
 
     def create_flexclone(self, svm, clone_name, parent_volume, parent_snapshot, comment):
         self.calls.append(("create_flexclone", clone_name, parent_volume, parent_snapshot))
-        self.add_volume(clone_name, comment, True, parent_volume)
+        self.add_volume(clone_name, comment, True, parent_volume)["clone"]["parent_snapshot"] = {"name": parent_snapshot}
         for path in [p for p in self.luns_ if p.startswith(f"/vol/{parent_volume}/")]:
             self.add_lun(path.replace(f"/vol/{parent_volume}/", f"/vol/{clone_name}/"))
 

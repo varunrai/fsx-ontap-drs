@@ -154,6 +154,10 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
         self.assertEqual(Config.from_env({"SVM_NAME": "s"}).lock_max_hours, 840)
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "LOCK_MAX_HOURS": "3"}).lock_max_hours, 3)
 
+    def test_config_verified_lock_hours_default_and_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_lock_hours, 168)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_LOCK_HOURS": "24"}).verified_lock_hours, 24)
+
 
 class LadderTests(unittest.TestCase):
     """#180: ensure_ladder sets a locked snapshot policy on the host's volumes, never lowering one."""
@@ -1162,6 +1166,116 @@ class OnboardingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "G-09"):
             orch.register_source("APP01", SRC)
         orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg"})
+
+
+class VerifiedTests(unittest.TestCase):
+    """#180: a successful drill marks the locked snapshot it cloned as the last verified-good point."""
+    NOW = datetime.fromtimestamp(1_000_000, timezone.utc)
+
+    def _drill(self, **kw):
+        orch, ontap, aws = build(drill=True, **kw)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        return orch, ontap, aws
+
+    def _lock(self, ontap, vol="app01_data"):
+        return next(sn for sn in ontap.snaps[ontap.vols[vol]["uuid"]] if sn["name"] == LOCKED)
+
+    def test_successful_drill_marks_snapshot_and_extends_lock(self):
+        orch, ontap, aws = self._drill()
+        orch.finalize(DR, "drill", "APP01")
+        until = logic.iso_utc(self.NOW + logic.timedelta(hours=168))
+        mark = rec_of(aws)["lastVerifiedGood"]
+        self.assertEqual((mark["snapshot"], mark["instanceId"], mark["jobId"], mark["lockUntil"]),
+                         (LOCKED, DR, "drsjob-1", until))
+        self.assertEqual(mark["verifiedAt"], logic.iso_utc(self.NOW))
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], until)
+        self.assertEqual(rec_of(aws)["verifiedHistory"][0]["snapshot"], LOCKED)
+
+    def test_finalize_twice_does_not_duplicate_history(self):
+        orch, _, aws = self._drill()
+        orch.finalize(DR, "drill", "APP01")
+        orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(len(rec_of(aws)["verifiedHistory"]), 1)
+
+    def test_history_keeps_five_newest(self):
+        orch, _, aws = self._drill()
+        rec = rec_of(aws)
+        rec["verifiedHistory"] = [{"snapshot": f"old{i}", "instanceId": "i-old"} for i in range(5)]
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        orch.finalize(DR, "drill", "APP01")
+        hist = rec_of(aws)["verifiedHistory"]
+        self.assertEqual([h["snapshot"] for h in hist], [LOCKED, "old0", "old1", "old2", "old3"])
+
+    def test_failed_or_contained_drill_marks_nothing(self):
+        orch, ontap, aws = self._drill()
+        orch.finalize(DR, "drill", "APP01", status="Failed", detail="attach failed")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        orch, ontap, aws = self._drill()
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        with self.assertRaises(FailClosed):
+            orch.finalize(DR, "drill", "APP01")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
+
+    def test_recovery_marks_nothing(self):
+        orch, ontap, aws = build(drill=True)
+        orch.finalize(DR, "recovery", "APP01")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+
+    def test_latest_selection_marks_nothing(self):
+        orch, ontap, aws = self._drill(rec_extra={"snapshotSelection": "latest"})
+        orch.finalize(DR, "drill", "APP01")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertFalse([c for c in ontap.calls if c[0] == "set_snapshot_expiry"])
+        self.assertTrue(any("not a locked restore point" in n for n in orch.log))
+
+    def test_extension_clipped_to_cap(self):
+        orch, ontap, aws = build(drill=True)
+        self._lock(ontap)["snaplock_expiry_time"] = logic.iso_utc(self.NOW + logic.timedelta(hours=1))
+        orch.prepare(DR)
+        orch.open_network(DR)
+        orch.cfg.lock_max_hours = 3
+        orch.finalize(DR, "drill", "APP01")
+        until = logic.iso_utc(self.NOW + logic.timedelta(hours=3))
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], until)
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], until)
+
+    def test_never_shortens_a_longer_lock(self):
+        orch, ontap, aws = self._drill()
+        orch.cfg.verified_lock_hours = 2
+        orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], LOCK_UNTIL)
+
+    def test_multi_volume_cg_extends_every_parent(self):
+        orch, ontap, aws = self._drill(volumes=("app01_data", "app01_log"),
+                                       rec_extra={"consistencyGroup": "cg_app01"})
+        orch.finalize(DR, "drill", "APP01")
+        until = logic.iso_utc(self.NOW + logic.timedelta(hours=168))
+        for v in ("app01_data", "app01_log"):
+            self.assertEqual(self._lock(ontap, v)["snaplock_expiry_time"], until)
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["snapshot"], LOCKED)
+
+    def test_anomaly_blocks_marking_newer_snapshot(self):
+        orch, ontap, aws = self._drill()
+        rec = rec_of(aws)
+        rec["anomaly"] = {"since": "2026-11-14T00:30:00Z"}
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        orch.finalize(DR, "drill", "APP01")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
+
+    def test_marking_error_alerts_but_drill_succeeds(self):
+        orch, ontap, aws = self._drill()
+
+        def boom(*a):
+            raise RuntimeError("ONTAP said no")
+        ontap.set_snapshot_expiry = boom
+        self.assertEqual(orch.finalize(DR, "drill", "APP01")["status"], "Success")
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertTrue(any("verified-good" in subj and "not marked" in subj for subj, _ in aws.notifications))
 
 
 class TeardownTests(unittest.TestCase):
