@@ -147,38 +147,51 @@ class DrillMixin:
                 self.ontap.unmap_lun(mp["lun"]["uuid"], mp["igroup"]["uuid"])
 
     def _delete_drill_snapshots(self, tag, parent_volumes):
-        """Delete snapshot `tag` (ours only) from the parents; CG-owned snapshots via the CG API."""
+        """Delete snapshot `tag` (ours only) from the parents; CG-owned snapshots via the CG API.
+
+        #180: a snapshot that is locked, or whose lock cannot be read, is never deleted. A CG snapshot spans every
+        member volume, so it is kept when the copy on ANY member (not only the volumes passed in) is locked, and the
+        members' per-volume copies are then left alone too (ONTAP refuses deleting a CG-owned copy, L-15).
+        """
         svm, removed, now = self.cfg.svm, [], self._now()
         if self.ontap.purge_recovery_queue(svm, f"{tag}_*"):
             removed.append(f"recovery-queue:{tag}_*")
-        locked = self._locked_parents(tag, parent_volumes, now)
+        held = set()  # volumes whose copy of `tag` must stay
         for p in parent_volumes:
             for cg in self.ontap.cgs_for_volume(svm, p):
-                if locked:
-                    continue  # a CG snapshot spans every member volume: never delete it while any copy is locked
+                members = self._cg_members(cg) or {p}
+                if self._locked_copies(tag, members, now):
+                    held |= members
+                    continue
                 for s in self.ontap.cg_snapshots(cg["uuid"], tag):
                     if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
                         self.ontap.delete_cg_snapshot(cg["uuid"], s["uuid"])
                         removed.append(f"cg-snapshot:{cg['name']}@{tag}")
+        held |= self._locked_copies(tag, parent_volumes, now)
         for p in parent_volumes:
+            if p in held:
+                continue
             pv = self.ontap.volume(svm, p)
             for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
-                if not logic.may_delete(s, now):
-                    continue  # reported by _locked_parents
-                if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
+                if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or "") and logic.may_delete(s, now):
                     self.ontap.delete_snapshot(pv["uuid"], s["uuid"])
                     removed.append(f"snapshot:{p}@{tag}")
         return removed
 
-    def _locked_parents(self, tag, parent_volumes, now):
-        """#180: parent volumes whose snapshot `tag` is locked (or its lock unreadable): never deleted, only noted."""
+    def _cg_members(self, cg):
+        """Member volume names of a consistency group (the listing from cgs_for_volume carries no members)."""
+        full = self.ontap.cg(self.cfg.svm, cg["name"]) or cg
+        return {v if isinstance(v, str) else (v or {}).get("name") for v in full.get("volumes") or []} - {None}
+
+    def _locked_copies(self, tag, volumes, now):
+        """#180: volumes whose snapshot `tag` is locked (or its lock unreadable); noted, never deleted."""
         locked = set()
-        for p in parent_volumes:
-            pv = self.ontap.volume(self.cfg.svm, p)
-            for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
+        for v in sorted(volumes):
+            vo = self.ontap.volume(self.cfg.svm, v)
+            for s in self.ontap.snapshots(vo["uuid"], tag) if vo else []:
                 if s["name"] == tag and not logic.may_delete(s, now):
-                    locked.add(p)
-                    self._note(f"#180: snapshot {p}@{tag} is locked; left in place")
+                    locked.add(v)
+                    self._note(f"#180: snapshot {v}@{tag} is locked; left in place")
         return locked
 
     def sweep(self):

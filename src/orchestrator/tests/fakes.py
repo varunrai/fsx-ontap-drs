@@ -155,6 +155,9 @@ class FakeOntap:
     def delete_cg_snapshot(self, cg_uuid, snapshot_uuid):
         cg = next(c for c in self.cgs.values() if c["uuid"] == cg_uuid)
         self._assert_not_held_by_queue(next(s["name"] for s in cg["snaps"] if s["uuid"] == snapshot_uuid))
+        if any(self._locked(sn) for v in cg["volumes"] for sn in self.snaps[self.vols[v]["uuid"]]
+               if sn.get("cg") == snapshot_uuid):
+            raise RuntimeError("a copy of the consistency-group snapshot is locked")
         self.calls.append(("delete_cg_snapshot", cg["name"], snapshot_uuid))
         cg["snaps"] = [s for s in cg.get("snaps", []) if s["uuid"] != snapshot_uuid]
         for v in cg["volumes"]:

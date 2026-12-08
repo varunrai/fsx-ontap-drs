@@ -57,7 +57,7 @@ invoke_lambda() {
   local out; out="$(mktemp)"
   local meta
   meta="$(aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
-    --cli-read-timeout 600 --payload "$1" "$out")"
+    --cli-read-timeout 600 --payload "$1" "$out")" || { rm -f "$out"; die "aws lambda invoke $FN failed"; }
   if jq -e '.FunctionError' <<<"$meta" >/dev/null; then
     cat "$out" >&2; rm -f "$out"; die "Lambda returned FunctionError"
   fi

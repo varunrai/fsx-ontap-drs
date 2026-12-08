@@ -102,8 +102,8 @@ variable "lock_max_hours" {
   type        = number
   default     = 840
   validation {
-    condition     = var.lock_max_hours >= 1 && var.lock_max_hours <= 8760
-    error_message = "lock_max_hours must be between 1 and 8760."
+    condition     = var.lock_max_hours >= 1 && var.lock_max_hours <= 8760 && floor(var.lock_max_hours) == var.lock_max_hours
+    error_message = "lock_max_hours must be a whole number of hours between 1 and 8760."
   }
 }
 

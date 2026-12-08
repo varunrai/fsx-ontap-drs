@@ -224,9 +224,10 @@ def _lock_value(snapshot):
     if raw in (None, ""):
         return False, None
     try:
-        return True, _iso(str(raw))
+        value = _iso(str(raw))
     except ValueError:
         return True, None
+    return True, (value if value.tzinfo is not None else None)  # no offset: the time is ambiguous, so unreadable
 
 
 def lock_expiry(snapshot):

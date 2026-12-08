@@ -173,37 +173,42 @@ LOCK_TS_JQ='def epoch: ([capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9
   | ($m.d + "Z" | fromdateiso8601) - (if $m.z == "Z" then 0 else (($m.z[1:3] | tonumber) * 3600 + ($m.z[-2:] | tonumber) * 60)
   * (if $m.z[0:1] == "+" then 1 else -1 end) end);'
 lock_stop() { echo "lab-down: $*; nothing was changed" >&2; exit 3; }
-# latest_lock <function>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file system;
-# returns 1 when the check failed and 2 when a lock could not be read.
+# latest_lock <function> <error-file>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file
+# system; returns 1 when the check failed (the reason is in <error-file>) and 2 when a lock could not be read.
 latest_lock() {
-  local fn="$1" vols reqs snaps
-  vols="$( ( FN="$fn"; invoke_lambda '{"action":"ontap_get","requests":[{"path":"/storage/volumes","params":{"fields":"uuid,name"}}]}' ) 2>/dev/null)" || return 1
-  reqs="$(jq -c '{action:"ontap_get",requests:[.[0].records[]? | {path:("/storage/volumes/" + .uuid + "/snapshots"),params:{fields:"name,snaplock_expiry_time"}}]}' <<<"$vols" 2>/dev/null)" || return 1
+  local fn="$1" ef="$2" vols reqs snaps
+  vols="$( ( FN="$fn"; invoke_lambda '{"action":"ontap_get","requests":[{"path":"/storage/volumes","params":{"fields":"uuid,name"}}]}' ) 2>"$ef")" || return 1
+  jq -e 'type == "array" and (.[0] | type == "object" and has("records"))' <<<"$vols" >/dev/null 2>&1 \
+    || { echo "unexpected volume list: ${vols:0:200}" >"$ef"; return 1; }
+  reqs="$(jq -c '{action:"ontap_get",requests:[.[0].records[]? | {path:("/storage/volumes/" + .uuid + "/snapshots"),params:{fields:"name,snaplock_expiry_time"}}]}' <<<"$vols")"
   [[ "$(jq '.requests | length' <<<"$reqs")" -gt 0 ]] || { echo 0; return 0; }
-  snaps="$( ( FN="$fn"; invoke_lambda "$reqs" ) 2>/dev/null)" || return 1
-  jq -e 'type == "array"' <<<"$snaps" >/dev/null 2>&1 || return 1
+  snaps="$( ( FN="$fn"; invoke_lambda "$reqs" ) 2>"$ef")" || return 1
+  jq -e --argjson n "$(jq '.requests | length' <<<"$reqs")" 'type == "array" and length == $n and all(.[]; type == "object" and has("records"))' \
+    <<<"$snaps" >/dev/null 2>&1 || { echo "unexpected snapshot lists: ${snaps:0:200}" >"$ef"; return 1; }
   jq -r "$LOCK_TS_JQ"' [.[].records[]? | .snaplock_expiry_time // empty | (try epoch catch -1)]
     | if any(. == -1) then "bad" else (max // 0) end' <<<"$snaps" | { read -r v; [[ "$v" == bad ]] && return 2; echo "$v"; }
 }
-lock_check() { # sets LOCK_UNTIL (epoch, 0 = none); exits 3 on a failed check unless --ignore-lock-check
-  local fns=("$FN") f v rc
+lock_check() { # sets LOCK_UNTIL (epoch, 0 = none) and LOCK_UNVERIFIED; exits 3 on a failed check unless --ignore-lock-check
+  local fns=("$FN") f v rc ef err
   for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
-  LOCK_UNTIL=0
+  LOCK_UNTIL=0 LOCK_UNVERIFIED=()
   for f in "${fns[@]}"; do
     [[ -n "$f" ]] || continue
     aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
     if [[ $ARC -ne 0 ]]; then
       if is_notfound; then
         skipped "0) lock check: Lambda $f does not exist. If terraform destroy then fails on an FSx volume, a locked snapshot may hold it: wait until the lock runs out (at most lock_max_hours) and rerun"
+        LOCK_UNVERIFIED+=("$f")
         continue
       fi
-      $IGNORE_LOCKS && { skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"; continue; }
+      $IGNORE_LOCKS && { skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"; LOCK_UNVERIFIED+=("$f"); continue; }
       lock_stop "lock check on $f failed ($AERR); pass --ignore-lock-check to go on anyway"
     fi
-    rc=0; v="$(latest_lock "$f")" || rc=$?
+    ef="$(mktemp)"; rc=0; v="$(latest_lock "$f" "$ef")" || rc=$?
+    err="$(tr '\n' ' ' <"$ef" | cut -c1-300)"; rm -f "$ef"
     if [[ $rc -ne 0 ]]; then
-      local why="the ONTAP read failed"; [[ $rc -eq 2 ]] && why="a snapshot lock could not be read"
-      $IGNORE_LOCKS && { skipped "0) lock check on $f: $why; --ignore-lock-check"; continue; }
+      local why="the ONTAP read failed${err:+: $err}"; [[ $rc -eq 2 ]] && why="a snapshot lock could not be read"
+      $IGNORE_LOCKS && { skipped "0) lock check on $f: $why; --ignore-lock-check"; LOCK_UNVERIFIED+=("$f"); continue; }
       lock_stop "lock check on $f: $why; pass --ignore-lock-check to go on anyway"
     fi
     if (( v > LOCK_UNTIL )); then LOCK_UNTIL=$v; fi
@@ -212,17 +217,23 @@ lock_check() { # sets LOCK_UNTIL (epoch, 0 = none); exits 3 on a failed check un
 }
 if $CAN_AWS && [[ -n "$FN" ]]; then
   CAP_H="$(tf_out_opt lock_max_hours)"; [[ "$CAP_H" =~ ^[0-9]+$ ]] || CAP_H=840
+  # ONTAP judges expiry by its own compliance clock: treat a lock as running until a margin past its time.
+  LOCK_MARGIN="${LAB_DOWN_LOCK_MARGIN:-300}"
   LOCK_DEADLINE=$(( $(date -u +%s) + CAP_H * 3600 ))
   lock_check
-  while (( LOCK_UNTIL > $(date -u +%s) )); do
+  while (( LOCK_UNTIL > 0 && LOCK_UNTIL + LOCK_MARGIN > $(date -u +%s) )); do
     until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
     (( LOCK_UNTIL > LOCK_DEADLINE )) && lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now; check the lock settings"
-    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt (a locked snapshot blocks deleting its volume); rerun after that, or pass --wait-locks"
+    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt (a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that, or pass --wait-locks"
     echo "0) waiting: a lab snapshot is locked until $until_txt"
     sleep "${LAB_DOWN_LOCK_SLEEP:-${LAB_DOWN_SLEEP:-60}}"
     lock_check
   done
-  ok "0) lock check: no running snapshot lock on the lab volumes"
+  if ((${#LOCK_UNVERIFIED[@]})); then
+    skipped "0) lock check not verified on: ${LOCK_UNVERIFIED[*]}"
+  else
+    ok "0) lock check: no running snapshot lock on the lab volumes"
+  fi
 elif $CAN_AWS; then
   skipped "0) lock check: no orchestrator function known"
 fi

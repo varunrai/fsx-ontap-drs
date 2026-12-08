@@ -185,7 +185,8 @@ class OntapClient:
         self.delete(f"/application/consistency-groups/{cg_uuid}")
 
     def cg(self, svm, name):
-        recs = self.records("/application/consistency-groups", **{"svm.name": svm, "name": name})
+        recs = self.records("/application/consistency-groups",
+                            **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name"})
         return recs[0] if recs else None
 
     def cgs_for_volume(self, svm, volume_name):

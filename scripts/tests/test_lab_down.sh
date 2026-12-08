@@ -263,6 +263,17 @@ reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh 
   && ok "lock check failed: rc 3, nothing deleted" || bad "check failed (rc=$RC)"
 reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes --ignore-lock-check
 [[ $RC -eq 0 ]] && grep -q '^terraform .*destroy' "$LOG" && ok "--ignore-lock-check proceeds" || bad "ignore (rc=$RC)"
+# review #190: a failing `aws lambda invoke` (not a FunctionError) must not read as "no lock"
+reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l] | .errors={"lambda invoke":"TooManyRequestsException"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'TooManyRequests' "$T/out" \
+  && ok "lambda invoke error: rc 3, nothing deleted, error shown" || bad "invoke error (rc=$RC)"
+reset "$(jq -c '.snap_locks=["2026-12-08T10:00:00"]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && ok "lock time without an offset: unreadable, rc 3" || bad "no offset (rc=$RC)"
+reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes --ignore-lock-check
+! grep -q 'no running snapshot lock' "$T/out" && grep -q 'not verified' "$T/out" && ok "--ignore-lock-check does not claim no lock" || bad "ignore wording"
+JUST="$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)"  # expired, but within the margin
+reset "$(jq -c --arg l "$JUST" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_LOCK_MARGIN=300" run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && ok "lock within the safety margin still stops" || bad "margin (rc=$RC)"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
 exit $fail
