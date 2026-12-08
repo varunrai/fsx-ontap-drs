@@ -22,10 +22,20 @@ grep -q 'isolated_sg_name *= *aws_security_group.isolated.name' "$S" && grep -q 
 O="$MOD/ssm/post-launch-once.ps1"
 ! grep -qE 'Set-Content|New-Item|Remove-Item|Clear-Fsxn|Restart|Start-SSMAutomationExecution|exit 3010' "$O" \
   && ok "once block makes no changes" || bad "once block side effects"
-grep -q "CreateNew" "$S" && grep -q 'catch { if (Test-Path $onceMarker) { Wait-FsxnTriggerOwner' "$S" \
+# #200: the claim is its own file, defined after the guard and the preamble, called after the reboot step.
+K="$MOD/ssm/post-launch-claim.ps1"
+grep -q "'CreateNew'" "$K" && grep -q 'Wait-FsxnTriggerOwner \$Marker' "$K" \
   && ok "marker is created atomically; a losing run waits for the owner" || bad "marker creation"
-M="$(grep -n "CreateNew" "$S" | cut -d: -f1)"
+grep -q 'startTicks' "$K" && grep -q 'startTicks' "$O" && ok "claim records the owner process; waiters check it" || bad "owner process"
+grep -q "\.takeover', 'CreateNew'" "$K" && grep -q "\.takeover'" "$O" \
+  && ok "a stale claim is taken over once per instance (CreateNew token)" || bad "takeover token"
+grep -qE '^function Enter-FsxnTriggerClaim' "$K" && [ "$(grep -cvE '^\s*(#|$)' "$K")" -gt 0 ] && ! grep -qE '^[^ #f}]' "$K" \
+  && ok "claim file defines a function only" || bad "claim file has top-level statements"
+grep -q 'local.guest_preamble, local.post_launch_claim, \[' "$S" && ok "claim defined after guard and preamble" || bad "claim order"
+M="$(grep -n 'Enter-FsxnTriggerClaim \$onceMarker' "$S" | cut -d: -f1)"
 [ -n "$M" ] && [ "$CLR" -lt "$M" ] && ok "marker created after the reboot step (a rebooting run is rerun by SSM)" || bad "marker order"
+grep -q 'return$\|; return }' "$O" && ! grep -q 'Wait-FsxnTriggerOwner' <(sed -n '/^function Enter-FsxnTriggerClaim/,$p' "$O") \
+  && ok "waiting returns on a stale owner instead of failing" || bad "stale return"
 # #163: the SSM client only defines functions and makes no changes; the trigger no longer imports AWSPowerShell itself.
 C="$MOD/ssm/ssm-client.ps1"
 ! grep -qE 'Set-Content|New-Item|Remove-Item|Clear-Fsxn|Restart|exit ' "$C" && ! grep -vE '^\s*(#|$)' "$C" | grep -qvE '^(function |\$script:FsxnSsmClient = \$null|\s|\})' \
