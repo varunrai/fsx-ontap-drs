@@ -4,6 +4,7 @@ import json
 
 from . import logic
 from .logic import DRILL, FailClosed
+from .ontap import OntapError
 
 
 class DrillMixin:
@@ -24,6 +25,7 @@ class DrillMixin:
             if not self.ontap.volume(svm, cname):
                 self.ontap.create_flexclone(svm, cname, v, snap, comment)
                 self._note(f"created FlexClone {cname} from {v}@{snap}")
+            self._drop_clone_ladder(svm, cname)
             if self.cfg.qos_policy:
                 self.ontap.set_volume_qos(self.ontap.volume(svm, cname)["uuid"], self.cfg.qos_policy)
             clones[v] = cname
@@ -138,6 +140,27 @@ class DrillMixin:
         if not rec.get("allowInconsistentSnapshots"):
             raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
         self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
+
+    CLONE_LADDER_FIELDS = "uuid,name,snapshot_policy,snapshot_locking_enabled"
+
+    def _drop_clone_ladder(self, svm, cname):
+        """#201: ONTAP gives a FlexClone its parent's snapshot policy and snapshot locking (the POST ignores
+        snapshot_locking_enabled and refuses snapshot_policy). Left alone, a drill clone of a protected volume takes
+        its own locked snapshots and teardown cannot delete it until they expire. Set the policy to none (fail closed
+        if it does not take), then turn locking off; ONTAP refuses that if a scheduled snapshot already landed on the
+        clone, which only delays its teardown until that one lock expires."""
+        uuid = self.ontap.volume(svm, cname)["uuid"]
+        self.ontap.set_volume_snapshot_policy(uuid, "none", enable_locking=False)
+        try:
+            self.ontap.disable_snapshot_locking(uuid)
+        except OntapError as e:
+            self._note(f"#201: WARNING snapshot locking stays on for {cname} ({e}); its teardown waits until the "
+                       "locked snapshot expires")
+        vol = self.ontap.volume(svm, cname, fields=self.CLONE_LADDER_FIELDS) or {}
+        policy = (vol.get("snapshot_policy") or {}).get("name")
+        if policy != "none":
+            raise FailClosed(f"#201: drill clone {cname} still has snapshot policy {policy!r}; it would take locked "
+                             "snapshots that block its teardown")
 
     def teardown(self, instance_id):
         svm, tag = self.cfg.svm, logic.drill_tag(instance_id)

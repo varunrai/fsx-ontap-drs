@@ -624,6 +624,64 @@ class DrillTests(unittest.TestCase):
         self.assertNotIn(DR, aws.sgs)  # network stays isolated until open_network
         self.assertEqual(rec_of(aws)["instanceId"], SRC)
 
+    def _ladder_parent(self, ontap, name="app01_data"):
+        """The parent as onboarding leaves it (#180): the ladder policy with snapshot locking on."""
+        ontap.vols[name]["snapshot_policy"] = {"name": logic.LADDER_POLICY}
+        ontap.vols[name]["snapshot_locking_enabled"] = True
+
+    def test_fake_clone_inherits_ladder_and_locking_like_ontap(self):
+        # #201, lab run 9: ONTAP gives a FlexClone its parent's snapshot policy and snapshot locking.
+        _, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        ontap.create_flexclone("svm1", "c1", "app01_data", LOCKED, "")
+        self.assertEqual(ontap.vols["c1"]["snapshot_policy"], {"name": logic.LADDER_POLICY})
+        self.assertTrue(ontap.vols["c1"]["snapshot_locking_enabled"])
+
+    def test_drill_clone_drops_ladder_policy_and_locking(self):
+        # #201: an inherited ladder makes the clone take locked snapshots that block its teardown.
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        orch.prepare(DR)
+        cname = f"{logic.drill_tag(DR)}_app01_data"
+        clone = ontap.vols[cname]
+        self.assertEqual(clone["snapshot_policy"], {"name": "none"})
+        self.assertFalse(clone["snapshot_locking_enabled"])
+        parent = ontap.vols["app01_data"]
+        self.assertEqual(parent["snapshot_policy"], {"name": logic.LADDER_POLICY})  # production untouched
+        self.assertTrue(parent["snapshot_locking_enabled"])
+        orch.teardown(DR)
+        self.assertNotIn(cname, ontap.vols)
+
+    def test_drill_clone_unlock_refused_is_noted_not_fatal(self):
+        # A scheduled snapshot can land on the clone between creation and the PATCH; ONTAP then refuses
+        # turning locking off (524849). The policy change still stops further snapshots; the drill goes on.
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        ontap.refuse_unlock = True
+        res = orch.prepare(DR)
+        clone = ontap.vols[f"{logic.drill_tag(DR)}_app01_data"]
+        self.assertEqual(clone["snapshot_policy"], {"name": "none"})
+        self.assertTrue(clone["snapshot_locking_enabled"])
+        self.assertTrue(any("#201" in n and "locking stays on" in n for n in res["notes"]))
+
+    def test_drill_clone_policy_that_does_not_change_fails_closed(self):
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        ontap.policy_patch_ignored.add(f"{logic.drill_tag(DR)}_app01_data")
+        with self.assertRaises(FailClosed) as cm:
+            orch.prepare(DR)
+        self.assertIn("#201", str(cm.exception))
+
+    def test_drill_retry_drops_ladder_on_an_existing_clone(self):
+        # A retried prepare finds the clone from the first attempt (which may have died before the PATCH).
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        cname = f"{logic.drill_tag(DR)}_app01_data"
+        ontap.create_flexclone("svm1", cname, "app01_data", LOCKED, "")
+        orch.prepare(DR)
+        self.assertEqual(ontap.vols[cname]["snapshot_policy"], {"name": "none"})
+        self.assertFalse(ontap.vols[cname]["snapshot_locking_enabled"])
+
     def test_open_network_drill_after_prepare_only(self):
         orch, _, aws = build(drill=True)
         with self.assertRaises(FailClosed):
