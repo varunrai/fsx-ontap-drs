@@ -110,7 +110,12 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
    closed. The Automation parameter `SnapshotSelection` takes the same values (or `default`) for one run. Several volumes without a configured consistency group fail closed
    ([safety-model.md](./safety-model.md#fail-closed-rules)); only `latest` honours `allowInconsistentSnapshots`.
 3. One FlexClone per volume, `drl_<id>_<volume>`, with the comment
-   `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos`.
+   `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos`. ONTAP gives a clone
+   its parent's snapshot policy and snapshot locking, so a clone of a protected volume would take its own locked
+   snapshots and teardown could not delete it until they expired (lab run 9, [#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)). Right after creating the clone,
+   `prepare` sets its snapshot policy to `none` (fails closed if that does not take) and turns snapshot locking
+   off. If a scheduled snapshot already landed on the clone, ONTAP refuses the second step; the drill goes on with
+   a warning, and the clone's teardown waits until that one lock expires.
 4. An igroup `drl_<id>` containing only `…:drill-<id>`; the clone LUNs are mapped with the production LUN ids.
 5. **Verified good.** When `finalize` reports the drill `Success` with no containment, the snapshot the clones
    came from becomes the host record's `lastVerifiedGood` (also kept in `verifiedHistory`, five newest), and its
