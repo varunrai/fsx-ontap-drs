@@ -20,6 +20,7 @@ from .launch import LaunchMixin
 from .logic import DRILL, NOOP, FailClosed
 from .onboarding import OnboardingMixin
 from .recovery import RecoveryMixin
+from .restore_points import RestorePointsMixin
 
 
 def _as_bool(value):
@@ -38,7 +39,7 @@ def _option(explicit, record, key, default):
     return explicit
 
 
-class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, OrchestratorBase):
+class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, RestorePointsMixin, OrchestratorBase):
     """The workflows, one mixin per concern (drill.py, recovery.py, launch.py, onboarding.py) on the shared base."""
 
     def __init__(self, *args, **kwargs):

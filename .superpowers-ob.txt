@@ -1,0 +1,76 @@
+PASS --help exits 0 with usage
+PASS no args exits 2, no aws call
+PASS invalid instance id exits 2, no aws call
+PASS instance id with injection exits 2, no aws call
+PASS hostname too long exits 2, no aws call
+PASS hostname with quote exits 2, no aws call
+PASS iqn without iqn. prefix exits 2, no aws call
+PASS cg with injection exits 2, no aws call
+PASS missing hostname exits 2, no aws call
+PASS flag without value exits 2, no aws call
+PASS unknown flag exits 2, no aws call
+PASS settings not an object exits 2, no aws call
+PASS ladder syntax exits 2, no aws call
+PASS ladder injection exits 2, no aws call
+PASS preflight rejects invalid instance id
+PASS onboarded state: rerun exits 0, no mutating calls
+PASS onboarded state: no new launch template version
+PASS preflight fail aborts (rc=1), no mutating calls
+PASS fresh state: order preflight(2) agent(26) register(38) launch(46,49,50) trigger(52)
+PASS user values never reach PowerShell source
+PASS fresh state: module outputs used (no lab outputs available)
+PASS second run after fresh: exits 0, no mutating calls
+PASS changed setting: only register_source is called
+PASS --isolated-sg-id override and --drill
+PASS lab path: install-drs-agent.sh and configure-drs.sh with no args
+PASS lab path: drs-test.sh drill
+PASS drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs
+PASS drs-test.sh settings with DRS_FSXN_HOST=app01 reads host/APP01
+PASS drs-test.sh settings with DRS_FSXN_HOST=App01.corp.example.com reads host/APP01
+PASS drs-test.sh settings with DRS_FSXN_HOST=APP01 reads host/APP01
+PASS tag missing: create-tags sets drs-fsxn:host
+PASS tag equal: skipped with a message, no create-tags
+PASS tag different: updated
+PASS tag value is upper-case for a lower-case --hostname
+PASS preflight fail: no tag is set
+PASS source server without awsInstanceID: accurate message
+PASS preflight warns on 1 session per LIF
+PASS onboard.sh starts the DiskReport association once
+PASS preflight: LUNs, consistency group and LIFs found with real ONTAP shapes
+PASS preflight: failed ONTAP call is logged, fact unknown, warns
+PASS preflight: failed preflight_facts call leaves every ONTAP fact unknown (warn)
+PASS preflight: no igroup for the IQN fails igroup_luns
+PASS preflight: LIF lookup failure leaves reachability unknown
+PASS preflight: explicit --cg is looked up and passes when it covers the volumes
+PASS preflight: unknown --cg fails
+PASS preflight: discovered CG covering a subset of the volumes is not accepted
+PASS preflight: explicit --cg covering a subset fails
+PASS preflight --svm: svm.name in igroup, lun-map, CG and LIF queries
+PASS preflight: svm_name Terraform output is the default SVM
+PASS preflight: no --svm and no Terraform output: the Lambda scopes to its configured SVM
+PASS invalid LIF addresses dropped with a warning, only the valid one tested
+PASS same hostname, other instance id: aborts (rc=1) before any mutating call
+PASS agent present, replication settings differ: one update-replication-configuration, no install
+PASS replication settings already correct: read, no update
+PASS only autoReplicateNewDisks wrong: one update turns it off, no agent install
+PASS autoReplicateNewDisks already off: no update
+PASS configure-drs.sh ignores exported HOST/SRC
+PASS drs-test.sh ignores exported HOST
+PASS install-drs-agent.sh ignores exported HOST/SRC
+PASS progress: steps 1-4 in order, done, preflight summary, same startedAt
+PASS progress: every record < 4096 bytes
+PASS progress: preflight FAIL recorded as failed at step 1
+PASS progress: failure in step 4 recorded as failed at step 4
+PASS progress: put failure does not change the result
+PASS progress: lower-case hostname uses the upper-case key
+PASS --boot-login converts the source and sets bootLogin in the host record
+PASS --boot-login stops before the host record when saved logins are left
+PASS --verify-reboot without --boot-login is refused before any aws call
+PASS no --boot-login: source left as it is
+PASS default ladder sent after register_source
+PASS tags only the host's FSx volumes drs-fsxn:protect=true
+PASS rerun: volumes already tagged, no tag-resource
+PASS --ladder overrides the schedules
+PASS --no-ladder skips the ladder and the tags
+PASS ensure_ladder error stops onboarding before step 4, progress failed
+PASS onboard.sh only made allowlisted aws operations

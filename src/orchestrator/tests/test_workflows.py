@@ -77,6 +77,11 @@ class LockRuleTests(unittest.TestCase):
         self.assertFalse(logic.is_locked(snap, self.NOW))
         self.assertFalse(logic.may_delete(snap, self.NOW))
 
+    def test_duration_hours_reads_ontap_retention(self):
+        self.assertEqual([logic.duration_hours(x) for x in ("PT24H", "P7D", "P1DT2H", "PT90M", "", "garbage", "P")],
+                         [24, 168, 26, 1.5, None, None, None])
+        self.assertEqual(logic.hours_duration(24), "PT24H")
+
     def test_iso_utc_formats_for_ontap(self):
         self.assertEqual(logic.iso_utc(self.NOW), "2026-12-08T10:00:00Z")
 
@@ -148,6 +153,92 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
     def test_config_lock_max_hours_default_and_env(self):
         self.assertEqual(Config.from_env({"SVM_NAME": "s"}).lock_max_hours, 840)
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "LOCK_MAX_HOURS": "3"}).lock_max_hours, 3)
+
+
+class LadderTests(unittest.TestCase):
+    """#180: ensure_ladder sets a locked snapshot policy on the host's volumes, never lowering one."""
+    HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+
+    def test_ensure_ladder_single_volume_sets_policy_locking_and_first_snapshot(self):
+        orch, ontap, _ = build()
+        out = orch.ensure_ladder("APP01", self.HOURLY)
+        vol = ontap.vols["app01_data"]
+        self.assertEqual((vol["snapshot_policy"]["name"], vol["snapshot_locking_enabled"]), (logic.LADDER_POLICY, True))
+        pol = ontap.policies[logic.LADDER_POLICY]
+        self.assertEqual([(c["schedule"]["name"], c["count"], c["retention_period"]) for c in pol["copies"]],
+                         [("hourly", 24, "PT24H")])
+        first = [sn for sn in ontap.snaps[vol["uuid"]] if sn["name"].startswith("drsfsxn_onboard_")]
+        self.assertEqual(len(first), 1)
+        self.assertTrue(logic.is_locked(first[0], orch._now()))
+        self.assertEqual((out["target"], out["firstSnapshot"]), ("volume", first[0]["name"]))
+
+    def test_first_snapshot_lock_is_capped(self):
+        orch, ontap, _ = build()
+        orch.cfg.lock_max_hours = 30
+        orch.ensure_ladder("APP01", [{"schedule": "daily", "count": 2, "retentionHours": 30}])
+        first = ontap.snaps[ontap.vols["app01_data"]["uuid"]][-1]
+        self.assertEqual(logic.lock_expiry(first), orch._now() + logic.timedelta(hours=30))
+
+    def test_ensure_ladder_refuses_retention_over_cap_before_any_write(self):
+        orch, ontap, _ = build()
+        orch.cfg.lock_max_hours = 3
+        with self.assertRaisesRegex(ValueError, "lock_max_hours"):
+            orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertEqual([c for c in ontap.calls if c[0] != "cli_sessions"], [])
+
+    def test_ensure_ladder_refuses_unknown_schedule(self):
+        orch, _, _ = build()
+        with self.assertRaisesRegex(ValueError, "schedule"):
+            orch.ensure_ladder("APP01", [{"schedule": "minutely", "count": 1, "retentionHours": 1}])
+
+    def test_ensure_ladder_never_lowers_existing_policy(self):
+        orch, ontap, _ = build()
+        ontap.create_snapshot_policy("svm1", logic.LADDER_POLICY,
+                                     [{"schedule": {"name": "hourly"}, "count": 48, "retention_period": "PT48H",
+                                       "prefix": "drsfsxn_hourly"}])
+        orch.ensure_ladder("APP01", self.HOURLY)
+        c = ontap.policies[logic.LADDER_POLICY]["copies"][0]
+        self.assertEqual((c["count"], c["retention_period"]), (48, "PT48H"))
+
+    def test_ensure_ladder_lengthens_a_shorter_policy_and_keeps_other_schedules(self):
+        orch, ontap, _ = build()
+        ontap.create_snapshot_policy("svm1", logic.LADDER_POLICY, [
+            {"schedule": {"name": "hourly"}, "count": 6, "retention_period": "PT6H", "prefix": "drsfsxn_hourly"},
+            {"schedule": {"name": "weekly"}, "count": 2, "retention_period": "P14D", "prefix": "drsfsxn_weekly"}])
+        orch.ensure_ladder("APP01", self.HOURLY)
+        copies = {c["schedule"]["name"]: (c["count"], c["retention_period"])
+                  for c in ontap.policies[logic.LADDER_POLICY]["copies"]}
+        self.assertEqual(copies, {"hourly": (24, "PT24H"), "weekly": (2, "P14D")})
+
+    def test_ensure_ladder_multi_volume_targets_cg(self):
+        orch, ontap, _ = build(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        out = orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertEqual(out["target"], "cg")
+        self.assertEqual(ontap.cgs["cg_app01"]["snapshot_policy"]["name"], logic.LADDER_POLICY)
+        for v in ("app01_data", "app01_log"):
+            self.assertEqual((ontap.vols[v]["snapshot_policy"]["name"], ontap.vols[v]["snapshot_locking_enabled"]),
+                             ("none", True))
+        self.assertTrue(any(c[0] == "create_cg_snapshot" for c in ontap.calls))
+
+    def test_ensure_ladder_multi_volume_without_cg_fails_closed(self):
+        orch, _, _ = build(volumes=("app01_data", "app01_log"))
+        with self.assertRaisesRegex(FailClosed, "G-09"):
+            orch.ensure_ladder("APP01", self.HOURLY)
+
+    def test_ensure_ladder_is_idempotent(self):
+        orch, ontap, _ = build()
+        orch.ensure_ladder("APP01", self.HOURLY)
+        n = len(ontap.calls)
+        out = orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertEqual(ontap.calls[n:], [])
+        self.assertIsNone(out["firstSnapshot"])
+
+    def test_ensure_ladder_fails_closed_when_locking_does_not_stick(self):
+        orch, ontap, _ = build()
+        ontap.ignore_locking = True
+        with self.assertRaisesRegex(FailClosed, "locking"):
+            orch.ensure_ladder("APP01", self.HOURLY)
 
 
 class LabToolsTests(unittest.TestCase):

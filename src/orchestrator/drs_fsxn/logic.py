@@ -20,6 +20,8 @@ DRILL_MARKER = "drs-fsxn-drill"
 LADDER_PREFIX = "drsfsxn_"
 LADDER_POLICY = "drsfsxn_ladder"
 LOCK_FIELD = "snaplock_expiry_time"  # ONTAP REST snapshot field holding the lock expiry
+# Cron schedules every ONTAP cluster has by default; the ladder uses only these, so it never creates schedules.
+LADDER_SCHEDULES = ("5min", "8hour", "hourly", "daily", "weekly")
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
@@ -257,3 +259,20 @@ def capped_expiry(now, requested_seconds, cap_hours):
 def iso_utc(value):
     """ISO 8601 text ONTAP accepts for a time (UTC, seconds)."""
     return value.astimezone(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
+
+
+def duration_hours(text):
+    """Hours in an ISO 8601 duration such as PT24H or P7D (ONTAP retention_period); None if unreadable."""
+    m = _DURATION.match(text or "")
+    if not m or not any(m.groups()):
+        return None
+    d, h, mi, se = (int(g or 0) for g in m.groups())
+    return d * 24 + h + mi / 60 + se / 3600
+
+
+def hours_duration(hours):
+    """ISO 8601 duration for whole hours, as ONTAP takes it for retention_period."""
+    return f"PT{int(hours)}H"

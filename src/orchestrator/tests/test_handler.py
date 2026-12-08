@@ -66,8 +66,14 @@ class DispatchTests(unittest.TestCase):
 
     def test_every_documented_action_has_a_handler(self):
         documented = {"prepare", "open_network", "verify_sessions", "finalize", "early_trigger", "teardown", "sweep",
-                      "register_source", "lab_setup", "lab_cleanup", "inspect", "ontap_get", "preflight_facts"}
+                      "register_source", "lab_setup", "lab_cleanup", "inspect", "ontap_get", "preflight_facts",
+                      "ensure_ladder"}
         self.assertEqual(set(handler._actions(mock.MagicMock())), documented)
+
+    def test_ensure_ladder_is_routed(self):
+        sched = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+        orch, _ = self._call({"action": "ensure_ladder", "hostname": "APP01", "schedules": sched})
+        orch.ensure_ladder.assert_called_once_with("APP01", sched, True)
 
     def test_state_change_events_map_to_early_trigger_or_teardown(self):
         for state, method in (("running", "early_trigger"), ("terminated", "teardown")):
