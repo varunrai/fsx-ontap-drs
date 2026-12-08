@@ -37,7 +37,7 @@ unit-tested only.
 | <a id="g-17"></a>G-17 | DRS post-launch capabilities | SSM Command trigger instead of `DYNAMIC` ([L-11](#l-11)) | |
 | <a id="g-18"></a>G-18 | Application-consistent snapshots | Out of scope: crash-consistent only | |
 | <a id="g-19"></a>G-19 | Failback | Reverse replication, boot disk only ([T-21](#t-21)) | |
-| <a id="g-20"></a>G-20 | Region or FSxN-level failure | Out of scope: Multi-AZ covers AZ loss only | |
+| <a id="g-20"></a>G-20 | Region or FSxN-level failure | Out of scope by decision: Multi-AZ covers AZ loss only; cross-Region DR is future work | [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180) |
 | <a id="g-21"></a>G-21 | Concurrency, retries, idempotency | Retries exercised; a recovery ends a running drill ([L-21](#l-21)) | |
 | <a id="g-22"></a>G-22 | Audit evidence | SNS plus CloudWatch logs | [#27](https://github.com/varunrai/fsx-ontap-drs/issues/27) |
 | <a id="g-23"></a>G-23 | Old source returns after failover | IQN rotation removes its LUN access ([T-19c](#t-19), [T-20](#t-20)) | |
