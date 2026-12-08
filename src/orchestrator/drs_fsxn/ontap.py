@@ -144,6 +144,9 @@ class OntapClient:
         }
         self.post("/storage/volumes", body)
 
+    def set_volume_state(self, volume_uuid, state):
+        self.patch(f"/storage/volumes/{volume_uuid}", {"state": state})
+
     def set_volume_qos(self, volume_uuid, qos_policy):
         self.patch(f"/storage/volumes/{volume_uuid}", {"qos": {"policy": {"name": qos_policy}}})
 
@@ -203,6 +206,10 @@ class OntapClient:
         if enable_locking:
             body["snapshot_locking_enabled"] = True
         self.patch(f"/storage/volumes/{volume_uuid}", body)
+
+    def disable_snapshot_locking(self, volume_uuid):
+        # ONTAP refuses (524849) while the volume holds an unexpired locked snapshot.
+        self.patch(f"/storage/volumes/{volume_uuid}", {"snapshot_locking_enabled": False})
 
     def set_cg_snapshot_policy(self, cg_uuid, policy):
         self.patch(f"/application/consistency-groups/{cg_uuid}", {"snapshot_policy": {"name": policy}})

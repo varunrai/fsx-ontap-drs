@@ -4,6 +4,7 @@ import json
 
 from . import logic
 from .logic import DRILL, FailClosed
+from .ontap import OntapError
 
 
 class DrillMixin:
@@ -21,9 +22,16 @@ class DrillMixin:
         clones = {}
         for v in volumes:
             cname = logic.clone_name(iid, v)
-            if not self.ontap.volume(svm, cname):
+            created = not self.ontap.volume(svm, cname)
+            if created:
                 self.ontap.create_flexclone(svm, cname, v, snap, comment)
                 self._note(f"created FlexClone {cname} from {v}@{snap}")
+            try:
+                self._drop_clone_ladder(svm, cname)
+            except Exception:
+                if created:  # a clone left with the ladder would keep taking locked snapshots
+                    self._discard_new_clone(svm, cname, iid)
+                raise
             if self.cfg.qos_policy:
                 self.ontap.set_volume_qos(self.ontap.volume(svm, cname)["uuid"], self.cfg.qos_policy)
             clones[v] = cname
@@ -139,6 +147,59 @@ class DrillMixin:
             raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
         self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
 
+    CLONE_LADDER_FIELDS = "uuid,name,snapshot_policy,snapshot_locking_enabled"
+
+    def _drop_clone_ladder(self, svm, cname):
+        """#201: ONTAP gives a FlexClone its parent's snapshot policy and snapshot locking (the POST ignores
+        snapshot_locking_enabled and refuses snapshot_policy). Left alone, a drill clone of a protected volume takes
+        its own locked snapshots and teardown cannot delete it until they expire. Set the policy to none (fail closed
+        if it does not take), then turn locking off; ONTAP refuses that if a scheduled snapshot already landed on the
+        clone, which only delays its teardown until that one lock expires."""
+        uuid = self.ontap.volume(svm, cname)["uuid"]
+        self.ontap.set_volume_snapshot_policy(uuid, "none", enable_locking=False)
+        try:
+            self.ontap.disable_snapshot_locking(uuid)
+        except OntapError as e:
+            self._note(f"#201: WARNING snapshot locking stays on for {cname} ({e}); its teardown waits until the "
+                       "locked snapshot expires")
+        vol = self.ontap.volume(svm, cname, fields=self.CLONE_LADDER_FIELDS) or {}
+        policy = (vol.get("snapshot_policy") or {}).get("name")
+        if policy != "none":
+            raise FailClosed(f"#201: drill clone {cname} still has snapshot policy {policy!r}; it would take locked "
+                             "snapshots that block its teardown")
+
+    def _discard_new_clone(self, svm, cname, iid):
+        """#201: remove a clone this prepare created when its ladder could not be dropped. Never masks the original
+        error: a failure here is only noted (teardown and the sweep remove the clone later)."""
+        try:
+            vol = self.ontap.volume(svm, cname)
+            if vol:
+                logic.assert_drill_owned_volume(vol, iid)  # never anything but this drill's own clone
+                self.ontap.delete_volume(vol["uuid"])
+                self._note(f"#201: removed {cname}: its snapshot policy could not be set to none")
+        except Exception as e:  # noqa: BLE001
+            self._note(f"#201: could not remove {cname} ({type(e).__name__}: {e}); teardown removes it")
+
+    def _delete_clone(self, vol):
+        """Delete a drill clone. ONTAP refuses (525058) while it holds a locked snapshot (#201), and was seen to
+        refuse an offline clone whose only lock had expired (lab run 9): then bring it online, set its policy to none
+        and turn locking off (ONTAP accepts that only without a running lock) and delete again.
+        Returns None when deleted, else why it is held."""
+        try:
+            self.ontap.delete_volume(vol["uuid"])
+            return None
+        except OntapError as e:
+            if "525058" not in str(e):
+                raise
+        try:
+            self.ontap.set_volume_state(vol["uuid"], "online")
+            self.ontap.set_volume_snapshot_policy(vol["uuid"], "none", enable_locking=False)
+            self.ontap.disable_snapshot_locking(vol["uuid"])
+        except OntapError as e:
+            return f"a locked snapshot (ONTAP: {e})"
+        self.ontap.delete_volume(vol["uuid"])
+        return None
+
     def teardown(self, instance_id):
         svm, tag = self.cfg.svm, logic.drill_tag(instance_id)
         removed = []
@@ -158,14 +219,20 @@ class DrillMixin:
         if ig:
             self.ontap.delete_igroup(ig["uuid"])
             removed.append(f"igroup:{tag}")
-        parents = set()
+        parents, held = set(), {}
         for vol in clones:
+            why = self._delete_clone(vol)
+            if why:  # its parent snapshot still backs it: keep that too
+                held[vol["name"]] = why
+                self._note(f"#201: {vol['name']} held by {why}; the sweep deletes it once the lock expires")
+                continue
             parents.add(((vol.get("clone") or {}).get("parent_volume") or {}).get("name"))
-            self.ontap.delete_volume(vol["uuid"])
             removed.append(f"volume:{vol['name']}")
-        removed += self._delete_drill_snapshots(tag, sorted(filter(None, parents)))
+        held_parents = {((v.get("clone") or {}).get("parent_volume") or {}).get("name")
+                        for v in clones if v["name"] in held}
+        removed += self._delete_drill_snapshots(tag, sorted(filter(None, parents - held_parents)))
         self._note(f"teardown {instance_id}: {removed}")
-        return {"instanceId": instance_id, "removed": removed}
+        return {"instanceId": instance_id, "removed": removed, **({"held": held} if held else {})}
 
     def _unmap_clone_luns(self, vol, tag):
         """Unmap every LUN of a drill clone; a map to any igroup but the drill's own stops the teardown."""
@@ -226,7 +293,7 @@ class DrillMixin:
 
     def sweep(self):
         """Scheduled cleanup. One failing drill is recorded in report["errors"]; it never stops the others."""
-        report = {"tornDown": [], "expiredRunning": [], "orphanSnapshots": [], "errors": []}
+        report = {"tornDown": [], "expiredRunning": [], "orphanSnapshots": [], "held": {}, "errors": []}
         seen = {}
         for vol in self.ontap.volumes(self.cfg.svm, f"{logic.DRILL_PREFIX}*"):
             meta = logic.parse_drill_comment(vol.get("comment"))
@@ -284,8 +351,11 @@ class DrillMixin:
     def _sweep_drill(self, iid, meta, report):
         state = self.aws.instance_state(iid)
         if state in logic.GONE_STATES:
-            self.teardown(iid)
-            report["tornDown"].append(iid)
+            res = self.teardown(iid)
+            if res.get("held"):  # #201: a clone with a running lock; retried on every sweep, not an error
+                report["held"][iid] = res["held"]
+            else:
+                report["tornDown"].append(iid)
         elif int(meta.get("expires", "0")) < self.clock():
             report["expiredRunning"].append(iid)
 
