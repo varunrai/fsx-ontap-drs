@@ -49,6 +49,36 @@ class HelperTests(unittest.TestCase):
         self.assertIn("notes", orch.prepare(DR))
 
 
+class LockRuleTests(unittest.TestCase):
+    """#180: lock cap and lock reading rules."""
+    NOW = logic._iso("2026-12-08T10:00:00Z")
+
+    def test_capped_expiry_clips_to_cap(self):
+        expiry, clipped = logic.capped_expiry(self.NOW, 10 * 3600, 3)
+        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T13:00:00Z"), True))
+
+    def test_capped_expiry_under_cap_unchanged(self):
+        expiry, clipped = logic.capped_expiry(self.NOW, 3600, 3)
+        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T11:00:00Z"), False))
+
+    def test_lock_expiry_missing_is_none(self):
+        self.assertIsNone(logic.lock_expiry({"name": "s"}))
+
+    def test_is_locked_future_and_past(self):
+        self.assertTrue(logic.is_locked({"snaplock_expiry_time": "2026-12-08T11:00:00Z"}, self.NOW))
+        self.assertFalse(logic.is_locked({"snaplock_expiry_time": "2026-12-08T09:00:00Z"}, self.NOW))
+        self.assertTrue(logic.may_delete({"snaplock_expiry_time": "2026-12-08T09:00:00Z"}, self.NOW))
+        self.assertTrue(logic.may_delete({"name": "s"}, self.NOW))
+
+    def test_iso_utc_formats_for_ontap(self):
+        self.assertEqual(logic.iso_utc(self.NOW), "2026-12-08T10:00:00Z")
+
+    def test_unparsable_lock_is_not_locked_but_not_deletable(self):
+        snap = {"snaplock_expiry_time": "garbage"}
+        self.assertFalse(logic.is_locked(snap, self.NOW))
+        self.assertFalse(logic.may_delete(snap, self.NOW))
+
+
 class LabToolsTests(unittest.TestCase):
     def test_setup_is_idempotent_and_cleanup_reports_the_group(self):
         orch, ontap, _ = build()
