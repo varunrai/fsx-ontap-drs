@@ -130,6 +130,9 @@ locals {
   })))
   # #150: the early trigger and DRS both run the trigger; the first run owns the attach, a later one waits for it.
   post_launch_once = split("\n", trimspace(file("${path.module}/ssm/post-launch-once.ps1")))
+  # #200: the claim (CreateNew marker with the owner's process, once-per-instance takeover of a stale claim). Function
+  # definition only; called after the guard and the reboot step.
+  post_launch_claim = split("\n", trimspace(file("${path.module}/ssm/post-launch-claim.ps1")))
   # #163: start and watch the Automation through the AWS SDK instead of importing AWSPowerShell (44 to 47 s).
   # Function definitions only; first, because the once block's waiting path uses them.
   ssm_client = split("\n", trimspace(file("${path.module}/ssm/ssm-client.ps1")))
@@ -152,11 +155,13 @@ resource "aws_ssm_document" "post_launch_trigger" {
         # IQN (lab incident L-17). Remove them and reboot (exit 3010 -> SSM reboots and re-runs this
         # script) before the Automation starts, so the trigger survives and no stale login exists.
         # The guard runs before the preamble (which writes to C:) so a refused run changes nothing.
-        runCommand = concat(local.ssm_client, local.post_launch_once, local.post_launch_guard, local.guest_preamble, [
-          "if ((Clear-FsxnPersistentTarget) -gt 0) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
+        runCommand = concat(local.ssm_client, local.post_launch_once, local.post_launch_guard, local.guest_preamble, local.post_launch_claim, [
+          # #200: a run taking over a stale claim skips this: the owner passed it, and the attach it may have started
+          # has made new persistent logins that must not be removed.
+          "if (-not $script:FsxnStaleClaim -and ((Clear-FsxnPersistentTarget) -gt 0)) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
           "$iid = Get-FsxnImdsInstanceId; $region = Get-FsxnImds 'placement/region'",
-          "if ($onceMarker) { New-Item -ItemType Directory -Path (Split-Path $onceMarker) -Force | Out-Null; try { $fs = [System.IO.File]::Open($onceMarker, 'CreateNew', 'Write'); $fs.Close() } catch { if (Test-Path $onceMarker) { Wait-FsxnTriggerOwner $onceMarker } else { throw } } }",
-          "try { $exec = Start-FsxnAutomation -DocumentName '${aws_ssm_document.attach_luns.name}' -InstanceId ([string]$iid) -Region $region } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
+          "if ($onceMarker) { Enter-FsxnTriggerClaim $onceMarker }",
+          "try { $exec = Start-FsxnAutomation -DocumentName '${aws_ssm_document.attach_luns.name}' -InstanceId ([string]$iid) -Region $region -ClientToken $script:FsxnClaimToken } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
           "if ($onceMarker) { @{ executionId = [string]$exec; region = $region; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress | Set-Content -Path $onceMarker -Encoding UTF8 }",
           "Write-Output \"started automation $exec for $iid\"",
           "do { Start-Sleep -Seconds 15; $e = Get-FsxnAutomation -ExecutionId $exec -Region $region } while ($e.Status -in 'Pending', 'InProgress', 'Waiting')",
