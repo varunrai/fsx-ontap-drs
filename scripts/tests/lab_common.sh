@@ -21,6 +21,7 @@ case "${@: -1}" in
   vpc_id) printf vpc-0aaaaaaaaaaaaaaaa ;; source_instance_id) printf i-0123456789abcdef0 ;; source_hostname) printf APP01 ;;
   host_backends) [[ -n "${FAKE_TF_HOST_BACKENDS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_HOST_BACKENDS" ;;
   sources) one='{"APP01":"i-0123456789abcdef0"}'; printf '%s' "${FAKE_TF_SOURCES:-$one}" ;;
+  fsx_file_system_ids) fs='{"primary":"fs-0aaaaaaaaaaaaaaaa"}'; printf '%s' "${FAKE_TF_FSX_IDS:-$fs}" ;;
   *) exit 1 ;;
 esac
 STUB

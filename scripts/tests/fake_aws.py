@@ -99,10 +99,13 @@ def main(argv):
     elif (svc, op) == ("fsx", "describe-file-systems"):
         out(st["deploy"])
     elif (svc, op) == ("fsx", "describe-volumes"):
+        if st.get("fsx_describe_err"):
+            print(f"An error occurred ({st['fsx_describe_err']})", file=sys.stderr); sys.exit(254)
         tagged = st.setdefault("protect_tagged", [])
         arn = "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/"
         vols = [("fsvol-0aaaaaaaaaaaaaaa1", "app01_data", "vu-1"), ("fsvol-0aaaaaaaaaaaaaaa2", "app01_log", "vu-2"),
                 ("fsvol-0aaaaaaaaaaaaaaa9", "other_data", "vu-9")] + [tuple(r) for r in st.get("restored", [])]
+        vols = [v for v in vols if v[0] not in st.get("deleted_vols", [])]
         out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
                           "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": "svm-0aaaaaaaaaaaaaaaa"},
                           "Tags": [{"Key": "drs-fsxn:protect", "Value": "true"}] if i in tagged else []}

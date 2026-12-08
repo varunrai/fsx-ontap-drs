@@ -175,6 +175,9 @@ It restores the newest completed recovery point of the volume to a new volume `d
 checks that it has the same LUNs with the same sizes, deletes it, and records the result in SSM
 `<prefix>/backup/<volume name>` for the status page. A restore takes 10 to 60 minutes. Exit 0 is pass, 1 is fail (the
 reason is printed and recorded), 2 is a usage error.
+If a run is interrupted, the scratch volume stays: delete it with
+`aws fsx delete-volume --volume-id <id> --ontap-configuration SkipFinalBackup=true`. `lab-down.sh` also deletes every
+`drsfsxn_rt_*` volume on the lab file systems before `terraform destroy`, because one left behind blocks the SVM delete.
 
 **Restore for real** (the volume is gone, or every snapshot on it is damaged). The same steps, without the delete:
 
