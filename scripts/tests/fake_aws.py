@@ -116,8 +116,8 @@ def main(argv):
     elif (svc, op) == ("fsx", "delete-volume"):
         st.setdefault("deleted_vols", []).append(opt(a, "--volume-id"))
         out({"VolumeId": opt(a, "--volume-id"), "Lifecycle": "DELETING"})
-    elif (svc, op) == ("backup", "list-recovery-points-by-resource"):
-        out({"RecoveryPoints": st.get("recovery_points", [
+    elif (svc, op) in (("backup", "list-recovery-points-by-resource"), ("backup", "list-recovery-points-by-backup-vault")):
+        rps = st.get("recovery_points", [
             {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-old", "Status": "COMPLETED",
              "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T00:00:00Z"},
             {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-new", "Status": "COMPLETED",
@@ -125,12 +125,28 @@ def main(argv):
             {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-other", "Status": "COMPLETED",
              "BackupVaultName": "someone-elses", "CreationDate": "2026-12-08T09:00:00Z"},
             {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-running", "Status": "RUNNING",
-             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T08:00:00Z"}])})
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T08:00:00Z"}])
+        if op == "list-recovery-points-by-resource":
+            # #197, as seen in the lab for FSx: this call does not return BackupVaultName
+            out({"RecoveryPoints": [{k: v for k, v in r.items() if k != "BackupVaultName"} for r in rps]})
+        else:
+            vault, res = opt(a, "--backup-vault-name"), opt(a, "--by-resource-arn")
+            out({"RecoveryPoints": [r for r in rps if r["BackupVaultName"] == vault
+                                    and (res is None or r.get("ResourceArn", res) == res)]})
     elif (svc, op) == ("backup", "get-recovery-point-restore-metadata"):
-        out({"RestoreMetadata": {"Name": "app01_data",
-                                 "OntapConfiguration": json.dumps({"JunctionPath": "/app01_data", "SizeInMegabytes": 20480})}})
+        # #197: the keys AWS Backup returns for an FSx for ONTAP volume (lab run 8)
+        out({"RestoreMetadata": {"FileSystemId": "fs-0aaaaaaaaaaaaaaaa", "Lifecycle": "CREATED", "Name": "app01_data",
+                                 "OntapConfiguration": json.dumps({"JunctionPath": "/app01_data", "SizeInMegabytes": 20480,
+                                                                   "StorageVirtualMachineId": "svm-0aaaaaaaaaaaaaaaa"}),
+                                 "VolumeId": "fsvol-0aaaaaaaaaaaaaaa1", "VolumeType": "ONTAP",
+                                 "aws:backup:request-id": "req-fake-1"}})
     elif (svc, op) == ("backup", "start-restore-job"):
         meta = json.loads(opt(a, "--metadata"))
+        unknown = sorted(set(meta) - {"Name", "OntapConfiguration", "aws:backup:request-id"})
+        if unknown:  # #197: what start-restore-job answered in the lab
+            print("An error occurred (InvalidParameterValueException) when calling the StartRestoreJob operation: "
+                  f"Invalid restore metadata. Restore Metadata has unknown keys {','.join(unknown)}", file=sys.stderr)
+            sys.exit(254)
         st["restore_meta"] = meta
         st["restored"] = [["fsvol-0bbbbbbbbbbbbbbb1", st.get("restored_name") or meta["Name"], "vu-rt"]]
         out({"RestoreJobId": "rj-1"})
