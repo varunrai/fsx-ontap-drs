@@ -140,7 +140,9 @@ scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn>
 ```
 
 `--hostname` is the Windows computer name (1-15 letters, digits and hyphens). `scripts/onboard.sh --help` lists
-the optional overrides. Each step reads the current state first, so a rerun with the same inputs changes nothing:
+the optional overrides. Each step reads the current state first, so a rerun with the same inputs changes nothing.
+One exception: a host onboarded before the [ladder](#ladder) existed gets it on its next rerun (pass `--no-ladder`
+to keep it off), and snapshot locking, once on, cannot be turned off for that volume. The steps:
 
 1. **Preflight**, aborting on any `FAIL` before anything is changed.
 2. **DRS agent**, boot disk only, installed over SSM, with per-server replication settings (staging in the DR
