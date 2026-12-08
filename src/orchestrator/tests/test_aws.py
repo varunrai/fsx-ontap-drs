@@ -43,6 +43,26 @@ def adapter(drs=None, ec2=None):
     return AwsAdapter(FakeSession(drs, ec2), sleep=sleeps.append), sleeps
 
 
+class FakeSsm:
+    def __init__(self, pages):
+        self.pages, self.calls = pages, []
+
+    def get_parameters_by_path(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.pages[kwargs.get("NextToken", 0)]
+
+
+class ListParamsTests(unittest.TestCase):
+    def test_reads_every_page_under_the_path(self):
+        ssm = FakeSsm({0: {"Parameters": [{"Name": "/p/host/A", "Value": "1"}], "NextToken": 1},
+                       1: {"Parameters": [{"Name": "/p/host/B", "Value": "2"}]}})
+        aws, _ = adapter()
+        aws.ssm = ssm
+        self.assertEqual(aws.list_params("/p/host"), {"/p/host/A": "1", "/p/host/B": "2"})
+        self.assertEqual(ssm.calls[0]["Path"], "/p/host")
+        self.assertFalse(ssm.calls[0]["Recursive"])
+
+
 class RecoveryInstanceTests(unittest.TestCase):
     def test_not_found_waits_between_attempts_but_not_after_the_last(self):
         drs = FakeDrs()

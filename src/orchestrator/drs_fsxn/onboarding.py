@@ -19,6 +19,9 @@ class OnboardingMixin:
         unknown = set(settings or {}) - self.REGISTRABLE_SETTINGS
         if unknown:
             raise ValueError(f"unknown settings {sorted(unknown)}")
+        sel = (settings or {}).get("snapshotSelection")
+        if sel is not None and sel not in logic.SELECTIONS:
+            raise ValueError(f"snapshotSelection must be one of {list(logic.SELECTIONS)}, not {sel!r}")
         if self.aws.instance_state(instance_id) in logic.GONE_STATES:
             raise FailClosed(f"{instance_id} does not exist")
         rec = self.aws.get_json_param(self.cfg.host_param(host)) or {}
@@ -28,6 +31,9 @@ class OnboardingMixin:
         merged = {**rec, **(settings or {}), "hostname": host, "iqn": iqn, "instanceId": instance_id}
         if len(vols) > 1 and not merged.get("consistencyGroup") and not merged.get("allowInconsistentSnapshots"):
             raise ValueError(f"LUNs span {vols}: set consistencyGroup (G-09)")
+        if len(vols) > 1 and not merged.get("consistencyGroup") and merged.get("snapshotSelection") != "latest":
+            raise ValueError(f"LUNs span {vols} without a consistencyGroup: locked restore points need one (G-09); "
+                             "with allowInconsistentSnapshots also set snapshotSelection=latest")
         self.aws.put_param(self.cfg.host_param(host), json.dumps(merged))
         return {"host": merged, "luns": [lun["name"] for lun in luns], "volumes": vols}
 

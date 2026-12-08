@@ -150,7 +150,7 @@ class FakeOntap:
 
     def create_flexclone(self, svm, clone_name, parent_volume, parent_snapshot, comment):
         self.calls.append(("create_flexclone", clone_name, parent_volume, parent_snapshot))
-        self.add_volume(clone_name, comment, True, parent_volume)
+        self.add_volume(clone_name, comment, True, parent_volume)["clone"]["parent_snapshot"] = {"name": parent_snapshot}
         for path in [p for p in self.luns_ if p.startswith(f"/vol/{parent_volume}/")]:
             self.add_lun(path.replace(f"/vol/{parent_volume}/", f"/vol/{clone_name}/"))
 
@@ -172,7 +172,18 @@ class FakeOntap:
 
     # cg / qos
     def create_cg(self, svm, name, volumes):
-        self.cgs[name] = {"uuid": _uuid(), "name": name, "volumes": volumes}
+        """Member snapshots added with cg="ladder-cg" (taken by the CG's policy) become this CG's snapshots."""
+        snaps = []
+        volumes_here = [v for v in volumes if v in self.vols]
+        for n in sorted({sn["name"] for v in volumes_here for sn in self.snaps[self.vols[v]["uuid"]]
+                         if sn.get("cg") == "ladder-cg"}):
+            cg_snap = _uuid()
+            snaps.append({"uuid": cg_snap, "name": n, "comment": ""})
+            for v in volumes_here:
+                for sn in self.snaps[self.vols[v]["uuid"]]:
+                    if sn["name"] == n and sn.get("cg") == "ladder-cg":
+                        sn["cg"] = cg_snap
+        self.cgs[name] = {"uuid": _uuid(), "name": name, "volumes": volumes, "snaps": snaps}
 
     def cg(self, svm, name):
         return self.cgs.get(name)
@@ -339,6 +350,10 @@ class FakeAws:
 
     def put_param(self, name, value):
         self.params[name] = value
+
+    def list_params(self, path):
+        base = path.rstrip("/") + "/"
+        return {k: v for k, v in self.params.items() if k.startswith(base) and "/" not in k[len(base):]}
 
     def delete_param(self, name):
         return self.params.pop(name, None) is not None

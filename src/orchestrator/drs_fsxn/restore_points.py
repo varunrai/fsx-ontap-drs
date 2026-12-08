@@ -5,6 +5,8 @@ first locked snapshot; it never removes a policy, shortens a retention or delete
 clipped to lock_max_hours (logic.capped_expiry).
 """
 
+import json
+
 from . import logic
 from .config import normalize_host
 from .logic import FailClosed
@@ -170,3 +172,74 @@ class RestorePointsMixin:
         return {"host": host, "volumes": volumes, "policy": logic.LADDER_POLICY, "policyCopies": policy_copies,
                 "target": target,
                 "previousPolicies": previous, "firstSnapshot": first, "notes": self.log}
+
+    CLONE_FIELDS = "uuid,name,clone.is_flexclone,clone.parent_volume.name,clone.parent_snapshot.name"
+
+    def _mark_verified(self, instance_id, hostname):
+        """A drill passed: record the locked snapshot its clones came from as lastVerifiedGood and extend that
+        snapshot's lock to verified_lock_hours (capped, never shortened). Returns the mark, or None with a note."""
+        svm, tag = self.cfg.svm, logic.drill_tag(instance_id)
+        host, rec = self._host_record(hostname)
+        parents = {}
+        for c in self.ontap.volumes(svm, f"{tag}_*", fields=self.CLONE_FIELDS):
+            clone = c.get("clone") or {}
+            parents[(clone.get("parent_volume") or {}).get("name")] = (clone.get("parent_snapshot") or {}).get("name")
+        names = set(parents.values())
+        if not parents or None in parents or None in names or len(names) != 1:
+            self._note(f"#180: verified-good not marked: the drill clones of {instance_id} name no common snapshot "
+                       f"({parents})")
+            return None
+        name, now = names.pop(), self._now()
+        found = {}
+        for v in sorted(parents):
+            vol = self.ontap.volume(svm, v)
+            snap = next((s for s in self.ontap.snapshots(vol["uuid"], name) if s["name"] == name), None)
+            if not snap or not logic.is_locked(snap, now):
+                self._note(f"#180: verified-good not marked: {v}@{name} is not a locked restore point")
+                return None
+            found[v] = (vol["uuid"], snap)
+        anomaly = self._anomaly_since(rec)
+        if anomaly is not None and any(logic._iso(s["create_time"]) >= anomaly for _, s in found.values()):
+            self._note(f"#180: verified-good not marked: {name} is not older than the anomaly at "
+                       f"{logic.iso_utc(anomaly)}")
+            return None
+        target, clipped = logic.capped_expiry(now, self.cfg.verified_lock_hours * 3600, self.cfg.lock_max_hours)
+        held = []
+        for v, (vol_uuid, snap) in found.items():
+            current = logic.lock_expiry(snap)
+            if current < target:
+                self.ontap.set_snapshot_expiry(vol_uuid, snap["uuid"], logic.iso_utc(target))
+                current = target
+            held.append(current)
+        created = min(logic._iso(s["create_time"]) for _, s in found.values())
+        mark = {"snapshot": name, "createTime": logic.iso_utc(created), "verifiedAt": logic.iso_utc(now),
+                "instanceId": instance_id, "jobId": self._drill_job(instance_id), "lockUntil": logic.iso_utc(min(held))}
+        history = [mark] + [h for h in rec.get("verifiedHistory") or []
+                            if (h.get("snapshot"), h.get("instanceId")) != (name, instance_id)]
+        last = rec.get("lastVerifiedGood") or {}
+        if self._newer_point(last, created, name):
+            self._note(f"#180: {name} verified; lastVerifiedGood stays the newer {last['snapshot']}")
+            latest = last
+        else:
+            latest = mark
+        self.aws.put_param(self.cfg.host_param(host),
+                           json.dumps({**rec, "lastVerifiedGood": latest, "verifiedHistory": history[:5]}))
+        self._note(f"#180: verified-good {name}, locked until {mark['lockUntil']}" + (" (capped)" if clipped else ""))
+        return mark
+
+    @staticmethod
+    def _newer_point(last, created, name):
+        """True when the recorded lastVerifiedGood is another, newer snapshot (a mark never moves backwards)."""
+        if not last.get("snapshot") or last.get("snapshot") == name:
+            return False
+        try:
+            when = logic._iso(last.get("createTime") or "")
+        except ValueError:
+            return False  # an older record without createTime: the new mark replaces it
+        return when.tzinfo is not None and when > created
+
+    def _drill_job(self, instance_id):
+        try:
+            return (self.aws.recovery_instance(instance_id) or {}).get("jobID")
+        except Exception:  # the job id is informational
+            return None

@@ -22,6 +22,9 @@ LADDER_POLICY = "drsfsxn_ladder"
 LOCK_FIELD = "snaplock_expiry_time"  # ONTAP REST snapshot field holding the lock expiry
 # Cron schedules every ONTAP cluster has by default; the ladder uses only these, so it never creates schedules.
 LADDER_SCHEDULES = ("5min", "8hour", "hourly", "daily", "weekly")
+# How a drill picks the snapshot it clones (host record snapshotSelection / Automation parameter).
+SELECTIONS = ("newestLocked", "matchDrsPit", "lastVerifiedGood", "latest")
+DEFAULT_SELECTION = "newestLocked"
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
@@ -196,24 +199,6 @@ def sessions_for_iqn(sessions, iqn):
     return [s for s in sessions if (s.get("initiator") or {}).get("name", "").lower() == (iqn or "").lower()]
 
 
-def pick_snapshot_for_pit(snapshots_by_volume, pit_iso):
-    """Newest snapshot name present on every volume with create_time <= DRS point-in-time.
-
-    Other drills' snapshots (drl_*) are excluded: their teardown would be blocked by our clone.
-    Callers must only use this for a single volume or for CG snapshots (G-09).
-    """
-    if not snapshots_by_volume:
-        return None
-    common = None
-    for snaps in snapshots_by_volume.values():
-        eligible = {s["name"]: s["create_time"] for s in snaps
-                    if not s["name"].startswith(DRILL_PREFIX) and _iso(s["create_time"]) <= _iso(pit_iso)}
-        common = eligible if common is None else {k: v for k, v in common.items() if k in eligible}
-    if not common:
-        return None
-    return max(common.items(), key=lambda kv: _iso(kv[1]))[0]
-
-
 def _iso(value):
     v = value.replace("Z", "+00:00")
     return datetime.fromisoformat(v)
@@ -276,3 +261,27 @@ def duration_hours(text):
 def hours_duration(hours):
     """ISO 8601 duration for whole hours, as ONTAP takes it for retention_period."""
     return f"PT{int(hours)}H"
+
+
+def pick_locked_snapshot(snapshots_by_volume, now, not_after=None):
+    """#180: newest snapshot name present on every volume and locked on every volume, created at or before
+    not_after when given. Drill snapshots (drl_*) never count. None when there is no such restore point.
+
+    Several volumes only share a name when ONTAP took the snapshot for the whole consistency group, so a common
+    name is what makes the clones of several volumes consistent (G-09).
+    """
+    if not snapshots_by_volume:
+        return None
+    common = None
+    for snaps in snapshots_by_volume.values():
+        eligible = {}
+        for s in snaps:
+            if s["name"].startswith(DRILL_PREFIX) or not is_locked(s, now):
+                continue
+            created = _iso(s["create_time"])
+            if not_after is None or created <= not_after:
+                eligible[s["name"]] = created
+        common = eligible if common is None else {k: v for k, v in common.items() if k in eligible}
+    if not common:
+        return None
+    return max(common.items(), key=lambda kv: kv[1])[0]

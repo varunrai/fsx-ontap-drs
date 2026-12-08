@@ -30,6 +30,10 @@ class Config:
     early_trigger_document: str = ""
     # #180: the longest any lock this code sets or extends may last (lab: a few hours, so teardown is never blocked).
     lock_max_hours: int = 840
+    # #180: a drill that passed extends its restore point's lock to this many hours (clipped to lock_max_hours).
+    verified_lock_hours: int = 168
+    # #180: sweep warns when a verified-good restore point's lock ends within this many hours.
+    verified_warn_hours: int = 48
 
     @classmethod
     def from_env(cls, env=None):
@@ -53,6 +57,8 @@ class Config:
             session_recheck_seconds=number("SESSION_RECHECK_SECONDS", 5),
             early_trigger_document=env.get("EARLY_TRIGGER_DOCUMENT", ""),
             lock_max_hours=number("LOCK_MAX_HOURS", 840),
+            verified_lock_hours=number("VERIFIED_LOCK_HOURS", 168),
+            verified_warn_hours=number("VERIFIED_WARN_HOURS", 48),
         )
 
     def host_param(self, host):

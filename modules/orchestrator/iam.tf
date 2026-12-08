@@ -84,6 +84,12 @@ data "aws_iam_policy_document" "lambda" {
     resources = ["${local.param_arn}/host/*"]
   }
   statement {
+    # #180: the drill sweep reads every host record to check its verified-good restore point.
+    sid       = "HostRecordsList"
+    actions   = ["ssm:GetParametersByPath"]
+    resources = ["${local.param_arn}/host"]
+  }
+  statement {
     sid       = "DiskReportCleanup"
     actions   = ["ssm:DeleteParameter"]
     resources = ["${local.param_arn}/disks/*"]

@@ -107,6 +107,26 @@ variable "lock_max_hours" {
   }
 }
 
+variable "verified_lock_hours" {
+  description = "A drill that passed extends the lock on the restore point it tested to this many hours (#180). Clipped to lock_max_hours; a lock is never shortened."
+  type        = number
+  default     = 168
+  validation {
+    condition     = var.verified_lock_hours >= 1 && var.verified_lock_hours <= 8760 && floor(var.verified_lock_hours) == var.verified_lock_hours
+    error_message = "verified_lock_hours must be a whole number of hours between 1 and 8760."
+  }
+}
+
+variable "verified_warn_hours" {
+  description = "The drill sweep alerts when a host's verified-good restore point stays locked for less than this many hours (#180). Never wider than half the verified lock (min(verified_lock_hours, lock_max_hours) / 2)."
+  type        = number
+  default     = 48
+  validation {
+    condition     = var.verified_warn_hours >= 1 && var.verified_warn_hours <= 8760 && floor(var.verified_warn_hours) == var.verified_warn_hours
+    error_message = "verified_warn_hours must be a whole number of hours between 1 and 8760."
+  }
+}
+
 variable "drill_qos_max_iops" {
   description = "QoS IOPS ceiling applied to drill FlexClones (G-08)."
   type        = number

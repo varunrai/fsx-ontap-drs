@@ -23,6 +23,7 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 | ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition ([G-23](validation/evidence.md#g-23)), live sessions from the old source ([G-02](validation/evidence.md#g-02)) |
 | Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |
 | Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. | Anything the layers above missed |
+| Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) | Locked ONTAP snapshots on the production volumes ([ladder](./onboarding.md#ladder)). Every lock the code sets or extends is clipped to `LOCK_MAX_HOURS` (lab: 3 h). Locks are only ever extended, never shortened, and the Lambda never deletes a locked snapshot or one whose lock it cannot read. Drills clone a locked snapshot by default; a passed drill marks it `lastVerifiedGood`; the daily sweep alerts when that point is missing or its lock is ending. | A corrupted or encrypted production LUN replacing every restore point; an operator or compromised credential deleting snapshots |
 | Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
 Also: drill clones are capped by a QoS policy so a drill cannot starve production ([G-08](validation/evidence.md#g-08)), and the DRS agent
@@ -59,6 +60,11 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
     does not complete.
   - If the old source is already stopped or has no sessions, the recovery proceeds without a stop and the IQN
     rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale ([L-22](validation/evidence.md#l-22)).
+- **No locked restore point for the drill's selection** (`newestLocked`, `matchDrsPit`, `lastVerifiedGood`): the
+  drill does not start and nothing is cloned. For several volumes only consistency-group snapshots count. Several
+  volumes without a consistency group fail closed for these selections even with `allowInconsistentSnapshots`,
+  and `register_source` accepts that combination only with `snapshotSelection=latest`. An `anomaly.since` that
+  cannot be read, or has no time zone, fails closed.
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
