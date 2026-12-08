@@ -136,9 +136,11 @@ reads the locks on every lab volume before it deletes anything. A lock still run
 nothing changed, naming the time to rerun; `--wait-locks` waits instead. Because the ladder (onboarded with
 `--ladder 5min:12:1` in the lab) takes a new locked snapshot every 5 minutes, `lab-down.sh` first detaches it with the
 lab-only Lambda action `lab_release_ladder`, then waits out the locks that exist (at most 1 hour with the lab ladder). If the check itself cannot run (the
-Lambda answers with an error, or a lock time cannot be read) it also stops, unless you pass `--ignore-lock-check`.
-When the Lambda no longer exists (a destroy that already removed it), the check is skipped: if `terraform destroy`
-then fails on an FSx volume, wait out the lock (at most `lock_max_hours`) and rerun.
+Lambda answers with an error, or a lock time cannot be read) it also stops, unless you pass `--ignore-lock-check`;
+the ladder is still detached then. When the Lambda no longer exists (a destroy that already removed it), the check
+is skipped and the ladder may still be attached: if `terraform destroy` then fails on an FSx volume, detach the
+ladder from the ONTAP CLI (`volume modify -vserver <svm> -volume <vol> -snapshot-policy none`, and policy `none` on
+any consistency group), wait out the last lock (at most `lock_max_hours`) and rerun.
 
 `CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
 terminates the DRS recovery instances of the lab source,

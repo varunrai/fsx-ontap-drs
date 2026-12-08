@@ -191,17 +191,17 @@ latest_lock() {
   jq -r "$LOCK_TS_JQ"' [.[].records[]? | .snaplock_expiry_time // empty | (try epoch catch -1)]
     | if any(. == -1) then "bad" else (max // 0) end' <<<"$snaps" | { read -r v; [[ "$v" == bad ]] && return 2; echo "$v"; }
 }
-lock_check() { # sets LOCK_UNTIL (epoch, 0 = none) and LOCK_UNVERIFIED; exits 3 on a failed check unless --ignore-lock-check
+lock_check() { # sets LOCK_UNTIL (epoch, 0 = none), LOCK_UNVERIFIED and LOCK_NO_FN; exits 3 on a failed check unless --ignore-lock-check
   local fns=("$FN") f v rc ef err
   for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
-  LOCK_UNTIL=0 LOCK_UNVERIFIED=()
+  LOCK_UNTIL=0 LOCK_UNVERIFIED=() LOCK_NO_FN=()
   for f in "${fns[@]}"; do
     [[ -n "$f" ]] || continue
     aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
     if [[ $ARC -ne 0 ]]; then
       if is_notfound; then
-        skipped "0) lock check: Lambda $f does not exist. If terraform destroy then fails on an FSx volume, a locked snapshot may hold it: wait until the lock runs out (at most lock_max_hours) and rerun"
-        LOCK_UNVERIFIED+=("$f")
+        skipped "0) lock check: Lambda $f does not exist, so the snapshot ladder may still be attached and keep locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
+        LOCK_UNVERIFIED+=("$f") LOCK_NO_FN+=("$f")
         continue
       fi
       $IGNORE_LOCKS && { skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"; LOCK_UNVERIFIED+=("$f"); continue; }
@@ -218,11 +218,11 @@ lock_check() { # sets LOCK_UNTIL (epoch, 0 = none) and LOCK_UNVERIFIED; exits 3 
   done
   return 0
 }
-release_ladder() { # lab_release_ladder on every existing orchestrator Lambda; exits 3 on failure unless --ignore-lock-check
+release_ladder() { # lab_release_ladder on every orchestrator Lambda that exists (even if its lock check failed); exits 3 on failure unless --ignore-lock-check
   local fns=("$FN") f err
   for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
   for f in "${fns[@]}"; do
-    [[ -n "$f" && " ${LOCK_UNVERIFIED[*]+"${LOCK_UNVERIFIED[*]}"} " != *" $f "* ]] || continue
+    [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
     if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
     else

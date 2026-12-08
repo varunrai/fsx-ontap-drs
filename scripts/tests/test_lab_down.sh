@@ -285,6 +285,14 @@ r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-re
 [[ $RC -eq 0 && -n "$r" ]] && (( r < t )) && ok "no running lock: ladder still released before teardown" || bad "release when free (rc=$RC)"
 reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p] | .release_fails=true' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'lab_release_ladder' "$T/out" && ok "release failure stops (rc 3)" || bad "release failure (rc=$RC)"
+# review #191 C1: a failed lock check skipped with --ignore-lock-check must still release the ladder, or the
+# Lambda is destroyed while the ladder keeps locking new snapshots and nothing can detach it on the rerun
+reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes --ignore-lock-check
+r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$r" && -n "$t" ]] && (( r < t )) && ok "--ignore-lock-check after a failed check still releases the ladder" || bad "ignore release (rc=$RC r=$r)"
+reset "$(jq -c '.no_lambda=true' <<<"$FULL")"; run lab-down.sh --yes
+grep -q 'ladder may still be attached' "$T/out" && grep -q 'snapshot-policy none' "$T/out" \
+  && ok "missing Lambda: says the ladder may still be attached and how to detach it" || bad "missing lambda note"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
 exit $fail
