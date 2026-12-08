@@ -1,9 +1,9 @@
 """Recovery workflow: fence the old source, rotate the production IQN, clear its sessions."""
 
-import json
 
 from . import logic
 from .logic import RECOVERY, FailClosed
+
 
 def _aws_error(exc):
     """(code, message) when exc is a botocore ClientError (duck-typed; botocore is not needed to import this
@@ -51,9 +51,8 @@ class RecoveryMixin:
             if final != {new_iqn}:
                 raise FailClosed(f"igroup {name} initiators after rotation are {sorted(final)}, "
                                  f"expected only {new_iqn}")
-        self.aws.put_param(self.cfg.host_param(host), json.dumps(
-            {**rec, "iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
-             "previousIqn": old_iqn, "recoveredAt": int(self.clock())}))
+        self._update_host_record(host, {"iqn": new_iqn, "instanceId": iid, "previousInstanceId": old_instance,
+                                        "previousIqn": old_iqn, "recoveredAt": int(self.clock())})
         self._clear_old_sessions(host, old_instance, old_iqn)
         return luns
 

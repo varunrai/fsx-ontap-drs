@@ -5,13 +5,14 @@
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
 #      with exit 3 and nothing changed, unless --wait-locks waits it out (only up to lock_max_hours). An unreadable
 #      lock or a failed check also stops it (exit 3) unless --ignore-lock-check. No Lambda: skipped with a note.
-#      Before it waits or goes on, the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
+#      Before it waits or goes on, it disables the hourly ladder-check rule (an anomaly would extend a lock, #187) and
+#      the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
 #      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
 #   c) Lambda lab_cleanup (a consistency group blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
-#   d) delete SSM parameters under <prefix>/host and <prefix>/disks
+#   d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder (ladder_check samples) and /backup
 #   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
 #      (replication ENIs draining) is polled (LAB_DOWN_POLLS x LAB_DOWN_SLEEP) before falling back to "retry later"
 #   f) terraform destroy; if it fails and the VPC is known, step e runs once more and destroy is retried once
@@ -85,12 +86,13 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda); a running lock stops here unless --wait-locks;"
-  echo "   then lab_release_ladder detaches the locked snapshot ladder and lab-down waits out the remaining locks"
+  echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
+  echo "   lab-down waits out the remaining locks"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
   echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems (Terraform output fsx_file_system_ids)"
-  echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding (every file system's prefix, Terraform output host_backends)"
+  echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup (every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
   echo "f) terraform destroy (if it fails, retry step e once, then destroy once more); an air-gapped backup vault is"
   echo "   left out of Terraform first (it cannot be deleted before its minimum retention) and named"
@@ -226,6 +228,12 @@ release_ladder() { # lab_release_ladder on every orchestrator Lambda that exists
   for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
   for f in "${fns[@]}"; do
     [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
+    # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
+    # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
+    local rule="${f%-orchestrator}-ladder-check"
+    aws_try aws events disable-rule --name "$rule"
+    if [[ $ARC -eq 0 ]]; then ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
+    else skipped "0) ladder-check rule $rule not disabled ($AERR); an anomaly could extend a lock by up to lock_max_hours"; fi
     if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
     else
@@ -395,7 +403,7 @@ for dpfx in "${PREFIXES[@]}"; do
 if [[ -z "$dpfx" || "$dpfx" == "/" || ! "$dpfx" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
   skipped "d) SSM parameters: no usable lab prefix"
 else
-  for sub in host disks onboarding; do
+  for sub in host disks onboarding ladder backup; do
     aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output text
     if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $dpfx/$sub" d "" || true; continue; fi
     names="${AOUT//None/}"

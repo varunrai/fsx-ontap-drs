@@ -153,6 +153,8 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
   `lastVerifiedGood` yet), **expiring** (its lock ends within `VERIFIED_WARN_HOURS`, default 48, never more than
   half the verified lock; lab 1) or **expired** (the subject then says CRITICAL). Any entry sends the SNS alert; run a drill to verify a newer locked snapshot. Hosts on
   `snapshotSelection=latest` opted out and are skipped.
+- An hourly `ladder_check` compares each protected volume's snapshot space with its previous sample. A jump sets
+  the host's `anomaly` and freezes its verified point ([safety model](./safety-model.md#fail-closed-rules)).
 - No clean-up ever deletes a locked snapshot, or one whose lock cannot be read.
 
 ## Components
@@ -211,11 +213,13 @@ Written only by the Lambda: created by `register_source` (validated against ONTA
     "lockUntil": "2026-12-15T09:40:12Z"
   },
   "verifiedHistory": [{ "snapshot": "drsfsxn_hourly.2026-12-08_0905", "…": "…" }],
-  "anomaly": { "since": "2026-12-08T11:00:00Z" }
+  "anomaly": { "since": "2026-12-08T11:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 34.5, "frozen": true },
+  "anomalyHistory": [{ "since": "…", "clearedAt": "…", "reason": "…" }]
 }
 ```
 
-`lastVerifiedGood` and `verifiedHistory` are written by `finalize` after a passed drill. `anomaly.since`, when
-set, keeps drills and the verified mark to snapshots taken before that time.
+`lastVerifiedGood` and `verifiedHistory` are written by `finalize` after a passed drill. `anomaly` is set by the
+hourly `ladder_check`; while set, `anomaly.since` keeps drills and the verified mark to snapshots taken before
+that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest).
 
 `register_source` accepts these keys as settings, plus `allowInconsistentSnapshots`; any other key is refused.

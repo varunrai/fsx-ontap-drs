@@ -738,7 +738,29 @@ class DrillTests(unittest.TestCase):
             orch.prepare(DR)
 
 
+def inject_anomaly_during(aws, obj, method):
+    """Simulate ladder_check writing an anomaly while another writer is between its read and its write (review #195)."""
+    orig = getattr(obj, method)
+
+    def hooked(*a, **kw):
+        out = orig(*a, **kw)
+        rec = json.loads(aws.params[HOST_PARAM])
+        rec["anomaly"] = json.loads('{"since": "1970-01-01T00:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 50.0}')
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        return out
+    setattr(obj, method, hooked)
+
+
 class RecoveryTests(unittest.TestCase):
+    def test_recovery_keeps_an_anomaly_written_while_it_ran(self):
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        inject_anomaly_during(aws, ontap, "add_igroup_initiator")
+        orch.prepare(DR)
+        rec = rec_of(aws)
+        self.assertEqual(rec["instanceId"], DR)
+        self.assertEqual(rec["anomaly"]["signal"], "snapshot-growth")
+
     def test_recovery_rotates_iqn_and_updates_host_record(self):
         orch, ontap, aws = build(drill=False)
         aws.states[SRC] = "stopped"
@@ -1215,6 +1237,14 @@ class VerifiedTests(unittest.TestCase):
     def _lock(self, ontap, vol="app01_data"):
         return next(sn for sn in ontap.snaps[ontap.vols[vol]["uuid"]] if sn["name"] == LOCKED)
 
+    def test_an_anomaly_written_during_finalize_survives_and_blocks_the_mark(self):
+        orch, ontap, aws = self._drill()
+        inject_anomaly_during(aws, ontap, "set_snapshot_expiry")
+        orch.finalize(DR, "drill", "APP01")
+        rec = rec_of(aws)
+        self.assertEqual(rec["anomaly"]["signal"], "snapshot-growth")
+        self.assertNotIn("lastVerifiedGood", rec)
+
     def test_successful_drill_marks_snapshot_and_extends_lock(self):
         orch, ontap, aws = self._drill()
         orch.finalize(DR, "drill", "APP01")
@@ -1661,6 +1691,192 @@ class TeardownTests(unittest.TestCase):
         self.assertEqual([e["subject"] for e in report["errors"]], [other])
         self.assertIn("SafetyError", report["errors"][0]["error"])
         self.assertTrue(any("needs attention" in subject for subject, _ in aws.notifications))
+
+
+class AnomalyTests(unittest.TestCase):
+    """#180 phase 7: an hourly ladder_check flags fast snapshot growth, freezes the verified point and alerts."""
+    GIB = 1024 ** 3
+
+    def _orch(self, rec_extra=None, size=100, used=10):
+        orch, ontap, aws = build(drill=False, rec_extra=rec_extra)
+        self._space(ontap, size, used)
+        return orch, ontap, aws
+
+    def _space(self, ontap, size, used, vol="app01_data"):
+        ontap.vols[vol]["space"] = {"size": size * self.GIB, "snapshot": {"used": used * self.GIB}}
+
+    def _verified(self):
+        return {"lastVerifiedGood": {"snapshot": LOCKED, "createTime": "2026-11-14T01:00:00Z",
+                                     "verifiedAt": "1970-01-12T00:00:00Z", "lockUntil": LOCK_UNTIL}}
+
+    def test_growth_anomaly_thresholds(self):
+        self.assertTrue(logic.growth_anomaly(0, 20, 100, 1, 20))
+        self.assertFalse(logic.growth_anomaly(0, 19, 100, 1, 20))
+        self.assertFalse(logic.growth_anomaly(0, 20, 100, 2, 20))      # 10 % of the volume per hour
+        self.assertTrue(logic.growth_anomaly(10, 50, 100, 2, 20))
+        self.assertFalse(logic.growth_anomaly(50, 0, 100, 1, 20))      # snapshots deleted: shrinking is not growth
+        self.assertFalse(logic.growth_anomaly(0, 50, 100, 0, 20))
+        self.assertFalse(logic.growth_anomaly(0, 50, 0, 1, 20))
+        self.assertFalse(logic.growth_anomaly(0, 50, 100, -1, 20))
+
+    def test_config_anomaly_growth_pct_default_and_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).anomaly_growth_pct, 20)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "ANOMALY_GROWTH_PCT": "5"}).anomaly_growth_pct, 5)
+
+    def test_ladder_check_first_sample_never_alerts(self):
+        orch, ontap, aws = self._orch(used=90)
+        out = orch.ladder_check()
+        self.assertEqual((out["checked"], out["anomalies"]), (1, []))
+        self.assertEqual(aws.notifications, [])
+        self.assertNotIn("anomaly", rec_of(aws))
+        sample = json.loads(aws.params["/drs-fsxn/ladder/app01_data"])
+        self.assertEqual(sample, {"used": 90 * self.GIB, "at": logic.iso_utc(orch._now())})
+
+    def test_ladder_check_sets_anomaly_freezes_and_alerts(self):
+        orch, ontap, aws = self._orch(rec_extra=self._verified(), used=10)
+        first = logic.iso_utc(orch._now())
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        out = orch.ladder_check()
+        anomaly = rec_of(aws)["anomaly"]
+        self.assertEqual(anomaly, {"since": first, "volume": "app01_data", "signal": "snapshot-growth", "pct": 30.0,
+                                   "frozen": True})
+        self.assertEqual([a["host"] for a in out["anomalies"]], ["APP01"])
+        until = logic.iso_utc(orch._now() + logic.timedelta(hours=min(orch.cfg.verified_lock_hours,
+                                                                       orch.cfg.lock_max_hours)))
+        lock = next(sn for sn in ontap.snaps[ontap.vols["app01_data"]["uuid"]] if sn["name"] == LOCKED)
+        self.assertEqual(lock["snaplock_expiry_time"], until)
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], until)
+        self.assertEqual([s for s, _ in aws.notifications], ["DRS-FSxN ANOMALY APP01"])
+        self.assertIn("snapshot-growth", aws.notifications[0][1])
+
+    def test_anomaly_without_a_verified_point_still_alerts(self):
+        orch, ontap, aws = self._orch(used=0)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 25)
+        orch.ladder_check()
+        self.assertEqual(rec_of(aws)["anomaly"]["pct"], 25.0)
+        self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertEqual(len(aws.notifications), 1)
+        self.assertFalse(any(c[0] == "set_snapshot_expiry" for c in ontap.calls))
+
+    def test_growth_below_the_threshold_is_quiet(self):
+        orch, ontap, aws = self._orch(used=10)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 25)
+        self.assertEqual(orch.ladder_check()["anomalies"], [])
+        self.assertNotIn("anomaly", rec_of(aws))
+        self.assertEqual(json.loads(aws.params["/drs-fsxn/ladder/app01_data"])["used"], 25 * self.GIB)
+
+    def test_anomaly_is_not_overwritten_by_later_hit(self):
+        earlier = {"since": "1970-01-12T00:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 50.0}
+        orch, ontap, aws = self._orch(rec_extra={"anomaly": earlier}, used=0)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 60)
+        orch.ladder_check()
+        self.assertEqual(rec_of(aws)["anomaly"], earlier)
+        self.assertEqual(aws.notifications, [])
+
+    def test_hosts_on_latest_and_unreadable_records_do_not_stop_the_check(self):
+        orch, ontap, aws = self._orch(used=0)
+        aws.params["/drs-fsxn/host/BAD01"] = "{not json"
+        aws.params["/drs-fsxn/host/OPT01"] = json.dumps({"hostname": "OPT01", "iqn": "iqn.x:opt01",
+                                                         "snapshotSelection": "latest"})
+        out = orch.ladder_check()
+        self.assertEqual(out["checked"], 1)
+        self.assertEqual([e["host"] for e in out["errors"]], ["BAD01"])
+
+    # ---- review #195
+    def test_a_failed_freeze_keeps_the_anomaly_and_is_retried_next_run(self):
+        orch, ontap, aws = self._orch(rec_extra=self._verified(), used=10)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        real = ontap.set_snapshot_expiry
+        ontap.set_snapshot_expiry = lambda *a: (_ for _ in ()).throw(RuntimeError("ONTAP 503"))
+        out = orch.ladder_check()
+        anomaly = rec_of(aws)["anomaly"]
+        self.assertEqual((anomaly["pct"], anomaly["frozen"]), (30.0, False))
+        self.assertTrue(out["errors"])
+        self.assertIn("DRS-FSxN ANOMALY APP01", [s for s, _ in aws.notifications])
+        ontap.set_snapshot_expiry = real
+        orch.sleep(3600)
+        out = orch.ladder_check()
+        rec = rec_of(aws)
+        self.assertTrue(rec["anomaly"]["frozen"])
+        self.assertEqual(rec["anomaly"]["since"], anomaly["since"])
+        until = logic.iso_utc(orch._now() + logic.timedelta(hours=min(orch.cfg.verified_lock_hours,
+                                                                       orch.cfg.lock_max_hours)))
+        self.assertEqual(rec["lastVerifiedGood"]["lockUntil"], until)
+        self.assertEqual([s for s, _ in aws.notifications].count("DRS-FSxN ANOMALY APP01"), 1)
+        orch.sleep(3600)
+        calls = len(ontap.calls)
+        orch.ladder_check()
+        self.assertFalse(any(c[0] == "set_snapshot_expiry" for c in ontap.calls[calls:]))  # frozen once, not hourly
+
+    def test_a_hit_that_could_not_be_recorded_is_raised_again(self):
+        orch, ontap, aws = self._orch(used=10)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        real = aws.put_param
+
+        def failing(name, value, *a, **kw):
+            if name == HOST_PARAM:
+                raise RuntimeError("SSM throttled")
+            return real(name, value, *a, **kw)
+        aws.put_param = failing
+        out = orch.ladder_check()
+        self.assertNotIn("anomaly", rec_of(aws))
+        self.assertTrue(out["errors"])
+        aws.put_param = real
+        orch.sleep(3600)  # no growth this hour: the pending hit is still raised
+        out = orch.ladder_check()
+        self.assertEqual(rec_of(aws)["anomaly"]["pct"], 30.0)
+        self.assertEqual([a["host"] for a in out["anomalies"]], ["APP01"])
+
+    def test_a_volume_shared_by_two_hosts_flags_both(self):
+        orch, ontap, aws = self._orch(used=10)
+        other = "iqn.1991-05.com.microsoft:b01"
+        ontap.create_igroup("svm1", "ig_b01", [other])
+        ontap.map_lun("svm1", "/vol/app01_data/lun0", "ig_b01", 0)
+        aws.params["/drs-fsxn/host/B01"] = json.dumps({"hostname": "B01", "iqn": other, "instanceId": "i-0b"})
+        self.assertEqual(orch.ladder_check()["checked"], 1)  # one sample per volume per run
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        out = orch.ladder_check()
+        self.assertEqual(sorted(a["host"] for a in out["anomalies"]), ["APP01", "B01"])
+        self.assertIn("anomaly", json.loads(aws.params["/drs-fsxn/host/B01"]))
+
+    def test_a_rerun_minutes_later_neither_compares_nor_moves_the_sample(self):
+        orch, ontap, aws = self._orch(used=10)
+        orch.ladder_check()
+        first = json.loads(aws.params["/drs-fsxn/ladder/app01_data"])
+        orch.sleep(120)  # an EventBridge re-delivery or a Lambda retry
+        self._space(ontap, 100, 11)  # 1 % in 2 minutes reads as 30 %/h
+        self.assertEqual(orch.ladder_check()["anomalies"], [])
+        self.assertNotIn("anomaly", rec_of(aws))
+        self.assertEqual(json.loads(aws.params["/drs-fsxn/ladder/app01_data"]), first)
+
+    def test_clear_anomaly_requires_confirmation(self):
+        anomaly = {"since": "1970-01-12T00:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 50.0}
+        orch, ontap, aws = self._orch(rec_extra={"anomaly": anomaly})
+        with self.assertRaisesRegex(FailClosed, "confirmHostname"):
+            orch.clear_anomaly("APP01", "APP02", "checked, false positive")
+        with self.assertRaisesRegex(FailClosed, "reason"):
+            orch.clear_anomaly("APP01", "APP01", "  ")
+        self.assertEqual(rec_of(aws)["anomaly"], anomaly)
+        out = orch.clear_anomaly("app01", "APP01", "checked, false positive")
+        rec = rec_of(aws)
+        self.assertNotIn("anomaly", rec)
+        self.assertEqual(rec["anomalyHistory"][0], {**anomaly, "clearedAt": logic.iso_utc(orch._now()),
+                                                    "reason": "checked, false positive"})
+        self.assertEqual(out["cleared"], anomaly)
+        self.assertEqual(orch.clear_anomaly("APP01", "APP01", "again")["cleared"], None)
 
 
 if __name__ == "__main__":

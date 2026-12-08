@@ -90,6 +90,12 @@ data "aws_iam_policy_document" "lambda" {
     resources = ["${local.param_arn}/host"]
   }
   statement {
+    # #180: ladder_check keeps the last snapshot-space sample per volume.
+    sid       = "LadderSamples"
+    actions   = ["ssm:GetParameter", "ssm:PutParameter"]
+    resources = ["${local.param_arn}/ladder/*"]
+  }
+  statement {
     sid       = "DiskReportCleanup"
     actions   = ["ssm:DeleteParameter"]
     resources = ["${local.param_arn}/disks/*"]

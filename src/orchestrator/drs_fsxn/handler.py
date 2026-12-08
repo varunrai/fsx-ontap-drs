@@ -20,6 +20,9 @@ Actions (event["action"]):
                     snapshot; never removes a policy or shortens a lock
   restore_luns    - operator only (#180, scripts/restore-lun.sh): restore a stopped host's LUNs in place from a
                     snapshot after keeping the current state as pre_restore_<epoch>; needs confirmHostname
+  ladder_check    - EventBridge hourly (#180): snapshot growth per protected volume; a jump sets the host's anomaly,
+                    extends the verified-good lock and alerts
+  clear_anomaly   - operator only (#180): clear a host's anomaly after checking it; needs confirmHostname and a reason
 
 EventBridge "EC2 Instance State-change Notification" events: `running` maps to early_trigger (#150: start the attach
 for a DRS launch without waiting for DRS's post-launch action), every other state to teardown.
@@ -98,6 +101,8 @@ def _actions(orch):
         "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
         "restore_luns": lambda e: orch.restore_luns(e["hostname"], e.get("snapshot"), e.get("confirmHostname", ""),
                                                     _strict_bool(e, "dryRun")),
+        "ladder_check": lambda e: orch.ladder_check(),
+        "clear_anomaly": lambda e: orch.clear_anomaly(e["hostname"], e.get("confirmHostname", ""), e.get("reason", "")),
         "ontap_get": lambda e: _ontap_get(orch, e),
         "preflight_facts": lambda e: _preflight_facts(orch, e),
     }

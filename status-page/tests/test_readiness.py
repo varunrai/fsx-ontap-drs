@@ -656,6 +656,16 @@ class RestorePointChecksTest(unittest.TestCase):
         self.assertEqual(res["state"], "drift")
         self.assertEqual(check(run(), "anomaly")["status"], "pass")
 
+    def test_anomaly_text_names_the_volume_signal_and_rate_ladder_check_records(self):
+        inp = ready_inputs()
+        inp["record"]["anomaly"] = {"since": "2025-01-10T10:00:00Z", "volume": "app01_data",
+                                    "signal": "snapshot-growth", "pct": 34.5}
+        c = check(run(inp), "anomaly")
+        self.assertEqual(c["status"], "crit")
+        for part in ("2025-01-10T10:00:00Z", "app01_data", "snapshot-growth", "34.5 %/h"):
+            self.assertIn(part, c["text"])
+        self.assertIn("clear_anomaly", c["fix"])
+
     # ---- shared
     def test_new_checks_wait_for_onboarding_to_finish(self):
         inp = ready_inputs()

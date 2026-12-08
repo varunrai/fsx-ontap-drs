@@ -127,6 +127,16 @@ variable "verified_warn_hours" {
   }
 }
 
+variable "anomaly_growth_pct" {
+  description = "The hourly ladder check (#180) flags a host when a protected volume's snapshot space grows by at least this percent of the volume size per hour (a ransomware rewrite shows here). It then freezes the verified-good restore point and alerts. Tune it from your normal change rate."
+  type        = number
+  default     = 20
+  validation {
+    condition     = var.anomaly_growth_pct >= 1 && var.anomaly_growth_pct <= 1000 && floor(var.anomaly_growth_pct) == var.anomaly_growth_pct
+    error_message = "anomaly_growth_pct must be a whole number between 1 and 1000."
+  }
+}
+
 variable "drill_qos_max_iops" {
   description = "QoS IOPS ceiling applied to drill FlexClones (G-08)."
   type        = number

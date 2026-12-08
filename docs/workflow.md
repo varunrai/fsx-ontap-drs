@@ -71,7 +71,7 @@ Deployed by both examples.
 | | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
 | | [unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py) | The `Unpack` step. Lambda steps are `aws:invokeLambdaFunction`, which returns Prepare's response as one string; this splits it into the mode, hostname and plan, and builds Finalize's payload with `json.dumps`. |
 | | [ssm-client.ps1](../modules/orchestrator/ssm/ssm-client.ps1) | Used by `PostLaunchTrigger` to start and watch `AttachLuns` through the two AWS SDK assemblies inside the AWSPowerShell module, without importing the module (the import took 44 to 47 s, [L-41](./validation/evidence.md#l-41)). Falls back to the module if the SDK cannot be loaded. |
-| [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `running` event triggers `early_trigger` (it starts `EarlyTrigger` only for an instance in the isolated security group with a DRS tag), an EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`. Fail-closed alerts go to SNS. |
+| [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `running` event triggers `early_trigger` (it starts `EarlyTrigger` only for an instance in the isolated security group with a DRS tag), an EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`, an hourly one `ladder_check` (#180). Fail-closed alerts go to SNS. |
 | [security.tf](../modules/orchestrator/security.tf) | `dr-isolated`, `drill-iscsi` and Lambda security groups, plus ingress rules on your FSxN security group | Isolated: outbound HTTPS only, the launch default. Drill-iscsi: outbound 3260 to FSxN only. On FSxN: 3260 from the drill and recovery groups, 443 from the Lambda. |
 | [iam.tf](../modules/orchestrator/iam.tf) | Roles for the Lambda, the Automation and recovery instances; an operator policy | The Lambda can stop only instances tagged `drs-fsxn:host` and tag only DRS-managed ones. The recovery profile lets an instance start `AttachLuns`. |
 | [status_page.tf](../modules/orchestrator/status_page.tf) | Status Lambda and Function URL (off by default) | Optional hosted read-only status page with redacted data. Also tags the orchestrator function (`drs-fsxn:*`) so one status page can find and show several file systems. See [status-page.md](./status-page.md). |
@@ -328,8 +328,9 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 | Caller | Actions |
 |---|---|
 | AttachLuns Automation | `prepare`, `open_network`, `verify_sessions`, `finalize` |
-| EventBridge | `early_trigger` (EC2 running), `teardown` (EC2 terminated), `sweep` (daily) |
+| EventBridge | `early_trigger` (EC2 running), `teardown` (EC2 terminated), `sweep` (daily), `ladder_check` (hourly) |
 | Operator scripts | `register_source`, `preflight_facts`, `ensure_ladder`, `restore_luns`, `inspect`, `ontap_get` |
+| Operator, by hand | `clear_anomaly` (`hostname`, `confirmHostname`, `reason`) after checking a host the anomaly alert named |
 | Lab scripts only | `lab_setup`, `lab_cleanup`, `lab_release_ladder`; refused unless `ENABLE_LAB_ACTIONS=true` |
 
 ### Guest library: `src/guest/FsxnDr.ps1`

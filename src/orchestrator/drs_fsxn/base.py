@@ -1,5 +1,6 @@
 """Shared state and helpers for the orchestrator workflows (detection, session guard, plan building)."""
 
+import json
 import time
 from datetime import datetime, timezone
 
@@ -21,6 +22,17 @@ class OrchestratorBase:
     def _now(self):
         """The orchestrator clock as an aware UTC datetime (lock rules compare datetimes)."""
         return datetime.fromtimestamp(self.clock(), timezone.utc)
+
+    def _update_host_record(self, host, changes, drop=()):
+        """Write only `changes` (and remove `drop`) on the freshest host record, read just before the write.
+
+        SSM has no compare-and-set. Several writers (finalize, a recovery, register_source, restore_luns, the hourly
+        ladder_check) each own a few keys; writing back a copy read seconds earlier would undo another writer's keys,
+        such as an anomaly ladder_check set while a drill was finishing (review #195)."""
+        fresh = self.aws.get_json_param(self.cfg.host_param(host)) or {}
+        rec = {k: v for k, v in {**fresh, **changes}.items() if k not in drop}
+        self.aws.put_param(self.cfg.host_param(host), json.dumps(rec))
+        return rec
 
     def _note(self, msg):
         self.log.append(msg)

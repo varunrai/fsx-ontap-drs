@@ -34,6 +34,7 @@ class Config:
     verified_lock_hours: int = 840
     # #180: sweep warns when a verified-good restore point's lock ends within this many hours.
     verified_warn_hours: int = 48
+    anomaly_growth_pct: int = 20  # ladder_check: snapshot growth, percent of the volume per hour (#180)
 
     @classmethod
     def from_env(cls, env=None):
@@ -59,10 +60,15 @@ class Config:
             lock_max_hours=number("LOCK_MAX_HOURS", 840),
             verified_lock_hours=number("VERIFIED_LOCK_HOURS", 840),
             verified_warn_hours=number("VERIFIED_WARN_HOURS", 48),
+            anomaly_growth_pct=number("ANOMALY_GROWTH_PCT", 20),
         )
 
     def host_param(self, host):
         return f"{self.param_prefix}/host/{host}"
+
+    def ladder_param(self, volume):
+        """ladder_check's last snapshot-space sample of a volume (#180)."""
+        return f"{self.param_prefix}/ladder/{volume}"
 
     def disk_report_param(self, instance_id):
         return f"{self.param_prefix}/disks/{instance_id}"

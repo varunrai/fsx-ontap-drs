@@ -392,6 +392,12 @@ def main(argv):
         with open(a[-1], "w") as f:
             json.dump(r, f)
         out({"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200})
+    elif (svc, op) == ("events", "disable-rule"):
+        if st.get("no_rule"):
+            print("An error occurred (ResourceNotFoundException) when calling the DisableRule operation", file=sys.stderr)
+            rc = 254
+        else:
+            st.setdefault("disabled_rules", []).append(opt(a, "--name"))
     else:
         print(f"fake aws: unhandled call: {' '.join(argv)}", file=sys.stderr)
         rc = 99

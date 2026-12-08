@@ -319,4 +319,19 @@ reset "$(jq -c '.fsx_describe_err="AccessDenied"' <<<"$FULL")"; run lab-down.sh 
   && ok "scratch volume lookup error: reported FAILED, nothing deleted" || bad "scratch lookup error (rc=$RC)"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q 'drsfsxn_rt_' "$T/out" && ok "dry-run lists the scratch volume step" || bad "dry-run scratch step"
+
+# #187: ladder_check samples (<prefix>/ladder) and backup restore test records (<prefix>/backup) are lab leftovers too
+reset "$(jq -c '.params.ladder=["/drs-fsxn/ladder/app01_data"] | .params.backup=["/drs-fsxn/backup/app01_data"]' <<<"$FULL")"
+run lab-down.sh --yes
+grep -q 'delete-parameters --names /drs-fsxn/ladder/app01_data' "$LOG" && grep -q 'delete-parameters --names /drs-fsxn/backup/app01_data' "$LOG" \
+  && ok "SSM ladder samples and backup test records deleted" || bad "ladder/backup params"
+
+# review #195 I4: the hourly ladder_check could freeze (extend) a lock while lab-down waits; its rule is disabled first
+reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
+d=$(line_of '^events disable-rule --name drs-fsxn-ladder-check'); r=$(line_of 'lambda invoke.*lab_release_ladder')
+[[ $RC -eq 0 && -n "$d" && -n "$r" ]] && (( d < r )) && ok "ladder-check rule disabled before the ladder is released" || bad "disable rule (rc=$RC d=$d r=$r)"
+reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -q 'disable-rule' "$LOG" && ok "lock without --wait-locks: rule left enabled (nothing changed)" || bad "rule on stop"
+reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p] | .no_rule=true' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'skipped: 0) ladder-check rule' "$T/out" && ok "no ladder-check rule (older deployment): noted, teardown goes on" || bad "no rule (rc=$RC)"
 exit $fail

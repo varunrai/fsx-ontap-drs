@@ -456,9 +456,13 @@ def _anomaly(rec):
     if not a:
         return _c("anomaly", "pass", "none")
     a = a if isinstance(a, dict) else {}
-    return _c("anomaly", "crit", f"anomaly since {a.get('since') or '?'}: {a.get('reason') or 'no reason recorded'}; "
-                                 "drills and restores pick a snapshot from before it",
-              "check the host, then clear it with the Lambda action clear_anomaly")
+    what = " ".join(x for x in (
+        f"on {a['volume']}:" if a.get("volume") else "",
+        str(a.get("signal") or a.get("reason") or "no signal recorded"),
+        f"({a['pct']} %/h)" if isinstance(a.get("pct"), (int, float)) else "") if x)
+    return _c("anomaly", "crit", f"anomaly since {a.get('since') or '?'} {what}; drills and restores pick a snapshot "
+                                 "from before it",
+              "check the host, then clear it: Lambda action clear_anomaly with hostname, confirmHostname and reason")
 
 
 # ------------------------------------------------------------------ evaluate

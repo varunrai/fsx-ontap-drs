@@ -241,6 +241,19 @@ def capped_expiry(now, requested_seconds, cap_hours):
     return (cap, True) if requested > cap else (requested, False)
 
 
+def growth_rate(prev_used, cur_used, volume_size, hours):
+    """Snapshot space growth in percent of the volume per hour; None when it cannot be computed."""
+    if not hours or hours <= 0 or not volume_size or volume_size <= 0:
+        return None
+    return (cur_used - prev_used) / volume_size * 100 / hours
+
+
+def growth_anomaly(prev_used, cur_used, volume_size, hours, pct):
+    """#180: snapshots grew by at least pct percent of the volume per hour (ransomware rewriting blocks shows here)."""
+    rate = growth_rate(prev_used, cur_used, volume_size, hours)
+    return rate is not None and rate >= pct
+
+
 def iso_utc(value):
     """ISO 8601 text ONTAP accepts for a time (UTC, seconds)."""
     return value.astimezone(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%SZ")
