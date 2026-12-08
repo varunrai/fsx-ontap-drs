@@ -76,10 +76,14 @@ class FakeOntap:
         self.calls.append(("create_snapshot_policy", name))
         for c in copies:
             c["schedule"].setdefault("uuid", _uuid())
-        self.policies[name] = {"uuid": _uuid(), "name": name, "copies": [dict(c) for c in copies]}
+        self.policies[name] = {"uuid": _uuid(), "name": name, "enabled": True, "copies": [dict(c) for c in copies]}
 
     def _policy(self, uuid):
         return next(p for p in self.policies.values() if p["uuid"] == uuid)
+
+    def enable_snapshot_policy(self, policy_uuid):
+        self.calls.append(("enable_snapshot_policy", policy_uuid))
+        self._policy(policy_uuid)["enabled"] = True
 
     def add_policy_schedule(self, policy_uuid, copy):
         self.calls.append(("add_policy_schedule", copy["schedule"]["name"]))

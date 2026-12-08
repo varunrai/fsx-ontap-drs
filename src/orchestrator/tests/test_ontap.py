@@ -119,3 +119,18 @@ class SnapshotLockTests(unittest.TestCase):
         c._request_once = spy
         c.snapshots("v1")
         self.assertIn("snaplock_expiry_time", seen["fields"])
+
+    def test_volume_default_fields_leave_out_the_locking_fields(self):
+        """review #191: drills read volumes too; an ONTAP without these fields must not fail them."""
+        t = FakeTime()
+        c = client(t, [{"records": []}])
+        seen = {}
+        orig = c._request_once
+
+        def spy(method, path, params=None, body=None):
+            seen.update(params or {})
+            return orig(method, path, params, body)
+        c._request_once = spy
+        c.volume("svm1", "app01_data")
+        self.assertNotIn("snapshot_locking_enabled", seen["fields"])
+        self.assertNotIn("snapshot_policy", seen["fields"])

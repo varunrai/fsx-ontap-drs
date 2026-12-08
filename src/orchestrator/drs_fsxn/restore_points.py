@@ -11,6 +11,8 @@ from .logic import FailClosed
 
 
 class RestorePointsMixin:
+    VOLUME_FIELDS = "uuid,name,snapshot_locking_enabled,snapshot_policy"  # only the ladder asks ONTAP for these
+
     def _host_record(self, hostname):
         host = normalize_host(hostname)
         rec = self.aws.get_json_param(self.cfg.host_param(host))
@@ -50,6 +52,10 @@ class RestorePointsMixin:
             self.ontap.create_snapshot_policy(svm, name, copies)
             self._note(f"#180: created snapshot policy {name}")
             return
+        self._check_policy_within_cap(pol)  # one policy per SVM: another host's longer copy would outlive the cap
+        if pol.get("enabled") is False:
+            self.ontap.enable_snapshot_policy(pol["uuid"])
+            self._note(f"#180: enabled snapshot policy {name} (it was disabled)")
         have = {(c.get("schedule") or {}).get("name"): c for c in pol.get("copies") or []}
         for want in copies:
             cur = have.get(want["schedule"]["name"])
@@ -62,19 +68,40 @@ class RestorePointsMixin:
                 body["count"] = want["count"]
             cur_h = logic.duration_hours(cur.get("retention_period"))
             want_h = logic.duration_hours(want["retention_period"])
-            if cur_h is None and cur.get("retention_period"):
-                self._note(f"#180: retention {cur.get('retention_period')!r} of {name}/{want['schedule']['name']} "
-                           "unreadable; left as it is")
-            elif cur_h is None or cur_h < want_h:
+            if cur_h is None or cur_h < want_h:
                 body["retention_period"] = want["retention_period"]
             if body:
                 self.ontap.patch_policy_schedule(pol["uuid"], cur["schedule"]["uuid"], body)
                 self._note(f"#180: lengthened {name}/{want['schedule']['name']}: {body}")
 
+    def _check_policy_within_cap(self, pol):
+        """ValueError before any write when an existing copy locks longer than lock_max_hours, or its retention
+        cannot be read (it could be longer)."""
+        cap = self.cfg.lock_max_hours
+        for c in pol.get("copies") or []:
+            sched, text = (c.get("schedule") or {}).get("name"), c.get("retention_period")
+            hours = logic.duration_hours(text)
+            if text and hours is None:
+                raise ValueError(f"retention {text!r} of {pol['name']}/{sched} cannot be read, so it cannot be "
+                                 f"checked against lock_max_hours ({cap} h); fix it on ONTAP first")
+            if hours is not None and hours > cap:
+                raise ValueError(f"{pol['name']}/{sched} already keeps locks {hours} h, beyond lock_max_hours "
+                                 f"({cap} h); shorten it on ONTAP first")
+
+    def _policy_in_effect(self):
+        """The ladder policy as ONTAP has it after the change; fails closed when it is missing or disabled."""
+        pol = self.ontap.snapshot_policy(self.cfg.svm, logic.LADDER_POLICY)
+        if not pol:
+            raise FailClosed(f"#180: snapshot policy {logic.LADDER_POLICY} is missing after the change")
+        if pol.get("enabled") is False:
+            raise FailClosed(f"#180: snapshot policy {logic.LADDER_POLICY} is disabled after the change")
+        return [{"schedule": (c.get("schedule") or {}).get("name"), "count": c.get("count"),
+                 "retentionHours": logic.duration_hours(c.get("retention_period"))} for c in pol.get("copies") or []]
+
     def _apply_policy(self, rec, volumes):
         """Attach the ladder to the volume, or to the host's consistency group (members: locking on, policy none)."""
         svm, previous = self.cfg.svm, {}
-        vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
+        vol_objs = {v: self.ontap.volume(svm, v, fields=self.VOLUME_FIELDS) for v in volumes}
         if len(volumes) > 1:
             cg_name = rec.get("consistencyGroup")
             if not cg_name:
@@ -83,18 +110,23 @@ class RestorePointsMixin:
             cg = self.ontap.cg(svm, cg_name)
             if not cg:
                 raise FailClosed(f"consistency group {cg_name} not found")
-            if ((cg.get("snapshot_policy") or {}).get("name")) != logic.LADDER_POLICY:
-                self.ontap.set_cg_snapshot_policy(cg["uuid"], logic.LADDER_POLICY)
             member_policy, target = "none", "cg"
         else:
-            member_policy, target = logic.LADDER_POLICY, "volume"
-        for v, o in vol_objs.items():
+            cg, member_policy, target = None, logic.LADDER_POLICY, "volume"
+        for v, o in vol_objs.items():  # locking first: a policy with retention needs locking on its volumes
             cur = (o.get("snapshot_policy") or {}).get("name")
             previous[v] = cur
             if cur != member_policy or o.get("snapshot_locking_enabled") is not True:
                 self.ontap.set_volume_snapshot_policy(o["uuid"], member_policy, enable_locking=True)
+        if cg is not None:
+            if ((cg.get("snapshot_policy") or {}).get("name")) != logic.LADDER_POLICY:
+                self.ontap.set_cg_snapshot_policy(cg["uuid"], logic.LADDER_POLICY)
+            back = self.ontap.cg(svm, cg["name"]) or {}
+            if ((back.get("snapshot_policy") or {}).get("name")) != logic.LADDER_POLICY:
+                raise FailClosed(f"#180: snapshot policy on consistency group {cg['name']} is not "
+                                 f"{logic.LADDER_POLICY} after the change")
         for v in volumes:  # read back: a ladder that did not take must not look like protection
-            o = self.ontap.volume(svm, v)
+            o = self.ontap.volume(svm, v, fields=self.VOLUME_FIELDS)
             if o.get("snapshot_locking_enabled") is not True:
                 raise FailClosed(f"#180: snapshot locking is not enabled on {v} after the change")
             if (o.get("snapshot_policy") or {}).get("name") != member_policy:
@@ -129,10 +161,12 @@ class RestorePointsMixin:
             raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
                              "a locked ladder needs consistency-group snapshots")
         self._ensure_policy(copies)
+        policy_copies = self._policy_in_effect()
         target, previous, vol_objs = self._apply_policy(rec, volumes)
         first = None
         if first_snapshot:
             hours = max(c["retentionHours"] for c in schedules)
             first = self._first_snapshot(rec, volumes, vol_objs, hours)
-        return {"host": host, "volumes": volumes, "policy": logic.LADDER_POLICY, "target": target,
+        return {"host": host, "volumes": volumes, "policy": logic.LADDER_POLICY, "policyCopies": policy_copies,
+                "target": target,
                 "previousPolicies": previous, "firstSnapshot": first, "notes": self.log}

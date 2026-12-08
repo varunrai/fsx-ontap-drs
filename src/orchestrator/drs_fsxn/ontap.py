@@ -103,7 +103,7 @@ class OntapClient:
         return self._wait_job(self._request("DELETE", path))
 
     # --------------------------------------------------------------- volumes
-    def volume(self, svm, name, fields="uuid,name,comment,clone,state,space,snapshot_locking_enabled,snapshot_policy"):
+    def volume(self, svm, name, fields="uuid,name,comment,clone,state,space"):
         recs = self.records("/storage/volumes", **{"svm.name": svm, "name": name, "fields": fields})
         return recs[0] if recs else None
 
@@ -171,11 +171,14 @@ class OntapClient:
 
     # ------------------------------------------------- snapshot policies (#180)
     def snapshot_policy(self, svm, name):
-        recs = self.records("/storage/snapshot-policies", **{"svm.name": svm, "name": name, "fields": "uuid,name,copies"})
+        recs = self.records("/storage/snapshot-policies", **{"svm.name": svm, "name": name, "fields": "uuid,name,enabled,copies"})
         return recs[0] if recs else None
 
     def create_snapshot_policy(self, svm, name, copies):
         self.post("/storage/snapshot-policies", {"name": name, "svm": {"name": svm}, "enabled": True, "copies": copies})
+
+    def enable_snapshot_policy(self, policy_uuid):
+        self.patch(f"/storage/snapshot-policies/{policy_uuid}", {"enabled": True})
 
     def add_policy_schedule(self, policy_uuid, copy):
         self.post(f"/storage/snapshot-policies/{policy_uuid}/schedules", copy)
