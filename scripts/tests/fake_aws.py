@@ -93,6 +93,17 @@ def main(argv):
         out("arn:aws:iam::123456789012:role/test")
     elif (svc, op) == ("fsx", "describe-file-systems"):
         out(st["deploy"])
+    elif (svc, op) == ("fsx", "describe-volumes"):
+        tagged = st.setdefault("protect_tagged", [])
+        arn = "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/"
+        vols = [("fsvol-0aaaaaaaaaaaaaaa1", "app01_data"), ("fsvol-0aaaaaaaaaaaaaaa2", "app01_log"),
+                ("fsvol-0aaaaaaaaaaaaaaa9", "other_data")]
+        out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
+                          "Tags": [{"Key": "drs-fsxn:protect", "Value": "true"}] if i in tagged else []}
+                         for i, n in vols]})
+    elif (svc, op) == ("fsx", "tag-resource"):
+        st.setdefault("protect_tagged", []).append(opt(a, "--resource-arn").rsplit("/", 1)[-1])
+        out({})
     elif (svc, op) == ("ssm", "describe-instance-information"):
         out("Online")
     elif (svc, op) == ("ssm", "send-command"):
@@ -317,6 +328,12 @@ def main(argv):
                       "iqn": p["iqn"], "instanceId": p["instanceId"]}
             st["record"] = merged
             r = {"host": merged}
+        elif act == "ensure_ladder" and st.get("ladder_error"):
+            r = {"errorMessage": st["ladder_error"], "errorType": "ValueError"}
+            failing = ["ensure_ladder"]
+        elif act == "ensure_ladder":
+            r = {"host": p["hostname"].upper(), "volumes": ["app01_data", "app01_log"], "policy": "drsfsxn_ladder",
+                 "target": "cg", "firstSnapshot": None}
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:

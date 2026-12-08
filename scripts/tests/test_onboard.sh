@@ -75,6 +75,8 @@ check_usage "missing hostname" --instance-id "$INST" --iqn "$IQN"
 check_usage "flag without value" --instance-id "$INST" --hostname APP01 --iqn
 check_usage "unknown flag" "${ARGS[@]}" --bogus x
 check_usage "settings not an object" "${ARGS[@]}" --settings '[1]'
+check_usage "ladder syntax" "${ARGS[@]}" --ladder "hourly:24"
+check_usage "ladder injection" "${ARGS[@]}" --ladder "hourly:24:24;ls"
 reset "$FRESH"; run preflight.sh i-nothex --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 2 && ! -s "$LOG" ]] && ok "preflight rejects invalid instance id" || bad "preflight invalid instance id (rc=$RC)"
 
@@ -299,6 +301,8 @@ ec2 describe-launch-template-versions
 ec2 describe-tags
 ec2 modify-launch-template
 fsx describe-file-systems
+fsx describe-volumes
+fsx tag-resource
 iam get-instance-profile
 lambda invoke
 ssm describe-instance-information
@@ -308,6 +312,29 @@ ssm list-associations
 ssm put-parameter
 ssm send-command
 ssm start-associations-once'
+# --- #180 locked snapshot ladder (step 3)
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+pl="$(grep -m1 'lambda invoke.*ensure_ladder' "$LOG")"
+[[ $RC -eq 0 && -n "$pl" ]] && grep -q '"schedule":"hourly","count":24,"retentionHours":24' <<<"$pl" \
+  && grep -q '"schedule":"daily","count":7,"retentionHours":168' <<<"$pl" && grep -q '"hostname":"APP01"' <<<"$pl" \
+  && (( $(line_of 'lambda invoke.*register_source') < $(line_of 'lambda invoke.*ensure_ladder') )) \
+  && ok "default ladder sent after register_source" || bad "default ladder (rc=$RC)"
+grep -q 'fsx tag-resource --resource-arn arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0aaaaaaaaaaaaaaa1 --tags Key=drs-fsxn:protect,Value=true' "$LOG" \
+  && grep -q 'fsvol-0aaaaaaaaaaaaaaa2' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa9' "$LOG" \
+  && ok "tags only the host's FSx volumes drs-fsxn:protect=true" || bad "volume tags"
+: >"$LOG"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && ! grep -q 'fsx tag-resource' "$LOG" && ok "rerun: volumes already tagged, no tag-resource" || bad "tag rerun (rc=$RC)"
+reset "$FRESH"; run onboard.sh "${ARGS[@]}" --ladder "5min:12:1"
+grep -q '"schedule":"5min","count":12,"retentionHours":1' "$LOG" && ! grep -q '"schedule":"daily"' "$LOG" \
+  && ok "--ladder overrides the schedules" || bad "--ladder (rc=$RC)"
+reset "$FRESH"; run onboard.sh "${ARGS[@]}" --no-ladder
+[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && ! grep -q 'fsx tag-resource' "$LOG" \
+  && ok "--no-ladder skips the ladder and the tags" || bad "--no-ladder (rc=$RC)"
+reset "$(jq -c '.ladder_error="retention 168 h for daily exceeds lock_max_hours (3 h)"' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && grep -q 'exceeds lock_max_hours' "$T/out" && ! grep -q 'drs update-launch-configuration' "$LOG" \
+  && jq -e '[.puts[] | .value | fromjson] | last | .status == "failed" and .stepName == "ladder"' "$STATE" >/dev/null \
+  && ok "ensure_ladder error stops onboarding before step 4, progress failed" || bad "ladder error (rc=$RC)"
+
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi

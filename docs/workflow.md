@@ -138,6 +138,10 @@ step reads the current state and writes only what differs.
    - The Lambda's `register_source` action checks against ONTAP that the IQN maps LUNs, then writes
      `<prefix>/host/<HOST>`: the IQN, instance id, consistency group, volume-to-letter map, services,
      `allowFenceStop` and `snapshotSelection`.
+   - The Lambda's `ensure_ladder` action sets the locked snapshot ladder (policy `drsfsxn_ladder` with snapshot
+     locking, on the volume or the consistency group) and takes a first locked snapshot; every lock stays within
+     `lock_max_hours`. `onboard.sh` then tags the host's FSx volumes `drs-fsxn:protect=true`
+     ([onboarding](./onboarding.md#ladder), [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
 4. **Launch settings, [configure-drs.sh](../scripts/configure-drs.sh).**
    - The DRS launch configuration: no private-IP copy, copy tags, started, no right-sizing, post-launch actions on.
    - A new default version of the EC2 launch template: the source's instance type, the DR subnet, **the isolated

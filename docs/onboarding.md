@@ -135,7 +135,8 @@ Where the facts come from:
 ```bash
 export TF_DIR=examples/existing
 scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn> --fsx-id <fs-id> \
-  [--cg <name>] [--settings '<json>'] [--region <region>] [--boot-login [--verify-reboot]] [--drill]
+  [--cg <name>] [--settings '<json>'] [--region <region>] [--boot-login [--verify-reboot]]
+  [--ladder <schedule:count:hours,...> | --no-ladder] [--drill]
 ```
 
 `--hostname` is the Windows computer name (1-15 letters, digits and hyphens). `scripts/onboard.sh --help` lists
@@ -147,7 +148,9 @@ the optional overrides. Each step reads the current state first, so a rerun with
    not copied, [L-36](validation/evidence.md#l-36)). An existing source server for this instance is reused. It stops if that
    server replicates more than one disk.
 3. **Host record** `<prefix>/host/<HOSTNAME>`, written through the Lambda's `register_source` action and validated
-   against ONTAP. `--settings '{"allowFenceStop":true}'` adds host-record settings.
+   against ONTAP. `--settings '{"allowFenceStop":true}'` adds host-record settings. Then the **locked snapshot
+   ladder** ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180), see below) and the volume tag
+   `drs-fsxn:protect=true`.
 4. **Launch settings** (`scripts/configure-drs.sh`): the DRS launch configuration, the EC2 launch template (source
    instance type, DR subnet, isolated security group, recovery instance profile) and the post-launch action.
 
@@ -167,6 +170,21 @@ identity step went from about 2 min 10 s to about 41 s ([L-38](validation/eviden
   the drives were online about 21 seconds after boot.
 - To undo it, log in persistently again (`Connect-IscsiTarget ... -IsPersistent $true`), delete the task and
   the file, and set `bootLogin` to false with `scripts/drs-test.sh settings '{"bootLogin":false}'`.
+
+<a id="ladder"></a>**Locked snapshot ladder (`--ladder`, on by default).** Step 3 calls the Lambda's `ensure_ladder`
+action. It creates the snapshot policy `drsfsxn_ladder` (or lengthens it: it never lowers a count or a retention and
+never drops a schedule), attaches it to the volume, or to the host's consistency group for several volumes (the
+member volumes then get the policy `none`, so every restore point is one consistency-group snapshot), turns
+snapshot locking on and reads both back, failing closed if they did not take. It then takes one locked snapshot so
+a drill works straight away. The default is `hourly:24:24,daily:7:168` (24 hourly snapshots kept 24 hours, 7 daily
+kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` and `weekly`.
+- **A locked snapshot cannot be deleted before it expires, and neither can its volume or the file system.** Every
+  retention must be within the module's `lock_max_hours` (default 840 hours); `ensure_ladder` refuses anything
+  longer before it changes anything. Use small values in test environments; the lab uses `5min:12:1` with
+  `lock_max_hours = 3`.
+- The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
+- The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy.
+- `--no-ladder` skips the ladder and the tags; drills then need `snapshotSelection=latest` in the host record.
 
 `--drill` runs a first drill afterwards. Replication needs time to reach `CONTINUOUS` after the agent install
 (about 55 minutes for 35 GiB in the lab); start the first drill only after that.
