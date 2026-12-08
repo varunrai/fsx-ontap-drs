@@ -26,6 +26,7 @@ else bad "order (rc=$RC i=$i a=$a b=$b o=$o)"; fi
 grep -q 'apply -auto-approve' "$LOG" && ok "--yes passes -auto-approve" || bad "auto-approve"
 grep -q '^onboard --instance-id i-0123456789abcdef0 --hostname APP01 --iqn iqn.1991-05.com.microsoft:app01 --cg cg_app01' "$LOG" \
   && ok "onboard args from lab outputs" || bad "onboard args"
+grep -q -- '--ladder 5min:12:1' "$LOG" && ok "lab onboard uses the short lab ladder (#180)" || bad "lab ladder"
 
 reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh
 grep -q '^terraform .*apply$' "$LOG" && ! grep -q auto-approve "$LOG" && ok "without --yes terraform asks itself" || bad "no-yes apply"

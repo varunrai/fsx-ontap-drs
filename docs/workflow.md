@@ -138,6 +138,10 @@ step reads the current state and writes only what differs.
    - The Lambda's `register_source` action checks against ONTAP that the IQN maps LUNs, then writes
      `<prefix>/host/<HOST>`: the IQN, instance id, consistency group, volume-to-letter map, services,
      `allowFenceStop` and `snapshotSelection`.
+   - The Lambda's `ensure_ladder` action sets the locked snapshot ladder (policy `drsfsxn_ladder` with snapshot
+     locking, on the volume or the consistency group) and takes a first locked snapshot; every lock stays within
+     `lock_max_hours`. `onboard.sh` then tags the host's FSx volumes `drs-fsxn:protect=true`
+     ([onboarding](./onboarding.md#ladder), [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
 4. **Launch settings, [configure-drs.sh](../scripts/configure-drs.sh).**
    - The DRS launch configuration: no private-IP copy, copy tags, started, no right-sizing, post-launch actions on.
    - A new default version of the EC2 launch template: the source's instance type, the DR subnet, **the isolated
@@ -177,7 +181,9 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
    its volume and the file system, so while any lock is still running the script stops (exit 3) **before deleting
    anything** and prints when to rerun. `--wait-locks` waits instead, at most `lock_max_hours` (3 h in the lab). An
    unreadable lock or a failed check also stops it, unless `--ignore-lock-check`. No Lambda: the check is skipped
-   with a note ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
+   with a note ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). Before it waits or goes on, the
+   lab-only action `lab_release_ladder` detaches the locked snapshot ladder, which would otherwise keep taking new
+   locked snapshots; the snapshots that exist keep their locks and run out.
 1. Terminate the DRS recovery instances of the lab source.
 2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
 3. Disconnect and delete the DRS source server.

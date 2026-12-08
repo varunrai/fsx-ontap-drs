@@ -169,6 +169,32 @@ class OntapClient:
             self._sleep(QUEUE_POLL_SECONDS)
         return bool(names)
 
+    # ------------------------------------------------- snapshot policies (#180)
+    def snapshot_policy(self, svm, name):
+        recs = self.records("/storage/snapshot-policies", **{"svm.name": svm, "name": name, "fields": "uuid,name,enabled,copies"})
+        return recs[0] if recs else None
+
+    def create_snapshot_policy(self, svm, name, copies):
+        self.post("/storage/snapshot-policies", {"name": name, "svm": {"name": svm}, "enabled": True, "copies": copies})
+
+    def enable_snapshot_policy(self, policy_uuid):
+        self.patch(f"/storage/snapshot-policies/{policy_uuid}", {"enabled": True})
+
+    def add_policy_schedule(self, policy_uuid, copy):
+        self.post(f"/storage/snapshot-policies/{policy_uuid}/schedules", copy)
+
+    def patch_policy_schedule(self, policy_uuid, schedule_uuid, body):
+        self.patch(f"/storage/snapshot-policies/{policy_uuid}/schedules/{schedule_uuid}", body)
+
+    def set_volume_snapshot_policy(self, volume_uuid, policy, enable_locking=True):
+        body = {"snapshot_policy": {"name": policy}}
+        if enable_locking:
+            body["snapshot_locking_enabled"] = True
+        self.patch(f"/storage/volumes/{volume_uuid}", body)
+
+    def set_cg_snapshot_policy(self, cg_uuid, policy):
+        self.patch(f"/application/consistency-groups/{cg_uuid}", {"snapshot_policy": {"name": policy}})
+
     # --------------------------------------------------------- consistency
     def create_cg(self, svm, name, volumes):
         self.post(
@@ -186,8 +212,11 @@ class OntapClient:
 
     def cg(self, svm, name):
         recs = self.records("/application/consistency-groups",
-                            **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name"})
+                            **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name,snapshot_policy"})
         return recs[0] if recs else None
+
+    def list_cgs(self, svm):
+        return self.records("/application/consistency-groups", **{"svm.name": svm, "fields": "uuid,name,snapshot_policy"})
 
     def cgs_for_volume(self, svm, volume_name):
         return self.records("/application/consistency-groups",

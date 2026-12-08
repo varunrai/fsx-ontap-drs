@@ -274,6 +274,25 @@ reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh 
 JUST="$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)"  # expired, but within the margin
 reset "$(jq -c --arg l "$JUST" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_LOCK_MARGIN=300" run lab-down.sh --yes
 [[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && ok "lock within the safety margin still stops" || bad "margin (rc=$RC)"
+# #183: the ladder keeps creating locked snapshots, so lab-down releases it (lab-only action) before it waits
+reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
+r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$r" && -n "$t" ]] && (( r < t )) && ok "--wait-locks releases the ladder before waiting and before step a" || bad "release with wait (rc=$RC r=$r t=$t)"
+reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -q 'lab_release_ladder' "$LOG" && ok "lock without --wait-locks: ladder not released (nothing changed)" || bad "no release on stop (rc=$RC)"
+reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p]' <<<"$FULL")"; run lab-down.sh --yes
+r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$r" ]] && (( r < t )) && ok "no running lock: ladder still released before teardown" || bad "release when free (rc=$RC)"
+reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p] | .release_fails=true' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'lab_release_ladder' "$T/out" && ok "release failure stops (rc 3)" || bad "release failure (rc=$RC)"
+# review #191 C1: a failed lock check skipped with --ignore-lock-check must still release the ladder, or the
+# Lambda is destroyed while the ladder keeps locking new snapshots and nothing can detach it on the rerun
+reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes --ignore-lock-check
+r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$r" && -n "$t" ]] && (( r < t )) && ok "--ignore-lock-check after a failed check still releases the ladder" || bad "ignore release (rc=$RC r=$r)"
+reset "$(jq -c '.no_lambda=true' <<<"$FULL")"; run lab-down.sh --yes
+grep -q 'ladder may still be attached' "$T/out" && grep -q 'snapshot-policy none' "$T/out" \
+  && ok "missing Lambda: says the ladder may still be attached and how to detach it" || bad "missing lambda note"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
 exit $fail

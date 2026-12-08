@@ -28,6 +28,8 @@ class FakeOntap:
         self.relogin_after_shutdown = None
         self._serial = itertools.count(1000)
         self.lock_now = lambda: datetime.now(timezone.utc)  # build() points this at the test clock
+        self.policies = {}           # snapshot policy name -> dict
+        self.ignore_locking = False  # simulate a file system where snapshot locking does not take
 
     # helpers to build state
     def add_volume(self, name, comment="", flexclone=False, parent=None):
@@ -65,6 +67,45 @@ class FakeOntap:
             raise ValueError("refusing to shorten a lock")
         self.calls.append(("set_snapshot_expiry", volume_uuid, snap["name"], expiry_iso))
         snap["snaplock_expiry_time"] = expiry_iso
+
+    # snapshot policies (#180)
+    def snapshot_policy(self, svm, name):
+        return self.policies.get(name)
+
+    def create_snapshot_policy(self, svm, name, copies):
+        self.calls.append(("create_snapshot_policy", name))
+        for c in copies:
+            c["schedule"].setdefault("uuid", _uuid())
+        self.policies[name] = {"uuid": _uuid(), "name": name, "enabled": True, "copies": [dict(c) for c in copies]}
+
+    def _policy(self, uuid):
+        return next(p for p in self.policies.values() if p["uuid"] == uuid)
+
+    def enable_snapshot_policy(self, policy_uuid):
+        self.calls.append(("enable_snapshot_policy", policy_uuid))
+        self._policy(policy_uuid)["enabled"] = True
+
+    def add_policy_schedule(self, policy_uuid, copy):
+        self.calls.append(("add_policy_schedule", copy["schedule"]["name"]))
+        copy["schedule"].setdefault("uuid", _uuid())
+        self._policy(policy_uuid)["copies"].append(dict(copy))
+
+    def patch_policy_schedule(self, policy_uuid, schedule_uuid, body):
+        self.calls.append(("patch_policy_schedule", schedule_uuid, tuple(sorted(body.items()))))
+        c = next(c for c in self._policy(policy_uuid)["copies"] if c["schedule"]["uuid"] == schedule_uuid)
+        c.update(body)
+
+    def set_volume_snapshot_policy(self, volume_uuid, policy, enable_locking=True):
+        name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
+        self.calls.append(("set_volume_snapshot_policy", name, policy))
+        self.vols[name]["snapshot_policy"] = {"name": policy}
+        if enable_locking and not self.ignore_locking:
+            self.vols[name]["snapshot_locking_enabled"] = True
+
+    def set_cg_snapshot_policy(self, cg_uuid, policy):
+        cg = next(c for c in self.cgs.values() if c["uuid"] == cg_uuid)
+        self.calls.append(("set_cg_snapshot_policy", cg["name"], policy))
+        cg["snapshot_policy"] = {"name": policy}
 
     # volumes
     def volume(self, svm, name, fields=None):
@@ -144,6 +185,9 @@ class FakeOntap:
         for v in cg["volumes"]:
             self.snaps[self.vols[v]["uuid"]].append({"uuid": _uuid(), "name": name, "create_time": "2026-11-14T00:00:00Z",
                                                      "comment": comment, "cg": cg_snap})
+
+    def list_cgs(self, svm):
+        return list(self.cgs.values())
 
     def cgs_for_volume(self, svm, volume_name):
         return [c for c in self.cgs.values() if volume_name in c["volumes"]]

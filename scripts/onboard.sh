@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Onboard an existing EC2 Windows iSCSI server using only the module's outputs:
 #   preflight (abort on any FAIL) -> DRS agent, boot disk only -> host record (register_source)
-#   -> launch settings, launch template and post-launch trigger -> optional first drill.
+#   -> locked snapshot ladder (ensure_ladder, #180) and volume tags -> launch settings, launch template and post-launch trigger -> optional first drill.
 # Each step reads the current state first, so a rerun with the same inputs changes nothing.
 set -euo pipefail
 usage() {
@@ -25,6 +25,11 @@ Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
                       start after the task (a dependency or a delayed start).
   --verify-reboot     with --boot-login: reboot the server once and check that its iSCSI disks come back
   --boot-login-doc    boot-login SSM document name         (default: source_boot_login_document)
+  --ladder <spec>     locked snapshot ladder (#180) as schedule:count:retentionHours[,...]; schedules are ONTAP's
+                      5min, 8hour, hourly, daily, weekly (default hourly:24:24,daily:7:168). Every retention must be
+                      within the module's lock_max_hours; the lab uses 5min:12:1. Locked snapshots cannot be
+                      deleted before they expire, and neither can their volume.
+  --no-ladder         do not set up the ladder or tag the volumes
   --drill             start a first drill (scripts/drs-test.sh drill) after onboarding
 Terraform outputs are read from TF_DIR (default examples/lab; existing servers: TF_DIR=examples/existing).
 USAGE
@@ -34,6 +39,7 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -gt 0 ]] || { usage >&2; exit 2; }
 
 INSTANCE="" HOST="" IQN="" CG="" SETTINGS="{}" FSX_ID="" DRILL=false BOOT_LOGIN=false VERIFY_REBOOT=false
+LADDER="hourly:24:24,daily:7:168" USE_LADDER=true
 O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX="" O_BL_DOC=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -41,8 +47,9 @@ while [[ $# -gt 0 ]]; do
     --drill) DRILL=true; shift; continue ;;
     --boot-login) BOOT_LOGIN=true; shift; continue ;;
     --verify-reboot) VERIFY_REBOOT=true; shift; continue ;;
+    --no-ladder) USE_LADDER=false; shift; continue ;;
     --instance-id|--hostname|--iqn|--cg|--settings|--fsx-id|--dr-subnet-id|--isolated-sg-id|--instance-profile|\
-    --post-launch-doc|--function-name|--param-prefix|--region|--boot-login-doc)
+    --post-launch-doc|--function-name|--param-prefix|--region|--boot-login-doc|--ladder)
       [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -51,7 +58,7 @@ while [[ $# -gt 0 ]]; do
     --settings) SETTINGS="$2" ;; --fsx-id) FSX_ID="$2" ;; --dr-subnet-id) O_SUBNET="$2" ;;
     --isolated-sg-id) O_SG="$2" ;; --instance-profile) O_PROF="$2" ;; --post-launch-doc) O_DOC="$2" ;;
     --function-name) O_FN="$2" ;; --param-prefix) O_PREFIX="$2" ;; --region) REGION="$2" ;;
-    --boot-login-doc) O_BL_DOC="$2" ;;
+    --boot-login-doc) O_BL_DOC="$2" ;; --ladder) LADDER="$2" ;;
   esac
   shift 2
 done
@@ -64,6 +71,10 @@ done
 [[ -z "$CG" || "$CG" =~ ^[A-Za-z0-9_]+$ ]] || bad "invalid consistency group '$CG' (letters, digits, underscore)"
 jq -e 'type == "object"' <<<"$SETTINGS" >/dev/null 2>&1 || bad "--settings must be a JSON object"
 [[ "$VERIFY_REBOOT" == false || "$BOOT_LOGIN" == true ]] || bad "--verify-reboot needs --boot-login"
+[[ "$LADDER" =~ ^[a-z0-9]+:[0-9]+:[0-9]+(,[a-z0-9]+:[0-9]+:[0-9]+)*$ ]] \
+  || bad "invalid --ladder '$LADDER' (schedule:count:retentionHours[,...], e.g. hourly:24:24)"
+LADDER_JSON="$(jq -cn --arg l "$LADDER" '$l | split(",") | map(split(":") | {schedule: .[0], count: (.[1] | tonumber),
+  retentionHours: (.[2] | tonumber)})')"
 [[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
 [[ -n "$O_PREFIX" ]] && export DRS_FSXN_PREFIX="$O_PREFIX"
 
@@ -201,6 +212,22 @@ else
   invoke_lambda "$(jq -cn --arg h "$HOST" --arg i "$INSTANCE" --arg q "$IQN" --argjson s "$settings" \
     '{action: "register_source", hostname: $h, instanceId: $i, iqn: $q}
      + (if $s == {} then {} else {settings: $s} end)')" | jq .
+fi
+
+if $USE_LADDER; then
+  # #180: locked restore points. The Lambda adds or lengthens the drsfsxn_ladder policy (never shortens it), turns
+  # snapshot locking on and takes a first locked snapshot; every lock stays within lock_max_hours.
+  step 3 ladder; log "3/4 locked snapshot ladder $LADDER"
+  ladder="$(invoke_lambda "$(jq -cn --arg h "$HOST" --argjson s "$LADDER_JSON" '{action: "ensure_ladder", hostname: $h, schedules: $s}')")"
+  jq -r '"ladder: policy \(.policy) on \(.target) for \(.volumes | join(", "))" + (if .firstSnapshot then ", first locked snapshot \(.firstSnapshot)" else "" end)' <<<"$ladder" >&2
+  # Tag the host's FSx volumes for the AWS Backup selection (modules/backup).
+  arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json | jq -r --argjson v "$(jq -c '.volumes' <<<"$ladder")" '
+    .Volumes[] | select(.Name as $n | $v | index($n)) | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
+    | .ResourceARN')"
+  for arn in $arns; do
+    aws fsx tag-resource --resource-arn "$arn" --tags Key=drs-fsxn:protect,Value=true
+    log "tagged ${arn##*/} drs-fsxn:protect=true"
+  done
 fi
 
 step 4 launch; log "4/4 launch settings, launch template and post-launch trigger"

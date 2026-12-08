@@ -79,7 +79,10 @@ for h in "${HOSTS[@]}"; do
   nm="$(tr '[:upper:]-' '[:lower:]_' <<<"$h")"   # ONTAP names: hyphens become underscores (lab-bootstrap.sh)
   # the lab disks are D: (DATA) and E: (LOGS); SERVICES=a,b adds services to restart after the attach
   settings="$(jq -cn --arg s "${SERVICES:-}" '{volumes: {DATA: "D", LOGS: "E"}} + (if $s == "" then {} else {services: ($s | split(","))} end)')"
-  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --cg "cg_$nm" --region "$REGION" --settings "$settings")
+  # #180: the lab ladder takes a snapshot every 5 minutes, each locked 1 hour (within the lab's lock_max_hours = 3),
+  # so a lab-down never waits long for a lock.
+  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --cg "cg_$nm" --region "$REGION" --settings "$settings"
+    --ladder "${LAB_LADDER:-5min:12:1}")
   $BOOT_LOGIN && args+=(--boot-login --verify-reboot)
   # a source on another file system is onboarded against that file system's orchestrator deployment
   hb="$(host_backend "$h")"

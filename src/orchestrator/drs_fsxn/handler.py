@@ -11,6 +11,8 @@ Actions (event["action"]):
   register_source - onboarding: create/update the host record after validating its LUNs
   lab_setup       - lab only (ENABLE_LAB_ACTIONS=true): create LUNs, prod igroup, maps and optional consistency group
   lab_cleanup     - lab only (ENABLE_LAB_ACTIONS=true): delete the consistency group before `terraform destroy`
+  lab_release_ladder - lab only (ENABLE_LAB_ACTIONS=true): detach the locked snapshot ladder so lab-down can wait
+                    out the existing locks (#180)
   inspect         - test helper: iSCSI LIFs/sessions and drill resources
   ontap_get       - read-only ONTAP REST GET (single or batched) for diagnostics and the status page
   preflight_facts - read-only ONTAP facts for the onboarding preflight (LUNs, volumes, consistency group, iSCSI LIFs)
@@ -30,7 +32,7 @@ from .preflight_facts import gather as gather_preflight_facts, parse_request as 
 from .workflows import Config, Orchestrator
 
 
-LAB_ACTIONS = frozenset({"lab_setup", "lab_cleanup"})
+LAB_ACTIONS = frozenset({"lab_setup", "lab_cleanup", "lab_release_ladder"})
 
 
 def _build():
@@ -87,7 +89,9 @@ def _actions(orch):
                                                           e.get("settings")),
         "lab_setup": lambda e: orch.lab.lab_setup(e["iqn"], e["igroup"], e["luns"], e.get("consistencyGroup")),
         "lab_cleanup": lambda e: orch.lab.lab_cleanup(e["consistencyGroup"]),
+        "lab_release_ladder": lambda e: orch.lab.lab_release_ladder(),
         "inspect": lambda e: orch.inspect(e.get("instanceId")),
+        "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
         "ontap_get": lambda e: _ontap_get(orch, e),
         "preflight_facts": lambda e: _preflight_facts(orch, e),
     }
