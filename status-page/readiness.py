@@ -24,7 +24,7 @@ _STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
          "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5,
          "ladder": 5, "verified": 5, "backup": 5, "anomaly": 5}
 # while failed over, these describe the old direction and are expected to differ
-_NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+_NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill", "verified")
 # A lab drill takes about 28 minutes: DRS conversion ~15, boot ~5, trigger and reboot ~5, attach ~2.5 (L-29).
 DRILL_TYPICAL_MINUTES = 28
 DRILL_STALE_HOURS = 6  # a drill still in progress after this long is not treated as active

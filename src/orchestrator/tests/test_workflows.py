@@ -155,7 +155,8 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "LOCK_MAX_HOURS": "3"}).lock_max_hours, 3)
 
     def test_config_verified_lock_hours_default_and_env(self):
-        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_lock_hours, 168)
+        # review of #194: longer than the 30-day drill limit, so a host drilled on time always has a locked verified point
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_lock_hours, 840)
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_LOCK_HOURS": "24"}).verified_lock_hours, 24)
 
 
@@ -1217,7 +1218,7 @@ class VerifiedTests(unittest.TestCase):
     def test_successful_drill_marks_snapshot_and_extends_lock(self):
         orch, ontap, aws = self._drill()
         orch.finalize(DR, "drill", "APP01")
-        until = logic.iso_utc(self.NOW + logic.timedelta(hours=168))
+        until = logic.iso_utc(self.NOW + logic.timedelta(hours=orch.cfg.verified_lock_hours))
         mark = rec_of(aws)["lastVerifiedGood"]
         self.assertEqual((mark["snapshot"], mark["instanceId"], mark["jobId"], mark["lockUntil"]),
                          (LOCKED, DR, "drsjob-1", until))
@@ -1289,7 +1290,7 @@ class VerifiedTests(unittest.TestCase):
         orch.prepare(DR)
         orch.open_network(DR)
         orch.finalize(DR, "drill", "APP01")
-        until = logic.iso_utc(self.NOW + logic.timedelta(hours=168))
+        until = logic.iso_utc(self.NOW + logic.timedelta(hours=orch.cfg.verified_lock_hours))
         for v in ("app01_data", "app01_log"):
             self.assertEqual(self._lock(ontap, v)["snaplock_expiry_time"], until)
         self.assertEqual(rec_of(aws)["lastVerifiedGood"]["snapshot"], LOCKED)
@@ -1313,7 +1314,7 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(rec_of(aws)["lastVerifiedGood"], newer)
         self.assertEqual([h["snapshot"] for h in rec_of(aws)["verifiedHistory"]], [LOCKED, "drsfsxn_hourly.newer"])
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"],
-                         logic.iso_utc(self.NOW + logic.timedelta(hours=168)))
+                         logic.iso_utc(self.NOW + logic.timedelta(hours=orch.cfg.verified_lock_hours)))
 
     def test_mark_records_the_snapshot_time(self):
         orch, _, aws = self._drill()

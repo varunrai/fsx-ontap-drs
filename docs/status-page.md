@@ -197,7 +197,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   banner.
 - During onboarding, checks for steps that have not run yet are `pending`, not failures.
 - While a host is failed over or failing back, replication, the launch settings and the last drill describe the old
-  direction, so they show `n/a`. During a failback the production subnet is accepted in the launch template.
+  direction, so they show `n/a`. So does the verified restore point: no drill can renew it until failback. During a failback the production subnet is accepted in the launch template.
 - Limits: 30 days for the last drill and 2 hours for a stale run. The launch settings are re-read at most every
   5 minutes. Locally: `--drill-max-age-days`, `--progress-stale-hours`, `--readiness-ttl`. Hosted: the module
   variables `status_drill_max_age_days`, `status_progress_stale_hours`, `status_readiness_ttl_seconds`.

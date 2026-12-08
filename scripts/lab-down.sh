@@ -446,7 +446,7 @@ elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
   while IFS= read -r addr; do
     [[ "$addr" == *aws_backup_logically_air_gapped_vault* ]] || continue
     if terraform -chdir="$TF_DIR" state rm "$addr" >/dev/null 2>&1; then
-      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until their minimum retention ends; delete it then with aws backup delete-backup-vault"
+      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until their minimum retention ends; delete it then with aws backup delete-backup-vault. Until then a lab-up with backup_air_gapped and the same name_prefix fails (the vault name is taken): use another name_prefix"
     else
       failed "terraform state rm $addr failed; destroy may fail on the air-gapped vault" f
     fi

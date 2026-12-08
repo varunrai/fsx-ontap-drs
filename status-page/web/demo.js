@@ -169,7 +169,7 @@ window.Demo = (() => {
     ["ladder", "Locked snapshots", "newest locked snapshot 20 min ago or less on 2 volumes"],
     ["verified", "Verified restore point", "drsfsxn_ladder.2026-01-07_0100, verified 3 d ago, locked for another 4 d"],
     ["backup", "Backup restore test", "restored and checked 6 d ago or less"], ["anomaly", "Anomaly", "none"]];
-  const RD_NA = ["replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"];
+  const RD_NA = ["replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill", "verified"];
   function readiness(state, over = {}, progress = null) {
     return { state, progress, checks: RD.map(([id, label, text]) => ({ id, label, status: "pass", text, fix: "", ...(over[id] || {}) })) };
   }

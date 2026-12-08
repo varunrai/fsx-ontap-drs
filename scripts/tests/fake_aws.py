@@ -91,6 +91,9 @@ def main(argv):
     rc = 0
 
     err = st.get("errors", {}).get(f"{svc} {op}")
+    once = st.get("errors_once", {})  # "svc op" -> error for the next call only
+    if not err and once.get(f"{svc} {op}"):
+        err = once.pop(f"{svc} {op}")
     if err:
         print(f"An error occurred ({err})", file=sys.stderr)
         rc = 254

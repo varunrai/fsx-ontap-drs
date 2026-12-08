@@ -664,6 +664,16 @@ class RestorePointChecksTest(unittest.TestCase):
         for cid in ("ladder", "verified", "backup", "anomaly"):
             self.assertEqual(check(res, cid)["status"], "pending", cid)
 
+    def test_failed_over_host_verified_is_na_the_rest_still_apply(self):
+        """No drill can run while failed over, so an expired verified lock has no fix: n/a, not crit (review of #194)."""
+        inp = ready_inputs()
+        inp["drState"] = "recovered"
+        inp["record"]["lastVerifiedGood"]["lockUntil"] = iso(dt.timedelta(hours=1))
+        inp["record"]["anomaly"] = {"since": iso(dt.timedelta(hours=2)), "reason": "x"}
+        res = run(inp)
+        self.assertEqual(check(res, "verified")["status"], "na")
+        self.assertEqual((check(res, "ladder")["status"], check(res, "anomaly")["status"]), ("pass", "crit"))
+
     def test_no_host_record_makes_them_na(self):
         inp = ready_inputs()
         inp["record"] = None

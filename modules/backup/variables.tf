@@ -26,7 +26,7 @@ variable "force_destroy" {
 }
 
 variable "air_gapped" {
-  description = "Also create a logically air-gapped vault and copy every recovery point into it. Its recovery points cannot be deleted before air_gapped_retention_days, so the vault cannot be destroyed (and keeps billing) until then."
+  description = "Also create a logically air-gapped vault and copy every recovery point into it. Its recovery points cannot be deleted before air_gapped_retention_days, so the vault cannot be destroyed (and keeps billing) until then. AWS Backup copies only resources it does not fully manage, such as FSx for ONTAP, when they are encrypted with a customer managed KMS key: a file system on the AWS managed key may fail every copy (to be confirmed in the lab, #188). The same may apply to copy_to_vault_arn in another account."
   type        = bool
   default     = false
 }

@@ -64,8 +64,10 @@ PROD_UUID="$(jq -r '.OntapConfiguration.UUID' <<<"$PROD")"
 [[ "$NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "unexpected volume name '$NAME'"
 RP="" RESULT=fail REASON="" SECONDS_TAKEN=0 STARTED="$(date -u +%s)"
 
+RECORDED=false SCRATCH_ID="" SCRATCH_OK=false DELETED=false ERR_LINE=""
 record() {
   local v
+  RECORDED=true
   v="$(jq -cn --arg rp "$RP" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson s "$SECONDS_TAKEN" --arg r "$RESULT" \
     --arg why "$REASON" '{recoveryPoint: $rp, restoredAt: $at, seconds: $s, result: $r} + (if $why == "" then {} else {reason: $why} end)')"
   aws ssm put-parameter --name "$PREFIX/backup/$NAME" --type String --overwrite --value "$v" >/dev/null \
@@ -73,6 +75,28 @@ record() {
   echo "result: $v"
 }
 finish() { record; [[ "$RESULT" == pass ]]; exit $?; }
+# delete_scratch: delete the restored volume, only once and only after it was checked to be our drsfsxn_rt_* volume
+delete_scratch() {
+  { $SCRATCH_OK && ! $DELETED; } || return 0
+  DELETED=true
+  if aws fsx delete-volume --volume-id "$SCRATCH_ID" --ontap-configuration SkipFinalBackup=true >/dev/null; then
+    log "deleting scratch volume $SCRATCH_ID ($SCRATCH)"
+  else
+    RESULT=fail; REASON="${REASON:+$REASON; }could not delete scratch volume $SCRATCH_ID; delete it by hand"
+  fi
+}
+# Any error that ends the script early (set -e, die) still cleans up and records a fail, so the status page never keeps
+# showing an older result.
+trap 'ERR_LINE=$LINENO' ERR
+on_exit() {
+  local rc=$?
+  $RECORDED && return
+  RESULT=fail REASON="${REASON:-unexpected error (exit $rc${ERR_LINE:+, line $ERR_LINE}); see the output above}"
+  delete_scratch
+  record
+  exit 1
+}
+trap on_exit EXIT
 
 RP="$(aws backup list-recovery-points-by-resource --resource-arn "$ARN" --output json | jq -r --arg v "$VAULT" '
   [.RecoveryPoints[]? | select(.Status == "COMPLETED" and .BackupVaultName == $v)] | sort_by(.CreationDate) | last
@@ -90,9 +114,14 @@ JOB="$(aws backup start-restore-job --recovery-point-arn "$RP" --iam-role-arn "$
   --metadata "$META" --output json | jq -r '.RestoreJobId')"
 [[ -n "$JOB" && "$JOB" != null ]] || { REASON="start-restore-job returned no job id"; finish; }
 
-job="" status=""
+job="" status="" errs=0
 while :; do
-  job="$(aws backup describe-restore-job --restore-job-id "$JOB" --output json)"
+  if ! job="$(aws backup describe-restore-job --restore-job-id "$JOB" --output json)"; then
+    errs=$((errs + 1))   # a throttle or a network error: try again, give up after 5 in a row
+    (( errs < 5 )) || { REASON="describe-restore-job $JOB failed $errs times; check the job and delete its volume"; finish; }
+    sleep "$SLEEP"; continue
+  fi
+  errs=0
   status="$(jq -r '.Status' <<<"$job")"
   case "$status" in COMPLETED|FAILED|ABORTED) break ;; esac
   (( $(date -u +%s) - STARTED > TIMEOUT )) && { REASON="restore job $JOB still $status after ${TIMEOUT}s; check it and delete its volume"; finish; }
@@ -106,14 +135,14 @@ RESTORED="$( [[ "$SCRATCH_ID" =~ ^fsvol-[0-9a-f]{17}$ ]] && volume_json "$SCRATC
 if [[ "$(jq -r '.Name // ""' <<<"$RESTORED")" != drsfsxn_rt_* ]]; then
   REASON="restored resource '$SCRATCH_ID' is not a drsfsxn_rt_* volume; not deleting it, check it by hand"; finish
 fi
+SCRATCH="$(jq -r '.Name' <<<"$RESTORED")" SCRATCH_OK=true
 
-want="$(luns_of "$PROD_UUID")" got="$(luns_of "$(jq -r '.OntapConfiguration.UUID' <<<"$RESTORED")")"
-if [[ "$want" != "[]" && "$want" == "$got" ]]; then RESULT=pass
-else REASON="LUNs differ: production $want, restored $got"; fi
-
-if aws fsx delete-volume --volume-id "$SCRATCH_ID" --ontap-configuration SkipFinalBackup=true >/dev/null; then
-  log "deleting scratch volume $SCRATCH_ID ($(jq -r '.Name' <<<"$RESTORED"))"
+if want="$(luns_of "$PROD_UUID")" && got="$(luns_of "$(jq -r '.OntapConfiguration.UUID' <<<"$RESTORED")")"; then
+  if [[ "$want" != "[]" && "$want" == "$got" ]]; then RESULT=pass
+  else REASON="LUNs differ: production $want, restored $got"; fi
 else
-  RESULT=fail; REASON="${REASON:+$REASON; }could not delete scratch volume $SCRATCH_ID; delete it by hand"
+  REASON="could not read the LUNs through the orchestrator Lambda"
 fi
+
+delete_scratch
 finish

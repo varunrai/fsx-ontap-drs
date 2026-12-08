@@ -46,4 +46,21 @@ reset "$(jq -c '.restore_status="FAILED"' <<<"$FULL")"
 EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
 [[ $RC -eq 1 && "$(jq -r .result <<<"$(param)")" == fail ]] && ! grep -q '^fsx delete-volume' "$LOG" \
   && ok "restore job failed: fail recorded, nothing deleted" || bad "job failed (rc=$RC)"
+
+# review I1: an unexpected AWS or Lambda error still records fail, and a restored scratch volume is still deleted
+reset "$(jq -c '.errors={"backup start-restore-job":"InvalidParameterValueException"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+p="$(param)"
+[[ $RC -eq 1 && "$(jq -r .result <<<"$p")" == fail ]] && jq -e '.reason | test("unexpected error")' <<<"$p" >/dev/null \
+  && ! grep -q '^fsx delete-volume' "$LOG" && ok "start-restore-job error: fail recorded with a reason, nothing deleted" \
+  || bad "start error (rc=$RC p=$p)"
+reset "$(jq -c '.errors_once={"backup describe-restore-job":"ThrottlingException"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 0 && "$(jq -r .result <<<"$(param)")" == pass ]] && ok "one describe-restore-job throttle is retried" \
+  || bad "throttle (rc=$RC p=$(param))"
+reset "$(jq -c '.ontap_fail=["/storage/luns"]' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 1 && "$(jq -r .result <<<"$(param)")" == fail && "$(st '.deleted_vols')" == '["fsvol-0bbbbbbbbbbbbbbb1"]' ]] \
+  && [[ $(grep -c '^ssm put-parameter' "$LOG") -eq 1 ]] \
+  && ok "LUN read fails after the restore: fail recorded once, scratch volume deleted" || bad "lun read error (rc=$RC $(st .deleted_vols))"
 exit $fail
