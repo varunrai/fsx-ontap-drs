@@ -137,11 +137,26 @@ pf_rc=0; bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || pf_rc=$?
 PREFLIGHT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 (( pf_rc == 0 )) || die "preflight reported a FAIL (see above); nothing was changed"
 # #196: ONTAP cannot lock snapshots on a volume in a consistency group, so the ladder needs all of the host's LUNs
-# in one volume and no --cg. Checked before anything changes; the volumes are also the AWS Backup tag targets.
-HOST_VOLS="$(invoke_lambda "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn: $i}')" | jq -c '.volumes // []')"
-if $USE_LADDER; then
-  (( $(jq length <<<"$HOST_VOLS") <= 1 )) || die "the LUNs span volumes $(jq -r 'join(", ")' <<<"$HOST_VOLS"): locked restore points need them in one volume (ONTAP cannot lock snapshots on volumes in a consistency group, #196); move the LUNs into one volume, or re-run with --no-ladder --settings '{\"snapshotSelection\":\"latest\"}'; nothing was changed"
-  [[ -z "$CG" ]] || die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196); drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
+# in one volume and no --cg; a multi-volume host needs a consistency group (G-09) and snapshotSelection=latest.
+# Checked before anything changes; the volumes are also the AWS Backup tag targets.
+FACTS="$(invoke_lambda "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn: $i}')")" \
+  || die "could not read the host's volumes from ONTAP (Lambda preflight_facts); nothing was changed"
+HOST_VOLS="$(jq -c '.volumes' <<<"$FACTS" 2>/dev/null || echo null)"
+jq -e 'type == "array" and length > 0' <<<"$HOST_VOLS" >/dev/null \
+  || die "could not read the host's volumes from ONTAP (preflight_facts); they decide the locked snapshot ladder (#196) and the AWS Backup tags; nothing was changed"
+if (( $(jq length <<<"$HOST_VOLS") > 1 )); then
+  span="$(jq -r 'join(", ")' <<<"$HOST_VOLS")" found_cg="$(jq -r '.consistencyGroup // ""' <<<"$FACTS")"
+  stored="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"
+  jq -e 'type == "object"' <<<"$stored" >/dev/null 2>&1 || stored='{}'
+  merged="$(jq -c --argjson s "$SETTINGS" --arg cg "$CG" '. + $s + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$stored")"
+  remedy="re-run with --no-ladder --cg ${CG:-${found_cg:-<consistency group>}} --settings '{\"snapshotSelection\":\"latest\"}', or move the LUNs into one volume"
+  $USE_LADDER && die "the LUNs span volumes $span: locked restore points need them in one volume (ONTAP cannot lock snapshots on volumes in a consistency group, #196); $remedy; nothing was changed"
+  jq -e '(.consistencyGroup // "") != "" or .allowInconsistentSnapshots == true' <<<"$merged" >/dev/null \
+    || die "the LUNs span volumes $span: drills need a consistency group for consistent snapshots (G-09); $remedy; nothing was changed"
+  jq -e '.snapshotSelection == "latest"' <<<"$merged" >/dev/null \
+    || die "the LUNs span volumes $span: such a host has no locked restore points (#196) and needs snapshotSelection=latest; $remedy; nothing was changed"
+elif $USE_LADDER && [[ -n "$CG" ]]; then
+  die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196); drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
 fi
 
 step 2 agent; log "2/4 DRS agent (boot disk only)"

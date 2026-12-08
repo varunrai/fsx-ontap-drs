@@ -28,7 +28,7 @@ fit and you should not continue.
 | 6 | What production impact is acceptable during a drill? | Set `drill_qos_max_iops` and `drill_qos_max_mbps` (defaults 5000 IOPS and 50 MB/s, [G-08](validation/evidence.md#g-08)). In the lab the 50 MB/s cap held clone writes there for -13 % production IOPS. |
 | 7 | Is IP preservation required on recovery? | The recovery instance runs in the DR AZ subnet, so its IP differs from the source (this repository does not preserve it); plan a DNS update step in the recovery runbook. |
 | 8 | Is CHAP in use? How many sessions per target? Any WSFC or shared igroups? | WSFC or shared igroups: **Stop** (IQN rotation assumes one host per IQN). Two sessions per LIF are expected. CHAP for production initiators is not supported yet ([#22](https://github.com/varunrai/fsx-ontap-drs/issues/22)). |
-| 9 | Which FSxN ONTAP version and snapshot policies? | Several volumes need a consistency-group snapshot ([G-09](validation/evidence.md#g-09)), and such a host gets no locked restore points ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)): put the LUNs in one volume to have them. Drills clone the newest locked ladder snapshot by default (`snapshotSelection`: `newestLocked`, `matchDrsPit`, `lastVerifiedGood` or `latest`, [architecture](./architecture.md#drill-prepare)). Note the existing snapshot policies: the [ladder](#ladder) replaces the volume's policy (a consistency group's policy for several volumes). |
+| 9 | Which FSxN ONTAP version and snapshot policies? | Several volumes need a consistency-group snapshot ([G-09](validation/evidence.md#g-09)), and such a host gets no locked restore points ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)): put the LUNs in one volume to have them. Drills clone the newest locked ladder snapshot by default (`snapshotSelection`: `newestLocked`, `matchDrsPit`, `lastVerifiedGood` or `latest`, [architecture](./architecture.md#drill-prepare)). Note the existing snapshot policies: the [ladder](#ladder) replaces the volume's policy (one-volume hosts only). |
 | 10 | Who triggers a recovery? Is stopping the source EC2 automatically acceptable? | Decide who may set `allowFenceStop=true`; a real recovery fails closed without it ([G-02](validation/evidence.md#g-02), [#81](https://github.com/varunrai/fsx-ontap-drs/issues/81)). |
 | 11 | May SSM run PowerShell as SYSTEM on the host and write under `C:\ProgramData\FsxnDr`? | The DRS agent install and the disk report need it. If not, install the agent by hand and skip the disk report. |
 | 12 | SSM and AWS APIs through NAT or VPC endpoints? May the Lambda run in the VPC? | NAT is the tested design; endpoints are an option ([#26](https://github.com/varunrai/fsx-ontap-drs/issues/26)). The Lambda subnets must route to the FSxN management endpoint ([G-07](validation/evidence.md#g-07)). |
@@ -189,7 +189,13 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   ladder, before it changes anything, when the LUNs span volumes or `--cg` is given, and `ensure_ladder` refuses a
   volume that is in a consistency group. A host whose LUNs span volumes keeps consistency-group snapshots
   ([G-09](validation/evidence.md#g-09)), not locked: onboard it with
-  `--no-ladder --settings '{"snapshotSelection":"latest"}'`. Its independent copy is then the AWS Backup copy only.
+  `--no-ladder --cg <consistency group> --settings '{"snapshotSelection":"latest"}'`; `onboard.sh` checks the
+  consistency group and `latest` before it changes anything, and names the group preflight found. Its independent
+  copy is then the AWS Backup copy only, and the hourly anomaly check skips it (it watches locked restore points).
+- **Hosts onboarded before #196 whose LUNs span volumes** keep a record without `latest`: their drills fail closed
+  and the status page shows "Locked snapshots" as critical. Set `latest` with
+  `scripts/drs-test.sh settings '{"snapshotSelection":"latest"}'`, or move the LUNs into one volume and onboard
+  again with the ladder. Until then the daily sweep lists the host under missing restore points.
 - The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy, with or without the ladder.
 - `--no-ladder` skips the ladder; drills then need `snapshotSelection=latest` in the host record.
 - **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of

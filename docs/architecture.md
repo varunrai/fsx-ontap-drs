@@ -192,13 +192,14 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 ### Host record `<prefix>/host/<HOST>`
 
 Written only by the Lambda: created by `register_source` (validated against ONTAP) and updated on every recovery.
+The example is a one-volume host. A host whose LUNs span volumes also has `consistencyGroup`, has
+`snapshotSelection: "latest"` and never gets `lastVerifiedGood` ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)).
 
 ```json
 {
   "hostname": "APP01",
   "iqn": "iqn.1991-05.com.microsoft:app01",
   "instanceId": "i-0abc…",
-  "consistencyGroup": "cg_app01",
   "volumes": { "DATA": "D", "LOGS": "E" },
   "services": ["MSSQLSERVER"],
   "allowFenceStop": false,

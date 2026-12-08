@@ -375,6 +375,11 @@ def _ladder(rec, volumes, snapshots, cfg, now, fix):
         return skip
     if not volumes:
         return _c("ladder", "na", "no LUN mapped to the host")
+    if len(volumes) > 1:  # #196: ONTAP cannot lock snapshots on consistency-group members
+        return _c("ladder", "crit", f"LUNs span volumes {', '.join(volumes)}: no locked restore points are possible "
+                                    "(ONTAP cannot lock snapshots in a consistency group, #196) and drills fail "
+                                    "closed until the host is on snapshotSelection=latest",
+                  fix["latest"])
     if snapshots is None or any(snapshots.get(v) is None for v in volumes):
         return _c("ladder", "unknown", "could not read the snapshots")
     stale_h = float(cfg.get("ladderStaleHours", LADDER_STALE_HOURS))
@@ -484,7 +489,9 @@ def evaluate(inp, cfg, now):
            "drill": f"{env} scripts/drs-test.sh drill",
            "onboard": f"scripts/onboard.sh --instance-id {iid} --hostname {host} --iqn {(rec or {}).get('iqn') or '<iqn>'}",
            "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}",
-           "backup": "scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes"}
+           "backup": "scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes",
+           "latest": f"{env} scripts/drs-test.sh settings '{{\"snapshotSelection\":\"latest\"}}' (or move the LUNs "
+                     "into one volume and onboard again)"}
 
     builders = {
         "preflight": lambda: _preflight(prog),

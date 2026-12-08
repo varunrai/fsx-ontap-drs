@@ -338,7 +338,8 @@ reset "$(jq -c '.ladder_error="retention 168 h for daily exceeds lock_max_hours 
 # --- #196: ONTAP cannot lock snapshots on consistency-group members, so the ladder needs one volume, no CG
 TWO="$(jq -c '.lun_vols = ["data", "log"]' <<<"$FRESH")"
 reset "$TWO"; run onboard.sh "${ARGS[@]}"
-[[ $RC -ne 0 ]] && grep -q 'one volume' "$T/out" && grep -q 'app01_log' "$T/out" && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
+[[ $RC -ne 0 ]] && grep -q 'one volume' "$T/out" && grep -q 'app01_log' "$T/out" && grep -q -- '--cg cg_app01' "$T/out" \
+  && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
   && ! grep -q 'fsx tag-resource' "$LOG" && ok "ladder for a host whose LUNs span volumes: refused before any change" || bad "multi-volume ladder (rc=$RC)"
 reset "$FRESH"; run onboard.sh "${ARGS[@]}" --cg cg_app01
 [[ $RC -ne 0 ]] && grep -q 'consistency group' "$T/out" && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
@@ -347,6 +348,20 @@ reset "$TWO"; run onboard.sh "${ARGS[@]}" --cg cg_app01 --no-ladder --settings '
 [[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa1' "$LOG" \
   && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa2' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa9' "$LOG" \
   && ok "multi-volume host with --no-ladder: both volumes tagged for AWS Backup" || bad "multi-volume --no-ladder (rc=$RC)"
+
+reset "$(jq -c '.ontap_fail = ["lun-maps"]' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && grep -q "could not read the host's volumes" "$T/out" && no_mutations \
+  && jq -e '[.puts[] | .value | fromjson] | last | .status == "failed" and (.error | test("volumes"))' "$STATE" >/dev/null \
+  && ok "volumes unknown: refused before any change, progress names the cause" || bad "volumes unknown (rc=$RC)"
+reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --settings '{"snapshotSelection":"latest"}'
+[[ $RC -ne 0 ]] && grep -q 'consistency group' "$T/out" && grep -q -- '--cg cg_app01' "$T/out" && no_mutations \
+  && ok "multi-volume host without --cg: refused before any change (G-09)" || bad "multi-volume without --cg (rc=$RC)"
+reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --cg cg_app01
+[[ $RC -ne 0 ]] && grep -q 'snapshotSelection=latest' "$T/out" && no_mutations \
+  && ok "multi-volume host not on latest: refused before any change" || bad "multi-volume not latest (rc=$RC)"
+reset "$(jq -c '.lun_vols = ["data", "log"] | .record.snapshotSelection = "latest"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}" --no-ladder
+[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" \
+  && ok "multi-volume host whose stored record has the CG and latest: onboards with --no-ladder" || bad "stored CG and latest (rc=$RC)"
 
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"

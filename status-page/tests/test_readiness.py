@@ -544,16 +544,25 @@ class RestorePointChecksTest(unittest.TestCase):
 
     def test_a_volume_without_a_running_lock_is_critical(self):
         inp = ready_inputs()
-        inp["volumes"] = ["app01_data", "app01_log"]
-        inp["snapshots"]["app01_log"] = [locked_snap("drsfsxn_ladder.1", dt.timedelta(minutes=5), lock=-dt.timedelta(hours=1)),
-                                         locked_snap("hourly.1", dt.timedelta(minutes=5), lock=None)]
+        inp["snapshots"]["app01_data"] = [locked_snap("drsfsxn_ladder.1", dt.timedelta(minutes=5), lock=-dt.timedelta(hours=1)),
+                                          locked_snap("hourly.1", dt.timedelta(minutes=5), lock=None)]
         res = run(inp)
         c = check(res, "ladder")
         self.assertEqual(c["status"], "crit")
-        self.assertIn("app01_log", c["text"])
-        self.assertNotIn("app01_data", c["text"])
+        self.assertIn("app01_data", c["text"])
         self.assertIn("onboard.sh", c["fix"])
         self.assertEqual(res["state"], "drift")
+
+    def test_multi_volume_host_not_on_latest_is_critical_with_the_one_volume_fix(self):  # #196, records from before
+        inp = ready_inputs()
+        inp["volumes"] = ["app01_data", "app01_log"]
+        inp["snapshots"]["app01_log"] = [locked_snap("drsfsxn_ladder.1", dt.timedelta(minutes=5))]
+        c = check(run(inp), "ladder")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("span volumes app01_data, app01_log", c["text"])
+        self.assertIn("#196", c["text"])
+        self.assertIn('"snapshotSelection":"latest"', c["fix"])
+        self.assertNotIn("onboard.sh", c["fix"])
 
     def test_ladder_unread_volume_is_unknown_not_crit(self):
         inp = ready_inputs()

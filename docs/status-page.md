@@ -157,7 +157,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 | Launch configuration | post-launch actions on, started, no private-IP copy | IP copy, not started, or right-sizing not `NONE` | post-launch actions off |
 | Post-launch action | `FSxN attach LUNs` is active, not optional and runs the `PostLaunchTrigger` document | | missing, inactive, optional or another document: the LUNs never attach and the [L-17](validation/evidence.md#l-17) guard never runs |
 | Last drill | the newest drill succeeded within 30 days | drill overdue (older than the limit) | the newest drill failed |
-| Locked snapshots | every volume of the host has a locked snapshot newer than 2 hours | the newest one is older (the ladder has stopped) | a volume has no snapshot with a running lock: nothing to restore a damaged LUN from |
+| Locked snapshots | every volume of the host has a locked snapshot newer than 2 hours | the newest one is older (the ladder has stopped) | a volume has no snapshot with a running lock: nothing to restore a damaged LUN from; or the LUNs span volumes and the record is not on `latest` (#196) |
 | Verified restore point | `lastVerifiedGood` stays locked for more than 48 hours | its lock runs out within 48 hours: drill again | its lock ran out, or the lock time cannot be read |
 | Backup restore test | every volume's last `backup-restore-test.sh` passed within 30 days | failed, older than 30 days, unreadable, or a volume never tested | |
 | Anomaly | no anomaly on the host record | | an anomaly is set: drills and restores pick a snapshot from before it |
@@ -189,8 +189,10 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   or disconnected sync is still `crit`.
 - **Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).** The page reads the snapshots of
   every production volume that holds a LUN (with their lock times, one extra GET-only call) and the
-  `<prefix>/backup/<volume>` records `backup-restore-test.sh` writes. A host on `snapshotSelection=latest` (every
-  host whose LUNs span volumes, [#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)) has no locked restore points, so "Locked snapshots" and "Verified restore point" are `n/a`. No drill has verified a
+  `<prefix>/backup/<volume>` records `backup-restore-test.sh` writes. A host on `snapshotSelection=latest` has no locked restore points, so "Locked snapshots" and "Verified restore
+  point" are `n/a`. A host whose LUNs span volumes but whose record is not on `latest` (onboarded before
+  [#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)) shows "Locked snapshots" as critical, with the
+  `drs-test.sh settings` command that sets `latest` as the fix. No drill has verified a
   restore point yet: `untested`, like "Last drill". No backup restore test recorded: `n/a`, because the backup
   module is optional.
 - A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data

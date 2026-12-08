@@ -147,7 +147,7 @@ aws ec2 start-instances --instance-ids <host instance>
 - The plan lists only the LUNs mapped to the host now: compare it with the host's disks before `--yes`.
 - Several volumes: the snapshot must have been taken by the host's consistency group, so every LUN comes back from
   the same point in time. Such hosts have no locked ladder ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)), so this is a consistency-group snapshot such as a
-  `pre_restore_*` or a drill snapshot.
+  `pre_restore_*` (drill snapshots are deleted with the drill).
 - A LUN that was **deleted** is no longer mapped, so `restore-lun.sh` does not see it. Restore it from the ONTAP CLI
   with the host stopped, then map it back with its old LUN id (in the host's disk report or an earlier `lun mapping
   show`):
