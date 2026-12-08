@@ -122,6 +122,42 @@ agent check as `pass` (it warns while the setting is on, and is `crit` if extra 
 `scripts/install-drs-agent.sh <instance> <host>` reinstalls the agent boot-disk-only and restores one disk. The DRS staging volumes
 and snapshots made for the adopted disks can stay behind: look for them before you leave the lab up.
 
+## Restore a LUN from a locked snapshot
+
+For a LUN that is corrupted or encrypted (ransomware, a bad change). Nothing here runs automatically.
+
+```bash
+aws ec2 stop-instances --instance-ids <host instance>              # the Lambda refuses a running host
+scripts/restore-lun.sh --hostname APP01 --dry-run                  # plan: snapshot (default lastVerifiedGood) and LUNs
+scripts/restore-lun.sh --hostname APP01 --snapshot <name> --yes    # restore; omit --snapshot for lastVerifiedGood
+aws ec2 start-instances --instance-ids <host instance>
+```
+
+- Pick the snapshot: `lastVerifiedGood` is the newest one a drill proved bootable. A newer locked snapshot may hold
+  less data loss but has not been tested; drill it first with `snapshotSelection` (or the Automation parameter
+  `SnapshotSelection`) if there is time. The ONTAP CLI lists the locked snapshots:
+  `volume snapshot show -vserver <svm> -volume <vol> -fields snaplock-expiry-time`.
+- The Lambda takes the LUNs offline, keeps the state before the restore as the unlocked snapshot `pre_restore_<epoch>`
+  (checked on every volume before anything is overwritten), restores, and brings each LUN online. Delete the
+  `pre_restore_*` snapshot once you no longer need the damaged data for analysis.
+- If the restore fails part way, the error names the kept snapshot and the LUNs not yet restored stay offline, so
+  nothing uses a half-restored set. Fix the cause and rerun (a new `pre_restore_*` is taken), or bring them online
+  with `lun modify -vserver <svm> -path <path> -state online` after checking them.
+- The plan lists only the LUNs mapped to the host now: compare it with the host's disks before `--yes`.
+- Several volumes: the snapshot must have been taken by the host's consistency group (ladder snapshots are), so
+  every LUN comes back from the same point in time.
+- A LUN that was **deleted** is no longer mapped, so `restore-lun.sh` does not see it. Restore it from the ONTAP CLI
+  with the host stopped, then map it back with its old LUN id (in the host's disk report or an earlier `lun mapping
+  show`):
+
+  ```
+  volume snapshot restore-file -vserver <svm> -volume <vol> -snapshot <snapshot> -path /<lun>
+  lun mapping create -vserver <svm> -path /vol/<vol>/<lun> -igroup <host igroup> -lun-id <id>
+  lun modify -vserver <svm> -path /vol/<vol>/<lun> -state online     # only if it shows offline
+  ```
+- A **volume** with a locked snapshot cannot be deleted at all until the lock runs out, which is what protects the
+  restore points themselves.
+
 ## Tear it down
 
 ```bash

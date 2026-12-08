@@ -1381,6 +1381,171 @@ class RestorePointSweepTests(unittest.TestCase):
         self.assertEqual(aws.notifications, [])
 
 
+class RestoreTests(unittest.TestCase):
+    """#180 phase 5: an operator restores the host's LUNs in place from a locked snapshot (never automatic)."""
+    WRITES = {"create_snapshot", "create_cg_snapshot", "restore_file", "set_lun_online", "set_lun_offline"}
+
+    def _host(self, stopped=True, **kw):
+        orch, ontap, aws = build(drill=False, **kw)
+        rec = rec_of(aws)
+        rec["lastVerifiedGood"] = {"snapshot": LOCKED}
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        if stopped:
+            aws.states[SRC] = "stopped"
+        aws.ips[SRC] = ["10.0.1.20"]
+        return orch, ontap, aws
+
+    def _writes(self, ontap):
+        return [c for c in ontap.calls if c[0] in self.WRITES]
+
+    def test_restore_refuses_wrong_confirmation(self):
+        orch, ontap, _ = self._host()
+        with self.assertRaisesRegex(FailClosed, "confirm"):
+            orch.restore_luns("APP01", confirm_hostname="APP02")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_refuses_running_instance_before_any_write(self):
+        orch, ontap, _ = self._host(stopped=False)
+        with self.assertRaisesRegex(FailClosed, "stopped"):
+            orch.restore_luns("APP01", confirm_hostname="app01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_refuses_missing_snapshot(self):
+        orch, ontap, _ = self._host()
+        with self.assertRaisesRegex(FailClosed, "drsfsxn_gone"):
+            orch.restore_luns("APP01", snapshot="drsfsxn_gone", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_refuses_without_snapshot_or_verified_point(self):
+        orch, ontap, aws = self._host()
+        rec = rec_of(aws)
+        del rec["lastVerifiedGood"]
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        with self.assertRaisesRegex(FailClosed, "lastVerifiedGood"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+
+    def test_restore_refuses_a_session_from_another_machine(self):
+        orch, ontap, _ = self._host()
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.9.9"}}]}]
+        with self.assertRaisesRegex(FailClosed, "session"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_stale_sessions_of_the_stopped_host_do_not_block(self):
+        orch, ontap, _ = self._host()
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.1.20"}}]}]
+        self.assertEqual(orch.restore_luns("APP01", confirm_hostname="APP01")["snapshot"], LOCKED)
+
+    def test_restore_takes_pre_restore_snapshot_then_restores_each_lun(self):
+        orch, ontap, aws = self._host()
+        out = orch.restore_luns("APP01", confirm_hostname="APP01")
+        u = ontap.vols["app01_data"]["uuid"]
+        pre = f"pre_restore_{int(orch.clock())}"
+        self.assertEqual(self._writes(ontap), [("set_lun_offline", "/vol/app01_data/lun0"), ("create_snapshot", u, pre),
+                                               ("restore_file", "app01_data", LOCKED, "/lun0"),
+                                               ("set_lun_online", "/vol/app01_data/lun0")])
+        pre_snap = next(sn for sn in ontap.snaps[u] if sn["name"] == pre)
+        self.assertNotIn("snaplock_expiry_time", pre_snap)  # the damaged state is kept, unlocked
+        self.assertIn("drs-fsxn-pre-restore host=APP01", pre_snap["comment"])
+        self.assertEqual((out["snapshot"], out["preRestoreSnapshot"], out["luns"], out["dryRun"]),
+                         (LOCKED, pre, ["/vol/app01_data/lun0"], False))
+        last = rec_of(aws)["lastRestore"]
+        self.assertEqual((last["snapshot"], last["preRestoreSnapshot"]), (LOCKED, pre))
+        self.assertTrue(any("restore" in subj.lower() for subj, _ in aws.notifications))
+
+    def test_restore_brings_an_offline_lun_online(self):
+        orch, ontap, _ = self._host()
+        ontap.restore_leaves_offline = True
+        orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertIn(("set_lun_online", "/vol/app01_data/lun0"), ontap.calls)
+        self.assertTrue(ontap.luns_["/vol/app01_data/lun0"]["enabled"])
+
+    def test_restore_multi_volume_uses_cg_snapshot(self):
+        orch, ontap, _ = self._host(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.restore_luns("APP01", confirm_hostname="APP01")
+        kinds = [c[0] for c in self._writes(ontap) if c[0] not in ("set_lun_offline", "set_lun_online")]
+        self.assertEqual(kinds, ["create_cg_snapshot", "restore_file", "restore_file"])
+
+    def test_restore_multi_volume_refuses_a_snapshot_the_cg_did_not_take(self):
+        orch, ontap, _ = self._host(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"},
+                                    locked=False)
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        for v in ("app01_data", "app01_log"):
+            ontap.add_snapshot(v, LOCKED, "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
+        with self.assertRaisesRegex(FailClosed, "consistency group"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_dry_run_writes_nothing(self):
+        orch, ontap, aws = self._host()
+        before = dict(aws.params)
+        out = orch.restore_luns("APP01", confirm_hostname="APP01", dry_run=True)
+        self.assertEqual(self._writes(ontap), [])
+        self.assertEqual(aws.params, before)
+        self.assertEqual((out["dryRun"], out["snapshot"], out["luns"], out["preRestoreSnapshot"]),
+                         (True, LOCKED, ["/vol/app01_data/lun0"], None))
+        self.assertEqual(out["instanceId"], SRC)  # the script tells the operator which instance to start
+
+    def test_restore_failure_after_the_pre_restore_snapshot_alerts(self):
+        orch, ontap, aws = self._host()
+
+        def boom(*a):
+            raise RuntimeError("ONTAP said no")
+        ontap.restore_file = boom
+        with self.assertRaisesRegex(FailClosed, "ONTAP said no.*kept as pre_restore_"):  # the operator sees what was kept
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertTrue(any("pre_restore_" in msg for _, msg in aws.notifications))
+        self.assertFalse(ontap.luns_["/vol/app01_data/lun0"]["enabled"])  # left offline: fails closed
+
+    # review #193
+    def test_restore_refuses_when_the_cg_does_not_hold_every_volume(self):
+        orch, ontap, _ = self._host(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data"])
+        with self.assertRaisesRegex(FailClosed, "app01_log"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_stops_when_the_kept_state_is_missing_on_a_volume(self):
+        orch, ontap, _ = self._host()
+        ontap.create_snapshot = lambda *a, **k: None  # accepted, nothing taken
+        with self.assertRaisesRegex(FailClosed, "pre_restore_"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertFalse([c for c in ontap.calls if c[0] == "restore_file"])
+
+    def test_restore_refuses_another_initiator_in_the_host_igroup(self):
+        orch, ontap, _ = self._host()
+        ontap.igroups["ig_app01"]["initiators"].append({"name": "iqn.1991-05.com.microsoft:intruder"})
+        with self.assertRaisesRegex(FailClosed, "intruder"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_pruned_verified_point_says_expired_or_pruned(self):
+        orch, ontap, aws = self._host()
+        rec = rec_of(aws)
+        rec["lastVerifiedGood"] = {"snapshot": "drsfsxn_gone"}
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        with self.assertRaisesRegex(FailClosed, "drsfsxn_gone.*pruned"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        orch, ontap, aws = self._host(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        with self.assertRaisesRegex(FailClosed, "drsfsxn_gone.*pruned"):
+            orch.restore_luns("APP01", snapshot="drsfsxn_gone", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_bookkeeping_error_after_the_restore_still_reports_success(self):
+        orch, ontap, aws = self._host()
+
+        def boom(*a):
+            raise RuntimeError("SSM throttled")
+        aws.put_param = boom
+        out = orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(out["snapshot"], LOCKED)
+        self.assertTrue(any("SSM throttled" in n for n in out["notes"]))
+
+
 class TeardownTests(unittest.TestCase):
     def test_teardown_removes_only_drill_resources(self):
         orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})

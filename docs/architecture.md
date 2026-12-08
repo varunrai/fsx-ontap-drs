@@ -23,8 +23,8 @@ igroups, Linux guests, on-premises servers.
 The data LUNs stay on one Multi-AZ file system and a recovery attaches them where they are. The loss of a Region or of
 the file system is out of scope; cross-Region DR (a second file system kept in step with SnapMirror) is planned as a
 separate piece of work. Protection against a corrupted, encrypted or deleted LUN comes from locked ONTAP snapshots
-on the production volumes and an AWS Backup copy outside the file system; that work is in progress under #180 and
-is not yet part of what this repository delivers.
+on the production volumes (drills test them; `scripts/restore-lun.sh` restores from them in place) and an AWS Backup
+copy outside the file system, which is still in progress under #180.
 
 ## Why it works
 

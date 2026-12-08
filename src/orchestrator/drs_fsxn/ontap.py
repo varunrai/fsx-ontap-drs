@@ -177,6 +177,18 @@ class OntapClient:
     def create_snapshot_policy(self, svm, name, copies):
         self.post("/storage/snapshot-policies", {"name": name, "svm": {"name": svm}, "enabled": True, "copies": copies})
 
+    def restore_file(self, svm, volume, snapshot, path):
+        """Single-file SnapRestore (ONTAP CLI passthrough): restores one file, such as a LUN, in place from a
+        snapshot and keeps every newer snapshot. path is relative to the volume root, for example /lun0."""
+        self._request("POST", "/private/cli/volume/snapshot/restore-file", None,
+                      {"vserver": svm, "volume": volume, "snapshot": snapshot, "path": path})
+
+    def set_lun_online(self, lun_uuid):
+        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": True})
+
+    def set_lun_offline(self, lun_uuid):
+        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": False})
+
     def enable_snapshot_policy(self, policy_uuid):
         self.patch(f"/storage/snapshot-policies/{policy_uuid}", {"enabled": True})
 
