@@ -181,7 +181,9 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
    its volume and the file system, so while any lock is still running the script stops (exit 3) **before deleting
    anything** and prints when to rerun. `--wait-locks` waits instead, at most `lock_max_hours` (3 h in the lab). An
    unreadable lock or a failed check also stops it, unless `--ignore-lock-check`. No Lambda: the check is skipped
-   with a note ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
+   with a note ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). Before it waits or goes on, the
+   lab-only action `lab_release_ladder` detaches the locked snapshot ladder, which would otherwise keep taking new
+   locked snapshots; the snapshots that exist keep their locks and run out.
 1. Terminate the DRS recovery instances of the lab source.
 2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
 3. Disconnect and delete the DRS source server.

@@ -5,6 +5,8 @@
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
 #      with exit 3 and nothing changed, unless --wait-locks waits it out (only up to lock_max_hours). An unreadable
 #      lock or a failed check also stops it (exit 3) unless --ignore-lock-check. No Lambda: skipped with a note.
+#      Before it waits or goes on, the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
+#      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
 #   c) Lambda lab_cleanup (a consistency group blocks FSx volume deletion)
@@ -81,7 +83,8 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "consistency group:    $CG"
   echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
-  echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda); a running lock stops here unless --wait-locks"
+  echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda); a running lock stops here unless --wait-locks;"
+  echo "   then lab_release_ladder detaches the locked snapshot ladder and lab-down waits out the remaining locks"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
@@ -215,17 +218,39 @@ lock_check() { # sets LOCK_UNTIL (epoch, 0 = none) and LOCK_UNVERIFIED; exits 3 
   done
   return 0
 }
+release_ladder() { # lab_release_ladder on every existing orchestrator Lambda; exits 3 on failure unless --ignore-lock-check
+  local fns=("$FN") f err
+  for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
+  for f in "${fns[@]}"; do
+    [[ -n "$f" && " ${LOCK_UNVERIFIED[*]+"${LOCK_UNVERIFIED[*]}"} " != *" $f "* ]] || continue
+    if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
+      ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
+    else
+      $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $f failed; --ignore-lock-check"; continue; }
+      lock_stop "lab_release_ladder on $f failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300)); the ladder would keep locking new snapshots. Pass --ignore-lock-check to go on anyway"
+    fi
+  done
+}
 if $CAN_AWS && [[ -n "$FN" ]]; then
   CAP_H="$(tf_out_opt lock_max_hours)"; [[ "$CAP_H" =~ ^[0-9]+$ ]] || CAP_H=840
   # ONTAP judges expiry by its own compliance clock: treat a lock as running until a margin past its time.
   LOCK_MARGIN="${LAB_DOWN_LOCK_MARGIN:-300}"
   LOCK_DEADLINE=$(( $(date -u +%s) + CAP_H * 3600 ))
-  lock_check
-  while (( LOCK_UNTIL > 0 && LOCK_UNTIL + LOCK_MARGIN > $(date -u +%s) )); do
-    until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
+  lock_running() { (( LOCK_UNTIL > 0 && LOCK_UNTIL + LOCK_MARGIN > $(date -u +%s) )); }
+  lock_gate() { # stop now when the running lock cannot be waited out
+    local until_txt; until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
     (( LOCK_UNTIL > LOCK_DEADLINE )) && lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now; check the lock settings"
-    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt (a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that, or pass --wait-locks"
-    echo "0) waiting: a lab snapshot is locked until $until_txt"
+    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt (a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that, or pass --wait-locks (it stops the lab's snapshot ladder first)"
+    return 0
+  }
+  lock_check
+  if lock_running; then lock_gate; fi
+  # #183: the ladder policy keeps taking locked snapshots; detach it (lab-only action) so the locks run out.
+  release_ladder
+  if ! lock_running; then lock_check; fi  # a snapshot taken just before the release
+  while lock_running; do
+    lock_gate
+    echo "0) waiting: a lab snapshot is locked until $(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
     sleep "${LAB_DOWN_LOCK_SLEEP:-${LAB_DOWN_SLEEP:-60}}"
     lock_check
   done

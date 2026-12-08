@@ -334,6 +334,11 @@ def main(argv):
         elif act == "ensure_ladder":
             r = {"host": p["hostname"].upper(), "volumes": ["app01_data", "app01_log"], "policy": "drsfsxn_ladder",
                  "target": "cg", "firstSnapshot": None}
+        elif act == "lab_release_ladder" and st.get("release_fails"):
+            r = {"errorMessage": "lab actions are disabled", "errorType": "ValueError"}
+            failing = ["lab_release_ladder"]
+        elif act == "lab_release_ladder":
+            r = {"released": ["cg:cg_app01"]}
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:

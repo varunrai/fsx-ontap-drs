@@ -133,7 +133,9 @@ scripts/lab-down.sh --yes --wait-locks   # wait for running snapshot locks (at m
 **Snapshot locks first.** A locked snapshot cannot be deleted before its lock runs out, and neither can its volume
 or the file system. The lab keeps every lock short (`lock_max_hours = 3` in `examples/lab`), and `lab-down.sh`
 reads the locks on every lab volume before it deletes anything. A lock still running stops it with exit 3 and
-nothing changed, naming the time to rerun; `--wait-locks` waits instead. If the check itself cannot run (the
+nothing changed, naming the time to rerun; `--wait-locks` waits instead. Because the ladder (onboarded with
+`--ladder 5min:12:1` in the lab) takes a new locked snapshot every 5 minutes, `lab-down.sh` first detaches it with the
+lab-only Lambda action `lab_release_ladder`, then waits out the locks that exist (at most 1 hour with the lab ladder). If the check itself cannot run (the
 Lambda answers with an error, or a lock time cannot be read) it also stops, unless you pass `--ignore-lock-check`.
 When the Lambda no longer exists (a destroy that already removed it), the check is skipped: if `terraform destroy`
 then fails on an FSx volume, wait out the lock (at most `lock_max_hours`) and rerun.
