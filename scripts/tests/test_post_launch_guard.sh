@@ -34,8 +34,13 @@ grep -qE '^function Enter-FsxnTriggerClaim' "$K" && [ "$(grep -cvE '^\s*(#|$)' "
 grep -q 'local.guest_preamble, local.post_launch_claim, \[' "$S" && ok "claim defined after guard and preamble" || bad "claim order"
 M="$(grep -n 'Enter-FsxnTriggerClaim \$onceMarker' "$S" | cut -d: -f1)"
 [ -n "$M" ] && [ "$CLR" -lt "$M" ] && ok "marker created after the reboot step (a rebooting run is rerun by SSM)" || bad "marker order"
-grep -q 'return$\|; return }' "$O" && ! grep -q 'Wait-FsxnTriggerOwner' <(sed -n '/^function Enter-FsxnTriggerClaim/,$p' "$O") \
-  && ok "waiting returns on a stale owner instead of failing" || bad "stale return"
+grep -q 'FsxnStaleClaim = $true;.*; return }' "$O" && ok "waiting returns on a stale owner instead of failing" || bad "stale return"
+grep -q 'if (-not $script:FsxnStaleClaim -and ((Clear-FsxnPersistentTarget)' "$S" \
+  && ok "a takeover skips the reboot step (the owner passed it; its attach made new logins)" || bad "takeover reboot skip"
+grep -q 'token = $token' "$K" && grep -q '$token = \[string\]$old.token' "$K" \
+  && grep -q 'Start-FsxnAutomation .* -ClientToken $script:FsxnClaimToken' "$S" \
+  && grep -q 'ClientToken = $ClientToken' "$MOD/ssm/ssm-client.ps1" \
+  && ok "the attach starts with the claim's ClientToken; a takeover reuses it" || bad "client token"
 # #163: the SSM client only defines functions and makes no changes; the trigger no longer imports AWSPowerShell itself.
 C="$MOD/ssm/ssm-client.ps1"
 ! grep -qE 'Set-Content|New-Item|Remove-Item|Clear-Fsxn|Restart|exit ' "$C" && ! grep -vE '^\s*(#|$)' "$C" | grep -qvE '^(function |\$script:FsxnSsmClient = \$null|\s|\})' \

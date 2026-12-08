@@ -55,8 +55,10 @@ function Get-FsxnSsmClient([string]$Region) {
     }
 }
 
-function Start-FsxnAutomation([string]$DocumentName, [string]$InstanceId, [string]$Region) {
-    # Starts the Automation with one InstanceId parameter; returns the execution ID.
+function Start-FsxnAutomation([string]$DocumentName, [string]$InstanceId, [string]$Region, [string]$ClientToken = '') {
+    # Starts the Automation with one InstanceId parameter; returns the execution ID. #200: with a ClientToken a second
+    # start (same token and parameters) returns the first execution instead of starting another (lab run 9: the
+    # execution ID is the token; a repeat after the execution finished also returns it).
     $c = Get-FsxnSsmClient $Region
     if ($c -ne 'module') {
         try {
@@ -67,6 +69,7 @@ function Start-FsxnAutomation([string]$DocumentName, [string]$InstanceId, [strin
             $v.Add($InstanceId)
             $p['InstanceId'] = $v
             $r.Parameters = $p
+            if ($ClientToken) { $r.ClientToken = $ClientToken }
             return [string]$c.StartAutomationExecutionAsync($r).GetAwaiter().GetResult().AutomationExecutionId
         } catch {
             # Only a load failure falls back (no request was sent); an API error is rethrown so nothing starts twice.
@@ -76,6 +79,7 @@ function Start-FsxnAutomation([string]$DocumentName, [string]$InstanceId, [strin
         }
     }
     # L-12: -Parameter takes a plain string, not an array.
+    if ($ClientToken) { return [string](Start-SSMAutomationExecution -DocumentName $DocumentName -Parameter @{ InstanceId = [string]$InstanceId } -ClientToken $ClientToken -Region $Region) }
     return [string](Start-SSMAutomationExecution -DocumentName $DocumentName -Parameter @{ InstanceId = [string]$InstanceId } -Region $Region)
 }
 

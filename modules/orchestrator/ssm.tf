@@ -156,10 +156,12 @@ resource "aws_ssm_document" "post_launch_trigger" {
         # script) before the Automation starts, so the trigger survives and no stale login exists.
         # The guard runs before the preamble (which writes to C:) so a refused run changes nothing.
         runCommand = concat(local.ssm_client, local.post_launch_once, local.post_launch_guard, local.guest_preamble, local.post_launch_claim, [
-          "if ((Clear-FsxnPersistentTarget) -gt 0) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
+          # #200: a run taking over a stale claim skips this: the owner passed it, and the attach it may have started
+          # has made new persistent logins that must not be removed.
+          "if (-not $script:FsxnStaleClaim -and ((Clear-FsxnPersistentTarget) -gt 0)) { Write-FsxnLog 'trigger: inherited persistent logins removed; rebooting while isolated'; exit 3010 }",
           "$iid = Get-FsxnImdsInstanceId; $region = Get-FsxnImds 'placement/region'",
           "if ($onceMarker) { Enter-FsxnTriggerClaim $onceMarker }",
-          "try { $exec = Start-FsxnAutomation -DocumentName '${aws_ssm_document.attach_luns.name}' -InstanceId ([string]$iid) -Region $region } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
+          "try { $exec = Start-FsxnAutomation -DocumentName '${aws_ssm_document.attach_luns.name}' -InstanceId ([string]$iid) -Region $region -ClientToken $script:FsxnClaimToken } catch { if ($onceMarker) { Remove-Item -Path $onceMarker -Force -ErrorAction SilentlyContinue }; throw }",
           "if ($onceMarker) { @{ executionId = [string]$exec; region = $region; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress | Set-Content -Path $onceMarker -Encoding UTF8 }",
           "Write-Output \"started automation $exec for $iid\"",
           "do { Start-Sleep -Seconds 15; $e = Get-FsxnAutomation -ExecutionId $exec -Region $region } while ($e.Status -in 'Pending', 'InProgress', 'Waiting')",

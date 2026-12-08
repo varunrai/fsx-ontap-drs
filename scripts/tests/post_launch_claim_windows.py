@@ -8,7 +8,7 @@ lab Windows instance through SSM; every case runs in a child powershell.exe in %
   aws ssm send-command --instance-ids <i-...> --document-name AWS-RunPowerShellScript \\
     --parameters "$(jq -Rs '{commands: (split("\\n")), executionTimeout: ["900"]}' /tmp/t.ps1)"
 
-Output: one PASS/FAIL line per case; the command fails when any case fails. Lab run 9 (#188): 9/9 PASS; against the
+Output: one PASS/FAIL line per case; the command fails when any case fails. Lab run 9 (#188): 13/13 PASS; against the
 code before #200 the takeover cases C, D, H, I fail with "started no attach within 15 minutes".
 """
 import os
@@ -50,6 +50,20 @@ CASES = {
                                       ".LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddSeconds(-30); "
                                       "$script:FsxnOnceOwnerMaxAge = 10; Enter-FsxnTriggerClaim $M; " + CLAIMED
                                       + " 'TOOKOVER' }; Stop-Process -Id $p.Id -Force; exit 0", 0, "TOOKOVER", None),
+    "J_takeover_reuses_owner_token": (sleeper("p") + "$j = (@{ owner = @{ pid = $p.Id; startTicks = (Get-Process -Id "
+                                      "$p.Id).StartTime.ToUniversalTime().Ticks }; token = 'tok-dead-1' } | ConvertTo-Json "
+                                      "-Compress); Stop-Process -Id $p.Id -Force; $p.WaitForExit(); Set-Content $M $j; "
+                                      "Enter-FsxnTriggerClaim $M; $r = Get-Content $M -Raw | ConvertFrom-Json; if ($r.token "
+                                      "-eq 'tok-dead-1' -and $script:FsxnClaimToken -eq 'tok-dead-1') { 'SAMETOKEN' }; exit 0",
+                                      0, "SAMETOKEN", None),
+    "K_fresh_claim_has_token": ("Enter-FsxnTriggerClaim $M; $r = Get-Content $M -Raw | ConvertFrom-Json; if ("
+                                "$script:FsxnClaimToken -match '^[0-9a-f-]{36}$' -and $r.token -eq $script:FsxnClaimToken) "
+                                "{ 'TOKEN' }; exit 0", 0, "TOKEN", None),
+    "L_stale_sets_flag": (DEAD + "Wait-FsxnTriggerOwner $M; if ($script:FsxnStaleClaim) { 'FLAG' }; exit 0", 0, "FLAG", None),
+    "M_hung_owner_stopped": (sleeper("p") + "Set-Content $M " + owner_json("p") + "; (Get-Item $M).LastWriteTimeUtc = "
+                             "(Get-Date).ToUniversalTime().AddSeconds(-30); $script:FsxnOnceOwnerMaxAge = 10; "
+                             "Enter-FsxnTriggerClaim $M; Start-Sleep 1; if (-not (Get-Process -Id $p.Id -ErrorAction "
+                             "SilentlyContinue)) { 'STOPPED' }; exit 0", 0, "STOPPED", None),
 }
 
 
