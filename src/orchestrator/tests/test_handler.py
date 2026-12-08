@@ -68,8 +68,13 @@ class DispatchTests(unittest.TestCase):
     def test_every_documented_action_has_a_handler(self):
         documented = {"prepare", "open_network", "verify_sessions", "finalize", "early_trigger", "teardown", "sweep",
                       "register_source", "lab_setup", "lab_cleanup", "inspect", "ontap_get", "preflight_facts",
-                      "ensure_ladder", "lab_release_ladder"}
+                      "ensure_ladder", "lab_release_ladder", "restore_luns"}
         self.assertEqual(set(handler._actions(mock.MagicMock())), documented)
+
+    def test_restore_luns_is_routed_and_dry_run_needs_true(self):
+        orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01",
+                              "dryRun": "false"})
+        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", False)
 
     def test_ensure_ladder_is_routed(self):
         sched = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]

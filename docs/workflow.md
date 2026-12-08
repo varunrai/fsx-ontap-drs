@@ -293,6 +293,15 @@ keeps its sessions for about 12 minutes ([L-34](validation/evidence.md#l-34)); a
 then gets the new IQN and instance id, and `open_network` moves the instance to the production security group. Failback
 is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 
+### Restoring LUNs from a locked restore point
+
+Never automatic. A corrupted or encrypted LUN is restored by an operator while the host is stopped:
+`scripts/restore-lun.sh --hostname H [--snapshot S] --yes` asks the Lambda for a plan (`restore_luns` with
+`dryRun`), prints it, then runs it: an unlocked `pre_restore_<epoch>` snapshot keeps the damaged state, and each LUN
+is restored in place with single-file SnapRestore, which leaves every newer locked snapshot as it is. The host record
+gets `lastRestore`, SNS reports the result, and the operator starts the host. The runbook, including a LUN that was
+deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapshot).
+
 ## 6. Reference
 
 ### Scripts
@@ -308,6 +317,7 @@ is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 | [configure-drs.sh](../scripts/configure-drs.sh) | both, failback | writes | Launch configuration, launch template, post-launch action. `LAUNCH_SUBNET_ID` points a failback at production. |
 | [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate`, `settings`. |
 | [lab-down.sh](../scripts/lab-down.sh) | lab | destroys | Ordered, guarded teardown; plan only without `--yes`. |
+| [restore-lun.sh](../scripts/restore-lun.sh) | both | changes production LUNs | Restores a stopped host's LUNs in place from a snapshot (default `lastVerifiedGood`) after keeping the current state; plan only without `--yes`. |
 | [check-no-ids.sh](../scripts/check-no-ids.sh) | CI | read only | Fails if real AWS identifiers appear in the repository. |
 
 ### Lambda actions by caller
@@ -316,8 +326,8 @@ is the same flow in the other direction ([lab guide](./lab-guide.md#failback)).
 |---|---|
 | AttachLuns Automation | `prepare`, `open_network`, `verify_sessions`, `finalize` |
 | EventBridge | `early_trigger` (EC2 running), `teardown` (EC2 terminated), `sweep` (daily) |
-| Operator scripts | `register_source`, `preflight_facts`, `inspect`, `ontap_get` |
-| Lab scripts only | `lab_setup`, `lab_cleanup`; refused unless `ENABLE_LAB_ACTIONS=true` |
+| Operator scripts | `register_source`, `preflight_facts`, `ensure_ladder`, `restore_luns`, `inspect`, `ontap_get` |
+| Lab scripts only | `lab_setup`, `lab_cleanup`, `lab_release_ladder`; refused unless `ENABLE_LAB_ACTIONS=true` |
 
 ### Guest library: `src/guest/FsxnDr.ps1`
 

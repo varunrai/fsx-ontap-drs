@@ -29,7 +29,8 @@ class FakeOntap:
         self._serial = itertools.count(1000)
         self.lock_now = lambda: datetime.now(timezone.utc)  # build() points this at the test clock
         self.policies = {}           # snapshot policy name -> dict
-        self.ignore_locking = False  # simulate a file system where snapshot locking does not take
+        self.ignore_locking = False
+        self.restore_leaves_offline = False  # simulate ONTAP leaving a restored LUN offline  # simulate a file system where snapshot locking does not take
 
     # helpers to build state
     def add_volume(self, name, comment="", flexclone=False, parent=None):
@@ -80,6 +81,18 @@ class FakeOntap:
 
     def _policy(self, uuid):
         return next(p for p in self.policies.values() if p["uuid"] == uuid)
+
+    def restore_file(self, svm, volume, snapshot, path):
+        if not any(s["name"] == snapshot for s in self.snaps[self.vols[volume]["uuid"]]):
+            raise RuntimeError(f"snapshot {snapshot} not found on {volume}")
+        self.calls.append(("restore_file", volume, snapshot, path))
+        if self.restore_leaves_offline:
+            self.luns_[f"/vol/{volume}{path}"]["enabled"] = False
+
+    def set_lun_online(self, lun_uuid):
+        lun = next(l for l in self.luns_.values() if l["uuid"] == lun_uuid)
+        self.calls.append(("set_lun_online", lun["name"]))
+        lun["enabled"] = True
 
     def enable_snapshot_policy(self, policy_uuid):
         self.calls.append(("enable_snapshot_policy", policy_uuid))

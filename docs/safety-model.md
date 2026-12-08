@@ -65,6 +65,12 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   volumes without a consistency group fail closed for these selections even with `allowInconsistentSnapshots`,
   and `register_source` accepts that combination only with `snapshotSelection=latest`. An `anomaly.since` that
   cannot be read, or has no time zone, fails closed.
+- **Restoring LUNs from a snapshot** (`restore_luns`, [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) is
+  operator-started only (`scripts/restore-lun.sh`); nothing calls it automatically. Before any write it refuses
+  unless `confirmHostname` names the host, the host's instance is `stopped`, the snapshot is on every volume (for
+  several volumes: taken by the consistency group), and no machine other than the stopped host holds a session as
+  its IQN. It then keeps the current state as an unlocked `pre_restore_<epoch>` snapshot and restores each LUN with
+  single-file SnapRestore, which keeps every newer snapshot; volume SnapRestore is never used. It never starts the host.
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is

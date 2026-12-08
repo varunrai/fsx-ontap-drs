@@ -339,6 +339,14 @@ def main(argv):
             failing = ["lab_release_ladder"]
         elif act == "lab_release_ladder":
             r = {"released": ["cg:cg_app01"]}
+        elif act == "restore_luns" and st.get("restore_error"):
+            r = {"errorMessage": st["restore_error"], "errorType": "FailClosed"}
+            failing = ["restore_luns"]
+        elif act == "restore_luns":
+            dry = p.get("dryRun") is True
+            r = {"host": p["hostname"], "instanceId": "i-0123456789abcdef0", "snapshot": p.get("snapshot") or "drsfsxn_hourly.v",
+                 "luns": ["/vol/app01_data/lun0"], "volumes": ["app01_data"], "dryRun": dry,
+                 "preRestoreSnapshot": None if dry else "pre_restore_1765190000", "seconds": 0.0 if dry else 4.2}
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:

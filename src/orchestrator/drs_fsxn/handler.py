@@ -16,6 +16,10 @@ Actions (event["action"]):
   inspect         - test helper: iSCSI LIFs/sessions and drill resources
   ontap_get       - read-only ONTAP REST GET (single or batched) for diagnostics and the status page
   preflight_facts - read-only ONTAP facts for the onboarding preflight (LUNs, volumes, consistency group, iSCSI LIFs)
+  ensure_ladder   - onboarding (#180): set the locked snapshot ladder on a host's volumes and take a first locked
+                    snapshot; never removes a policy or shortens a lock
+  restore_luns    - operator only (#180, scripts/restore-lun.sh): restore a stopped host's LUNs in place from a
+                    snapshot after keeping the current state as pre_restore_<epoch>; needs confirmHostname
 
 EventBridge "EC2 Instance State-change Notification" events: `running` maps to early_trigger (#150: start the attach
 for a DRS launch without waiting for DRS's post-launch action), every other state to teardown.
@@ -92,6 +96,8 @@ def _actions(orch):
         "lab_release_ladder": lambda e: orch.lab.lab_release_ladder(),
         "inspect": lambda e: orch.inspect(e.get("instanceId")),
         "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
+        "restore_luns": lambda e: orch.restore_luns(e["hostname"], e.get("snapshot"), e.get("confirmHostname", ""),
+                                                    e.get("dryRun") is True),
         "ontap_get": lambda e: _ontap_get(orch, e),
         "preflight_facts": lambda e: _preflight_facts(orch, e),
     }
