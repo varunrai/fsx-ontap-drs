@@ -137,8 +137,13 @@ aws ec2 start-instances --instance-ids <host instance>
   less data loss but has not been tested; drill it first with `snapshotSelection` (or the Automation parameter
   `SnapshotSelection`) if there is time. The ONTAP CLI lists the locked snapshots:
   `volume snapshot show -vserver <svm> -volume <vol> -fields snaplock-expiry-time`.
-- The Lambda keeps the state before the restore as the unlocked snapshot `pre_restore_<epoch>`. Delete it once you no
-  longer need the damaged data for analysis.
+- The Lambda takes the LUNs offline, keeps the state before the restore as the unlocked snapshot `pre_restore_<epoch>`
+  (checked on every volume before anything is overwritten), restores, and brings each LUN online. Delete the
+  `pre_restore_*` snapshot once you no longer need the damaged data for analysis.
+- If the restore fails part way, the error names the kept snapshot and the LUNs not yet restored stay offline, so
+  nothing uses a half-restored set. Fix the cause and rerun (a new `pre_restore_*` is taken), or bring them online
+  with `lun modify -vserver <svm> -path <path> -state online` after checking them.
+- The plan lists only the LUNs mapped to the host now: compare it with the host's disks before `--yes`.
 - Several volumes: the snapshot must have been taken by the host's consistency group (ladder snapshots are), so
   every LUN comes back from the same point in time.
 - A LUN that was **deleted** is no longer mapped, so `restore-lun.sh` does not see it. Restore it from the ONTAP CLI
@@ -148,7 +153,7 @@ aws ec2 start-instances --instance-ids <host instance>
   ```
   volume snapshot restore-file -vserver <svm> -volume <vol> -snapshot <snapshot> -path /<lun>
   lun mapping create -vserver <svm> -path /vol/<vol>/<lun> -igroup <host igroup> -lun-id <id>
-  lun online -vserver <svm> -path /vol/<vol>/<lun>     # only if it shows offline
+  lun modify -vserver <svm> -path /vol/<vol>/<lun> -state online     # only if it shows offline
   ```
 - A **volume** with a locked snapshot cannot be deleted at all until the lock runs out, which is what protects the
   restore points themselves.

@@ -97,10 +97,18 @@ def _actions(orch):
         "inspect": lambda e: orch.inspect(e.get("instanceId")),
         "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
         "restore_luns": lambda e: orch.restore_luns(e["hostname"], e.get("snapshot"), e.get("confirmHostname", ""),
-                                                    e.get("dryRun") is True),
+                                                    _strict_bool(e, "dryRun")),
         "ontap_get": lambda e: _ontap_get(orch, e),
         "preflight_facts": lambda e: _preflight_facts(orch, e),
     }
+
+
+def _strict_bool(event, key):
+    """A JSON true/false or absent (false). Anything else is refused: a quoted "true" must not mean false."""
+    value = event.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false, not {value!r}")
+    return value
 
 
 def lambda_handler(event, context):

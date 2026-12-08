@@ -13,7 +13,7 @@ Before restoring it keeps the current (damaged) state as an unlocked snapshot pr
 
   --hostname HOST      Windows computer name (short or FQDN)
   --snapshot NAME      snapshot to restore from (default: lastVerifiedGood)
-  --dry-run            show the plan, change nothing
+  --dry-run            show the plan, change nothing (wins over --yes)
   --yes                restore (without it the script changes nothing and exits 2)
   --function-name F    orchestrator Lambda (default: Terraform output orchestrator_function)
   --region R           AWS Region (default: Terraform output region)
@@ -63,8 +63,10 @@ plan="$(invoke_lambda "$(payload true)")"
 echo "Restore plan for $HOST_KEY (instance $(jq -r '.instanceId // "?"' <<<"$plan")):"
 echo "  from snapshot: $(jq -r '.snapshot' <<<"$plan")"
 jq -r '.luns[] | "  LUN: " + .' <<<"$plan"
-if $DRY && ! $YES; then
-  echo "Dry run: nothing was changed. Rerun with --yes to restore."
+echo "  LUNs not listed here (for example one that was deleted and is no longer mapped) are not restored:"
+echo "  compare with the host's disks; the lab guide shows how to restore a deleted LUN."
+if $DRY; then
+  echo "Dry run: nothing was changed. Rerun with --yes (and without --dry-run) to restore."
   exit 0
 fi
 

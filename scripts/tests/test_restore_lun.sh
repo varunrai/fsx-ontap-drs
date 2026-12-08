@@ -31,6 +31,11 @@ first="$(grep '^lambda invoke' "$LOG" | sed -n 1p)"; second="$(grep '^lambda inv
 grep -q 'pre_restore_' "$T/out" && grep -qi 'start the instance' "$T/out" && ! grep -q '^ec2 start-instances' "$LOG" \
   && ok "prints the kept state and leaves starting the host to the operator" || bad "after restore"
 
+# review #193: --dry-run wins over --yes (a habitual --yes must not turn a plan into a restore)
+reset "$FULL"; run restore-lun.sh --hostname APP01 --dry-run --yes
+[[ $RC -eq 0 && $(invokes) -eq 1 ]] && ! grep -q '"dryRun":false' "$LOG" && ok "--dry-run --yes: plan only" || bad "dry-run wins (rc=$RC)"
+reset "$FULL"; run restore-lun.sh --hostname APP01 --dry-run
+grep -qi 'not listed' "$T/out" && ok "plan warns that LUNs it does not list (a deleted one) are not restored" || bad "unlisted LUN note"
 reset "$(jq -c '.restore_error="restore of APP01 refused: its instance is running, not stopped"' <<<"$FULL")"
 run restore-lun.sh --hostname APP01 --yes
 [[ $RC -eq 1 && $(invokes) -eq 1 ]] && grep -q 'not stopped' "$T/out" && ok "Lambda refusal: rc 1, no restore call, reason shown" || bad "refusal (rc=$RC)"

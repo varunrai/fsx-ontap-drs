@@ -71,10 +71,18 @@ class DispatchTests(unittest.TestCase):
                       "ensure_ladder", "lab_release_ladder", "restore_luns"}
         self.assertEqual(set(handler._actions(mock.MagicMock())), documented)
 
-    def test_restore_luns_is_routed_and_dry_run_needs_true(self):
+    def test_restore_luns_is_routed(self):
         orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01",
-                              "dryRun": "false"})
+                              "dryRun": True})
+        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", True)
+        orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01"})
         orch.restore_luns.assert_called_once_with("APP01", None, "APP01", False)
+
+    def test_restore_luns_dry_run_must_be_a_boolean(self):
+        """review #193: a quoted "true" must not become a real restore."""
+        for bad in ("true", "false", 1, None):
+            with self.assertRaisesRegex(ValueError, "dryRun"):
+                self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01", "dryRun": bad})
 
     def test_ensure_ladder_is_routed(self):
         sched = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]

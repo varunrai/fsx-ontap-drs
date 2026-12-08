@@ -186,6 +186,9 @@ class OntapClient:
     def set_lun_online(self, lun_uuid):
         self.patch(f"/storage/luns/{lun_uuid}", {"enabled": True})
 
+    def set_lun_offline(self, lun_uuid):
+        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": False})
+
     def enable_snapshot_policy(self, policy_uuid):
         self.patch(f"/storage/snapshot-policies/{policy_uuid}", {"enabled": True})
 

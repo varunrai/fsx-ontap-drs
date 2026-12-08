@@ -29,8 +29,8 @@ class FakeOntap:
         self._serial = itertools.count(1000)
         self.lock_now = lambda: datetime.now(timezone.utc)  # build() points this at the test clock
         self.policies = {}           # snapshot policy name -> dict
-        self.ignore_locking = False
-        self.restore_leaves_offline = False  # simulate ONTAP leaving a restored LUN offline  # simulate a file system where snapshot locking does not take
+        self.ignore_locking = False  # simulate a file system where snapshot locking does not take
+        self.restore_leaves_offline = False  # simulate ONTAP leaving a restored LUN offline
 
     # helpers to build state
     def add_volume(self, name, comment="", flexclone=False, parent=None):
@@ -88,6 +88,11 @@ class FakeOntap:
         self.calls.append(("restore_file", volume, snapshot, path))
         if self.restore_leaves_offline:
             self.luns_[f"/vol/{volume}{path}"]["enabled"] = False
+
+    def set_lun_offline(self, lun_uuid):
+        lun = next(l for l in self.luns_.values() if l["uuid"] == lun_uuid)
+        self.calls.append(("set_lun_offline", lun["name"]))
+        lun["enabled"] = False
 
     def set_lun_online(self, lun_uuid):
         lun = next(l for l in self.luns_.values() if l["uuid"] == lun_uuid)

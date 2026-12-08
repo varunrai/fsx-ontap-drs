@@ -268,13 +268,12 @@ class RestorePointsMixin:
             raise FailClosed(f"restore of {host} refused: no snapshot given and no lastVerifiedGood recorded")
         luns = self._prod_luns(rec["iqn"])
         volumes = sorted({logic.lun_volume(lun) for lun in luns})
-        if not luns:
-            raise FailClosed(f"restore of {host} refused: no production LUNs mapped to {rec['iqn']}")
         vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
-        cg = self._restore_cg(rec, volumes, name)
-        missing = [v for v, o in vol_objs.items() if not any(s["name"] == name for s in self.ontap.snapshots(o["uuid"], name))]
+        missing = [v for v, o in vol_objs.items() if not self._has_snapshot(o, name)]
         if missing:
             raise FailClosed(f"restore of {host} refused: snapshot {name} is not on {missing} (expired or pruned?)")
+        cg = self._restore_cg(rec, volumes, name)
+        self._assert_only_host_initiators(host, rec["iqn"], luns)
         self._assert_no_foreign_sessions(host, iid, rec["iqn"])
         paths = sorted(lun["name"] for lun in luns)
         plan = {"host": host, "instanceId": iid, "snapshot": name, "luns": paths, "volumes": volumes,
@@ -284,30 +283,54 @@ class RestorePointsMixin:
             return {**plan, "preRestoreSnapshot": None, "seconds": 0.0, "notes": self.log}
 
         start = self.clock()
-        pre = f"pre_restore_{int(start)}"
-        comment = f"drs-fsxn-pre-restore host={host} from={name}"
-        if cg is not None:
-            self.ontap.create_cg_snapshot(cg["uuid"], pre, comment)
-        else:
-            self.ontap.create_snapshot(vol_objs[volumes[0]]["uuid"], pre, comment)
-        self._note(f"#180: kept the current state as {pre}")
+        pre, kept = f"pre_restore_{int(start)}", False
         try:
+            # Offline first: nothing can read or write a LUN between keeping its state and restoring it. A failure
+            # from here on leaves the LUNs offline (fail closed); the alert names the kept snapshot.
             for path in paths:
-                vol = path.split("/")[2]
+                self._set_lun_offline(path)
+            comment = f"drs-fsxn-pre-restore host={host} from={name}"
+            if cg is not None:
+                self.ontap.create_cg_snapshot(cg["uuid"], pre, comment)
+            else:
+                self.ontap.create_snapshot(vol_objs[volumes[0]]["uuid"], pre, comment)
+            not_kept = [v for v, o in vol_objs.items() if not self._has_snapshot(o, pre)]
+            if not_kept:
+                raise FailClosed(f"{pre} is missing on {not_kept}; nothing was restored")
+            kept = True
+            self._note(f"#180: kept the current state as {pre}")
+            for path in paths:
+                vol = path.split("/")[2]  # /vol/<volume>/<lun>
                 self.ontap.restore_file(svm, vol, name, path[len(f"/vol/{vol}"):])
                 self._note(f"#180: restored {path} from {name}")
                 self._lun_online(path)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - alerted and raised with what was kept
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN restore FAILED: {host}",
                             json.dumps({"host": host, "snapshot": name, "preRestoreSnapshot": pre, "error": str(e),
                                         "notes": self.log}))
-            raise
+            state = f"the state before it is kept as {pre}" if kept else f"{pre} was not (fully) taken"
+            raise FailClosed(f"restore of {host} failed ({type(e).__name__}: {e}); {state}; LUNs not yet restored "
+                             "stay offline (lun modify -state online after checking them)") from e
         seconds = round(self.clock() - start, 1)
         last = {"snapshot": name, "preRestoreSnapshot": pre, "at": logic.iso_utc(self._now()), "seconds": seconds}
-        self.aws.put_param(self.cfg.host_param(host), json.dumps({**rec, "lastRestore": last}))
-        self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN restore done: {host}",
-                        json.dumps({**plan, "preRestoreSnapshot": pre, "seconds": seconds}))
+        try:  # the LUNs are restored; bookkeeping must not make that look like a failure
+            self.aws.put_param(self.cfg.host_param(host), json.dumps({**rec, "lastRestore": last}))
+            self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN restore done: {host}",
+                            json.dumps({**plan, "preRestoreSnapshot": pre, "seconds": seconds}))
+        except Exception as e:  # noqa: BLE001
+            self._note(f"#180: restore done, but recording it failed ({type(e).__name__}: {e})")
         return {**plan, "preRestoreSnapshot": pre, "seconds": seconds, "notes": self.log}
+
+    def _has_snapshot(self, vol, name):
+        return any(s["name"] == name for s in self.ontap.snapshots(vol["uuid"], name))
+
+    def _assert_only_host_initiators(self, host, iqn, luns):
+        """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN)."""
+        for g in sorted({lun.get("igroup") for lun in luns} - {None}):
+            extra = self._igroup_members(g) - {iqn}
+            if extra:
+                raise FailClosed(f"restore of {host} refused: igroup {g} also holds {sorted(extra)}; another "
+                                 "initiator could use the LUNs during the restore")
 
     def _restore_cg(self, rec, volumes, name):
         """For several volumes: the host's consistency group, which must have taken the snapshot (G-09)."""
@@ -320,6 +343,10 @@ class RestorePointsMixin:
         cg = self.ontap.cg(self.cfg.svm, cg_name)
         if not cg:
             raise FailClosed(f"consistency group {cg_name} not found")
+        outside = sorted(set(volumes) - self._cg_members(cg))
+        if outside:
+            raise FailClosed(f"consistency group {cg_name} does not hold {outside}; its snapshot would not keep "
+                             "their state before the restore")
         if not any(s["name"] == name for s in self.ontap.cg_snapshots(cg["uuid"], name)):
             raise FailClosed(f"G-09: {name} was not taken by consistency group {cg_name}; restoring it would mix "
                              "points in time across volumes")
@@ -335,6 +362,13 @@ class RestorePointsMixin:
                              "machine; find and stop it first")
         if own:
             self._note(f"#180: {len(own)} stale session(s) of the stopped host ignored (L-22)")
+
+    def _set_lun_offline(self, path):
+        lun = (self.ontap.luns(self.cfg.svm, name=path, fields="uuid,name,enabled") or [None])[0]
+        if not lun:
+            raise FailClosed(f"LUN {path} not found")
+        if lun.get("enabled") is not False:
+            self.ontap.set_lun_offline(lun["uuid"])
 
     def _lun_online(self, path):
         lun = (self.ontap.luns(self.cfg.svm, name=path, fields="uuid,name,enabled,status.state") or [None])[0]
