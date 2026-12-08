@@ -148,11 +148,14 @@ class DrillMixin:
 
     def _delete_drill_snapshots(self, tag, parent_volumes):
         """Delete snapshot `tag` (ours only) from the parents; CG-owned snapshots via the CG API."""
-        svm, removed = self.cfg.svm, []
+        svm, removed, now = self.cfg.svm, [], self._now()
         if self.ontap.purge_recovery_queue(svm, f"{tag}_*"):
             removed.append(f"recovery-queue:{tag}_*")
+        locked = self._locked_parents(tag, parent_volumes, now)
         for p in parent_volumes:
             for cg in self.ontap.cgs_for_volume(svm, p):
+                if locked:
+                    continue  # a CG snapshot spans every member volume: never delete it while any copy is locked
                 for s in self.ontap.cg_snapshots(cg["uuid"], tag):
                     if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
                         self.ontap.delete_cg_snapshot(cg["uuid"], s["uuid"])
@@ -160,10 +163,23 @@ class DrillMixin:
         for p in parent_volumes:
             pv = self.ontap.volume(svm, p)
             for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
+                if not logic.may_delete(s, now):
+                    continue  # reported by _locked_parents
                 if s["name"] == tag and logic.DRILL_MARKER in (s.get("comment") or ""):
                     self.ontap.delete_snapshot(pv["uuid"], s["uuid"])
                     removed.append(f"snapshot:{p}@{tag}")
         return removed
+
+    def _locked_parents(self, tag, parent_volumes, now):
+        """#180: parent volumes whose snapshot `tag` is locked (or its lock unreadable): never deleted, only noted."""
+        locked = set()
+        for p in parent_volumes:
+            pv = self.ontap.volume(self.cfg.svm, p)
+            for s in self.ontap.snapshots(pv["uuid"], tag) if pv else []:
+                if s["name"] == tag and not logic.may_delete(s, now):
+                    locked.add(p)
+                    self._note(f"#180: snapshot {p}@{tag} is locked; left in place")
+        return locked
 
     def sweep(self):
         """Scheduled cleanup. One failing drill is recorded in report["errors"]; it never stops the others."""

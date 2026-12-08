@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -77,6 +78,40 @@ class LockRuleTests(unittest.TestCase):
         snap = {"snaplock_expiry_time": "garbage"}
         self.assertFalse(logic.is_locked(snap, self.NOW))
         self.assertFalse(logic.may_delete(snap, self.NOW))
+
+
+class LockedSnapshotSafetyTests(unittest.TestCase):
+    """#180: locked snapshots are never deleted, by the fake (like ONTAP) or by teardown."""
+    def test_fake_refuses_deleting_locked_snapshot_and_its_volume(self):
+        ontap = FakeOntap()
+        v = ontap.add_volume("app01_data")
+        snap = ontap.add_snapshot("app01_data", "drsfsxn_hourly.1", "2026-12-08T09:00:00Z",
+                                  lock="2099-01-01T00:00:00Z")
+        with self.assertRaisesRegex(RuntimeError, "locked"):
+            ontap.delete_snapshot(v["uuid"], snap["uuid"])
+        with self.assertRaisesRegex(RuntimeError, "locked"):
+            ontap.delete_volume(v["uuid"])
+
+    def test_teardown_never_deletes_a_locked_snapshot(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u][0]["snaplock_expiry_time"] = "2099-01-01T00:00:00Z"
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if r.startswith("snapshot")])
+        self.assertEqual(ontap.snaps[u][0]["name"], logic.drill_tag(DR))
+
+    def test_teardown_never_deletes_a_snapshot_with_unreadable_lock(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u][0]["snaplock_expiry_time"] = "garbage"
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if r.startswith("snapshot")])
+
+    def test_config_lock_max_hours_default_and_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).lock_max_hours, 840)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "LOCK_MAX_HOURS": "3"}).lock_max_hours, 3)
 
 
 class LabToolsTests(unittest.TestCase):
@@ -214,6 +249,7 @@ def build(drill=True, volumes=("app01_data",), rec_extra=None):
     def sleep(s):
         t[0] += s
 
+    ontap.lock_now = lambda: datetime.fromtimestamp(t[0], timezone.utc)  # locks follow the test clock
     return Orchestrator(cfg, ontap, aws, sleep=sleep, clock=lambda: t[0]), ontap, aws
 
 
@@ -941,7 +977,7 @@ class TeardownTests(unittest.TestCase):
     def test_sweep(self):
         orch, ontap, aws = build(drill=True)
         orch.prepare(DR)
-        orch.clock = lambda: 10 ** 12
+        orch.clock = lambda: 10 ** 10  # far future, still a valid datetime
         self.assertEqual(orch.sweep()["expiredRunning"], [DR])
         aws.states[DR] = "terminated"
         self.assertEqual(orch.sweep()["tornDown"], [DR])
