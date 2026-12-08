@@ -34,6 +34,8 @@ class FakeOntap:
         self.restore_leaves_offline = False  # simulate ONTAP leaving a restored LUN offline
         self.refuse_unlock = False   # #201: a locked snapshot landed on the volume, ONTAP refuses locking off (524849)
         self.policy_patch_ignored = set()  # volume names whose snapshot policy PATCH does not take
+        self.policy_patch_error = {}  # volume name -> exception the snapshot policy PATCH raises
+        self.refuse_delete_while_locking = set()  # lab run 9: refused (525058) while locking is on, even if expired
 
     # helpers to build state
     def add_volume(self, name, comment="", flexclone=False, parent=None):
@@ -122,6 +124,8 @@ class FakeOntap:
             raise OntapError(f'ONTAP job failed: Volume "{name}" is part of a Consistency Group. Snapshot locking '
                              "cannot be enabled on a volume that is part of a Consistency Group. (code 918636)")
         self.calls.append(("set_volume_snapshot_policy", name, policy))
+        if name in self.policy_patch_error:
+            raise self.policy_patch_error[name]
         if name in self.policy_patch_ignored:
             return
         self.vols[name]["snapshot_policy"] = {"name": policy}
@@ -195,6 +199,11 @@ class FakeOntap:
         for path in [p for p in self.luns_ if p.startswith(f"/vol/{parent_volume}/")]:
             self.add_lun(path.replace(f"/vol/{parent_volume}/", f"/vol/{clone_name}/"))
 
+    def set_volume_state(self, volume_uuid, state):
+        name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
+        self.calls.append(("set_volume_state", name, state))
+        self.vols[name]["state"] = state
+
     def set_volume_qos(self, volume_uuid, qos_policy):
         name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
         if not self.vols[name]["clone"]["is_flexclone"]:
@@ -203,8 +212,11 @@ class FakeOntap:
 
     def delete_volume(self, volume_uuid):
         name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
-        if any(self._locked(sn) for sn in self.snaps.get(volume_uuid, [])):
-            raise RuntimeError(f"volume {name} holds a locked snapshot")
+        self.vols[name]["state"] = "offline"
+        if any(self._locked(sn) for sn in self.snaps.get(volume_uuid, [])) or (
+                name in self.refuse_delete_while_locking and self.vols[name].get("snapshot_locking_enabled")):
+            raise OntapError(f'ONTAP job failed: Failed to delete volume "{name}". The volume has one or more '
+                             "unexpired locked snapshots. (code 525058)")
         self.calls.append(("delete_volume", name))
         self.recovery_queue.append(f"{name}_{next(_ids)}")
         del self.vols[name]

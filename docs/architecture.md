@@ -152,6 +152,11 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
 - When an instance terminates, EventBridge calls `teardown`: it deletes the instance's disk report, unmaps and
   deletes the igroup and clones, **purges the clones from the SVM recovery queue** (they would pin the snapshot
   for 12 hours, [L-16](validation/evidence.md#l-16)) and deletes the drill snapshot (consistency-group snapshots through the CG API).
+  A clone ONTAP refuses to delete because of a locked snapshot (525058, [#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)) is brought online, set to snapshot policy
+  `none` and locking off, and deleted again; ONTAP accepts locking off only once no lock is running (lab run 9 saw
+  an offline clone refused although its only lock had expired). A clone still locked is **held**: the rest of the
+  teardown goes on, the clone's parent snapshot is kept, and the sweep reports it under `held` (not as an error)
+  until its lock expires.
 - A daily `sweep` tears down drills whose instance is gone and deletes orphaned `drl_*` snapshots that carry our
   marker. It alerts on expired drills that are still running and on anything it could not clean up. A failure on
   one drill is reported and never stops the sweep of the others.

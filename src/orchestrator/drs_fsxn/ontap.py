@@ -144,6 +144,9 @@ class OntapClient:
         }
         self.post("/storage/volumes", body)
 
+    def set_volume_state(self, volume_uuid, state):
+        self.patch(f"/storage/volumes/{volume_uuid}", {"state": state})
+
     def set_volume_qos(self, volume_uuid, qos_policy):
         self.patch(f"/storage/volumes/{volume_uuid}", {"qos": {"policy": {"name": qos_policy}}})
 

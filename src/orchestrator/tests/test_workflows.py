@@ -101,7 +101,7 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
                                   lock="2099-01-01T00:00:00Z")
         with self.assertRaisesRegex(RuntimeError, "locked"):
             ontap.delete_snapshot(v["uuid"], snap["uuid"])
-        with self.assertRaisesRegex(RuntimeError, "locked"):
+        with self.assertRaisesRegex(OntapError, "525058"):
             ontap.delete_volume(v["uuid"])
 
     def test_teardown_never_deletes_a_locked_snapshot(self):
@@ -681,6 +681,59 @@ class DrillTests(unittest.TestCase):
         orch.prepare(DR)
         self.assertEqual(ontap.vols[cname]["snapshot_policy"], {"name": "none"})
         self.assertFalse(ontap.vols[cname]["snapshot_locking_enabled"])
+
+    def test_drill_clone_whose_policy_patch_fails_is_removed(self):
+        # PR #203 review: a failed policy step must not leave a new clone that keeps taking locked snapshots.
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        cname = f"{logic.drill_tag(DR)}_app01_data"
+        ontap.policy_patch_error[cname] = OntapError("ONTAP job failed: boom (code 1)")
+        with self.assertRaises(OntapError):
+            orch.prepare(DR)
+        self.assertNotIn(cname, ontap.vols)
+        self.assertIn("app01_data", ontap.vols)
+
+    def test_drill_clone_whose_policy_does_not_take_is_removed(self):
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        cname = f"{logic.drill_tag(DR)}_app01_data"
+        ontap.policy_patch_ignored.add(cname)
+        with self.assertRaises(FailClosed):
+            orch.prepare(DR)
+        self.assertNotIn(cname, ontap.vols)
+
+    def test_teardown_holds_a_clone_with_a_running_lock_and_finishes_the_rest(self):
+        # PR #203 review: a clone that kept one locked snapshot (the unlock race) must not stop the teardown halfway
+        # or turn every sweep into an error; it is reported as held until its lock expires.
+        orch, ontap, aws = build(drill=True, volumes=("app01_data", "app01_log"),
+                                 rec_extra={"consistencyGroup": "cg_app01", "snapshotSelection": "latest"},
+                                 locked=False)
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        ontap.add_snapshot(f"{tag}_app01_data", "drsfsxn_5min.x", "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
+        res = orch.teardown(DR)
+        self.assertIn(f"{tag}_app01_data", ontap.vols)
+        self.assertNotIn(f"{tag}_app01_log", ontap.vols)
+        self.assertNotIn(tag, ontap.igroups)
+        self.assertEqual(list(res["held"]), [f"{tag}_app01_data"])
+        aws.states[DR] = "terminated"
+        report = orch.sweep()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(list(report["held"]), [DR])
+
+    def test_teardown_releases_a_clone_whose_lock_expired_but_delete_is_refused(self):
+        # Lab run 9: an offline clone whose only lock had expired was still refused (525058); online + policy none +
+        # locking off (accepted only without a running lock) then let it delete.
+        orch, ontap, _ = build(drill=True)
+        self._ladder_parent(ontap)
+        orch.prepare(DR)
+        cname = f"{logic.drill_tag(DR)}_app01_data"
+        ontap.vols[cname]["snapshot_locking_enabled"] = True
+        ontap.refuse_delete_while_locking.add(cname)
+        res = orch.teardown(DR)
+        self.assertNotIn(cname, ontap.vols)
+        self.assertNotIn("held", res)
 
     def test_open_network_drill_after_prepare_only(self):
         orch, _, aws = build(drill=True)
