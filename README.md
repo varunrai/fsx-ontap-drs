@@ -99,7 +99,11 @@ source server with the same `onboard.sh`.
 
 - **Single-AZ FSxN.** Multi-AZ is mandatory; `preflight` fails on anything else.
 - **Cross-Region DR and FSxN-level failure** (for example SnapMirror to another file system). Multi-AZ FSxN
-  covers the loss of an Availability Zone only.
+  covers the loss of an Availability Zone only. This is a scope decision, not a gap
+  ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)): cross-Region DR is planned as separate work.
+- **Recovery from a corrupted or deleted LUN** (not yet). A recovery attaches the production LUNs as they are.
+  Locked restore points and an AWS Backup copy are in progress under
+  [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180); until then, keep your own backups.
 - **VSS-consistent snapshots.** Drill clones are crash-consistent (consistency-group snapshots for several volumes).
 - **WSFC and shared igroups.** One host per IQN.
 - **Linux guests.** Windows Server only.
