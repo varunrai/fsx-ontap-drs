@@ -57,16 +57,57 @@ class DrillMixin:
             raise FailClosed(f"drill IQN {iqn} present in non-drill igroups {others}")
 
     def _drill_snapshot(self, ctx, volumes, selection):
-        """Name of the snapshot every parent volume has for this drill: an existing one at the DRS point in time,
-        else a drill snapshot (created here when missing)."""
-        svm, iid, rec = self.cfg.svm, ctx["instance_id"], ctx["rec"]
-        vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
-        pit = ctx["ri"].get("pointInTimeSnapshotDateTime")
-        if selection == "matchDrsPit" and pit:
-            existing = self._snapshot_at_pit(rec, vol_objs, pit)
-            if existing:
-                return existing
+        """Name of the snapshot every parent volume has for this drill.
 
+        #180: by default the newest locked restore point (newestLocked); matchDrsPit takes the newest one not later
+        than the DRS point in time; lastVerifiedGood re-tests the recorded verified point; latest keeps the old
+        behaviour (a fresh drill snapshot). No matching restore point: fail closed, nothing is cloned.
+        """
+        svm, rec = self.cfg.svm, ctx["rec"]
+        selection = selection or logic.DEFAULT_SELECTION
+        if selection not in logic.SELECTIONS:
+            raise FailClosed(f"unknown snapshotSelection '{selection}'")
+        vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
+        if selection == "latest":
+            return self._fresh_drill_snapshot(ctx, volumes, vol_objs)
+        if len(volumes) > 1 and not rec.get("consistencyGroup"):
+            raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
+                             f"{selection} needs consistency-group restore points")
+        by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
+        now = self._now()
+        anomaly = self._anomaly_since(rec)
+        if selection == "lastVerifiedGood":
+            name = ((rec.get("lastVerifiedGood") or {}).get("snapshot")) or ""
+            ok = name and all(any(s["name"] == name for s in snaps) for snaps in by_vol.values())
+            name = name if ok else None
+        elif selection == "matchDrsPit":
+            pit = ctx["ri"].get("pointInTimeSnapshotDateTime")
+            limit = logic._iso(pit) if pit else None
+            if limit is None:
+                raise FailClosed("G-12: matchDrsPit needs the DRS point in time, which DRS did not report")
+            if anomaly is not None and anomaly < limit:
+                limit = anomaly
+            name = logic.pick_locked_snapshot(by_vol, now, limit)
+        else:
+            name = logic.pick_locked_snapshot(by_vol, now, anomaly)
+        if not name:
+            raise FailClosed(f"#180: no locked restore point ({selection}) on {volumes}"
+                             + (f" before the anomaly at {logic.iso_utc(anomaly)}" if anomaly else ""))
+        self._note(f"#180: drill clones {name} ({selection})")
+        return name
+
+    @staticmethod
+    def _anomaly_since(rec):
+        since = (rec.get("anomaly") or {}).get("since")
+        try:
+            value = logic._iso(since) if since else None
+        except ValueError:
+            raise FailClosed(f"host record anomaly.since {since!r} is unreadable") from None
+        return value if value is None or value.tzinfo else None
+
+    def _fresh_drill_snapshot(self, ctx, volumes, vol_objs):
+        """snapshotSelection=latest: a drill snapshot of now (created here when missing)."""
+        iid, rec = ctx["instance_id"], ctx["rec"]
         name = logic.drill_tag(iid)
         if all(self._has_snapshot(vol_objs[v], name) for v in volumes):
             return name
@@ -77,20 +118,6 @@ class DrillMixin:
         for v in volumes:
             if not self._has_snapshot(vol_objs[v], name):
                 self.ontap.create_snapshot(vol_objs[v]["uuid"], name, logic.DRILL_MARKER)
-        return name
-
-    def _snapshot_at_pit(self, rec, vol_objs, pit):
-        """G-12: newest existing snapshot at or before the DRS point in time, or None (a new one is created)."""
-        if len(vol_objs) > 1 and not rec.get("allowInconsistentSnapshots"):
-            # Scheduled snapshots of different volumes are not taken atomically (G-09).
-            self._note("G-12: matchDrsPit ignored for multi-volume host; using a new CG snapshot")
-            return None
-        by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
-        name = logic.pick_snapshot_for_pit(by_vol, pit)
-        if name:
-            self._note(f"G-12: using existing snapshot {name} (<= DRS PIT {pit})")
-        else:
-            self._note(f"G-12: no snapshot <= DRS PIT {pit}; creating a new one")
         return name
 
     def _has_snapshot(self, volume, name):

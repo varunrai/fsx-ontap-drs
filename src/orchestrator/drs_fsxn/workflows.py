@@ -17,6 +17,7 @@ from .config import Config, normalize_host  # noqa: F401 - re-exported
 from .drill import DrillMixin
 from .lab import LabTools
 from .launch import LaunchMixin
+from . import logic
 from .logic import DRILL, NOOP, FailClosed
 from .onboarding import OnboardingMixin
 from .recovery import RecoveryMixin
@@ -61,7 +62,7 @@ class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, Rest
         ctx = {"instance_id": instance_id, "job_id": ri.get("jobID"), "host": host, "rec": rec,
                "ri": ri, "hints": hints, "targets": targets}
         if mode == DRILL:
-            sel = _option(snapshot_selection, rec, "snapshotSelection", "latest")
+            sel = _option(snapshot_selection, rec, "snapshotSelection", logic.DEFAULT_SELECTION)
             plan = self._prepare_drill(ctx, sel)
         else:
             fence = _as_bool(_option(allow_fence_stop, rec, "allowFenceStop", False))

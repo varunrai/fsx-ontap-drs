@@ -19,6 +19,9 @@ class OnboardingMixin:
         unknown = set(settings or {}) - self.REGISTRABLE_SETTINGS
         if unknown:
             raise ValueError(f"unknown settings {sorted(unknown)}")
+        sel = (settings or {}).get("snapshotSelection")
+        if sel is not None and sel not in logic.SELECTIONS:
+            raise ValueError(f"snapshotSelection must be one of {list(logic.SELECTIONS)}, not {sel!r}")
         if self.aws.instance_state(instance_id) in logic.GONE_STATES:
             raise FailClosed(f"{instance_id} does not exist")
         rec = self.aws.get_json_param(self.cfg.host_param(host)) or {}
