@@ -242,6 +242,20 @@ class LadderTests(unittest.TestCase):
 
 
 class LabToolsTests(unittest.TestCase):
+    def test_release_ladder_detaches_policy_from_volumes_and_cgs_only(self):
+        orch, ontap, _ = build(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.ensure_ladder("APP01", [{"schedule": "5min", "count": 12, "retentionHours": 1}])
+        other = ontap.add_volume("other_data")
+        other["snapshot_policy"] = {"name": "default"}
+        ontap.vols["app01_log"]["snapshot_policy"] = {"name": logic.LADDER_POLICY}  # as if a volume carried it
+        out = orch.lab.lab_release_ladder()
+        self.assertEqual(out["released"], ["cg:cg_app01", "volume:app01_log"])
+        self.assertEqual(ontap.cgs["cg_app01"]["snapshot_policy"]["name"], "none")
+        self.assertEqual(ontap.vols["app01_log"]["snapshot_policy"]["name"], "none")
+        self.assertEqual(other["snapshot_policy"]["name"], "default")
+        self.assertEqual(orch.lab.lab_release_ladder()["released"], [])
+
     def test_setup_is_idempotent_and_cleanup_reports_the_group(self):
         orch, ontap, _ = build()
         luns = [{"volume": "v1", "name": "lun0", "sizeGb": 1}, {"volume": "v2", "name": "lun1", "sizeGb": 1}]

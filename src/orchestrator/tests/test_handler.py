@@ -10,6 +10,7 @@ from drs_fsxn import handler  # noqa: E402
 LAB_EVENTS = [
     {"action": "lab_setup", "iqn": "iqn.x:a", "igroup": "g1", "luns": []},
     {"action": "lab_cleanup", "consistencyGroup": "cg_app01"},
+    {"action": "lab_release_ladder"},
 ]
 
 
@@ -67,7 +68,7 @@ class DispatchTests(unittest.TestCase):
     def test_every_documented_action_has_a_handler(self):
         documented = {"prepare", "open_network", "verify_sessions", "finalize", "early_trigger", "teardown", "sweep",
                       "register_source", "lab_setup", "lab_cleanup", "inspect", "ontap_get", "preflight_facts",
-                      "ensure_ladder"}
+                      "ensure_ladder", "lab_release_ladder"}
         self.assertEqual(set(handler._actions(mock.MagicMock())), documented)
 
     def test_ensure_ladder_is_routed(self):

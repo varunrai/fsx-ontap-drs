@@ -182,6 +182,9 @@ class FakeOntap:
             self.snaps[self.vols[v]["uuid"]].append({"uuid": _uuid(), "name": name, "create_time": "2026-11-14T00:00:00Z",
                                                      "comment": comment, "cg": cg_snap})
 
+    def list_cgs(self, svm):
+        return list(self.cgs.values())
+
     def cgs_for_volume(self, svm, volume_name):
         return [c for c in self.cgs.values() if volume_name in c["volumes"]]
 

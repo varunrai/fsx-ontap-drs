@@ -2,6 +2,8 @@
 
 Kept out of the production Orchestrator; the handler gates it behind ENABLE_LAB_ACTIONS=true."""
 
+from .logic import LADDER_POLICY
+
 
 class LabTools:
     def __init__(self, cfg, ontap):
@@ -21,6 +23,24 @@ class LabTools:
         if consistency_group and len(vols) > 1 and not self.ontap.cg(svm, consistency_group):
             self.ontap.create_cg(svm, consistency_group, vols)
         return {"igroup": igroup, "luns": [f"/vol/{s['volume']}/{s['name']}" for s in luns]}
+
+    def lab_release_ladder(self):
+        """Lab only (#180): stop the locked snapshot ladder so lab-down can wait out the locks that exist.
+
+        The ladder policy keeps creating locked snapshots, and a locked snapshot blocks deleting its volume and the
+        file system. Detaching the policy (to "none") from every volume and consistency group that carries it stops
+        new locks; existing snapshots and their locks are untouched (they expire within lock_max_hours).
+        """
+        svm, released = self.cfg.svm, []
+        for cg in self.ontap.list_cgs(svm):
+            if ((cg.get("snapshot_policy") or {}).get("name")) == LADDER_POLICY:
+                self.ontap.set_cg_snapshot_policy(cg["uuid"], "none")
+                released.append(f"cg:{cg['name']}")
+        for vol in self.ontap.volumes(svm, "*", fields="uuid,name,snapshot_policy"):
+            if ((vol.get("snapshot_policy") or {}).get("name")) == LADDER_POLICY:
+                self.ontap.set_volume_snapshot_policy(vol["uuid"], "none", enable_locking=False)
+                released.append(f"volume:{vol['name']}")
+        return {"released": released}
 
     def lab_cleanup(self, consistency_group):
         """Lab only, before `terraform destroy`: a consistency group blocks FSx volume deletion."""

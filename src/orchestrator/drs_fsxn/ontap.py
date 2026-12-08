@@ -212,6 +212,9 @@ class OntapClient:
                             **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name,snapshot_policy"})
         return recs[0] if recs else None
 
+    def list_cgs(self, svm):
+        return self.records("/application/consistency-groups", **{"svm.name": svm, "fields": "uuid,name,snapshot_policy"})
+
     def cgs_for_volume(self, svm, volume_name):
         return self.records("/application/consistency-groups",
                             **{"svm.name": svm, "volumes.name": volume_name, "fields": "uuid,name"})
