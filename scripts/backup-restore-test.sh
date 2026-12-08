@@ -98,15 +98,20 @@ on_exit() {
 }
 trap on_exit EXIT
 
-RP="$(aws backup list-recovery-points-by-resource --resource-arn "$ARN" --output json | jq -r --arg v "$VAULT" '
-  [.RecoveryPoints[]? | select(.Status == "COMPLETED" and .BackupVaultName == $v)] | sort_by(.CreationDate) | last
+# #197: list by vault; for FSx, list-recovery-points-by-resource does not return BackupVaultName
+RP="$(aws backup list-recovery-points-by-backup-vault --backup-vault-name "$VAULT" --by-resource-arn "$ARN" --output json | jq -r '
+  [.RecoveryPoints[]? | select(.Status == "COMPLETED")] | sort_by(.CreationDate) | last
   | .RecoveryPointArn // empty')"
 if [[ -z "$RP" ]]; then REASON="no completed recovery point of $NAME in $VAULT"; log "$REASON"; finish; fi
 log "restoring $RP"
 
 SCRATCH="drsfsxn_rt_$(date -u +%s)"
+# #197: the returned metadata also holds FileSystemId, Lifecycle, VolumeId and VolumeType, which start-restore-job
+# refuses ("unknown keys"); keep only the keys it accepts.
 META="$(aws backup get-recovery-point-restore-metadata --backup-vault-name "$VAULT" --recovery-point-arn "$RP" --output json \
-  | jq -c --arg n "$SCRATCH" '.RestoreMetadata | .Name = $n
+  | jq -c --arg n "$SCRATCH" '.RestoreMetadata
+      | with_entries(select(.key | IN("Name", "OntapConfiguration", "aws:backup:request-id")))
+      | .Name = $n
       | if (.OntapConfiguration | type) == "string"
         then .OntapConfiguration |= ((try fromjson catch null) as $o | if $o then ($o + {JunctionPath: ("/" + $n)} | tojson) else . end)
         else . end')"

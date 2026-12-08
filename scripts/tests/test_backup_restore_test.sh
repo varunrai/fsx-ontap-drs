@@ -23,6 +23,10 @@ p="$(param)"
   && ok "happy path: newest completed point of this vault, result pass recorded" || bad "happy (rc=$RC p=$p)"
 [[ "$(st '.restore_meta.Name')" == '"drsfsxn_rt_'* ]] && [[ "$(st '.restore_meta.OntapConfiguration | fromjson | .JunctionPath')" == '"/drsfsxn_rt_'* ]] \
   && ok "restores to a scratch volume drsfsxn_rt_<epoch>" || bad "scratch name $(st .restore_meta)"
+[[ "$(st '.restore_meta | keys')" == '["Name","OntapConfiguration","aws:backup:request-id"]' ]] \
+  && ok "restore metadata: only the keys start-restore-job accepts (#197)" || bad "metadata keys $(st '.restore_meta | keys')"
+grep -q 'backup list-recovery-points-by-backup-vault --backup-vault-name lab-vault --by-resource-arn arn:aws:fsx' "$LOG" \
+  && ok "recovery points listed by vault and resource (#197)" || bad "recovery point listing"
 [[ "$(st '.deleted_vols')" == '["fsvol-0bbbbbbbbbbbbbbb1"]' ]] && grep -q 'SkipFinalBackup=true' "$LOG" \
   && ok "scratch volume deleted (and only it)" || bad "delete $(st .deleted_vols)"
 
