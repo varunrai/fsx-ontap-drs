@@ -170,6 +170,10 @@ def _build_from_env():
         "postLaunchDoc": raw.get("postLaunchDoc"),
         "drillMaxAgeDays": float(raw.get("drillMaxAgeDays", 30)),
         "progressStaleHours": float(raw.get("progressStaleHours", 2)),
+        # (#180) restore point checks
+        "ladderStaleHours": float(raw.get("ladderStaleHours", 2)),
+        "verifiedWarnHours": float(raw.get("verifiedWarnHours", 48)),
+        "backupTestMaxAgeDays": float(raw.get("backupTestMaxAgeDays", 30)),
     }
     cli = BotoCli(cfg["region"])
     rttl = float(raw.get("readinessTtl", 300))

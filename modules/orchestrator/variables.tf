@@ -232,6 +232,28 @@ variable "status_progress_stale_hours" {
   }
 }
 
+variable "status_ladder_stale_hours" {
+  description = "Readiness check (#180): a protected volume whose newest locked snapshot is older than this many hours is flagged (warn); none at all is crit."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.status_ladder_stale_hours > 0
+    error_message = "status_ladder_stale_hours must be greater than 0."
+  }
+}
+
+variable "status_backup_test_max_age_days" {
+  description = "Readiness check (#180): an AWS Backup restore test (scripts/backup-restore-test.sh) older than this many days is flagged (warn)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.status_backup_test_max_age_days > 0
+    error_message = "status_backup_test_max_age_days must be greater than 0."
+  }
+}
+
 variable "status_readiness_ttl_seconds" {
   description = "How long the status page caches the per-host DRS launch settings read for the readiness checks (seconds)."
   type        = number

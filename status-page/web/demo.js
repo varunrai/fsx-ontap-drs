@@ -165,7 +165,10 @@ window.Demo = (() => {
     ["record", "Host record", "IQN and instance match"],
     ["launchTemplate", "Launch template", "isolated SG, DR subnet, recovery profile, IMDSv2"],
     ["launchConfig", "Launch configuration", "post-launch enabled, started, no IP copy"],
-    ["postLaunch", "Post-launch action", "runs drs-fsxn-PostLaunchTrigger"], ["lastDrill", "Last drill", "succeeded 3 d ago"]];
+    ["postLaunch", "Post-launch action", "runs drs-fsxn-PostLaunchTrigger"], ["lastDrill", "Last drill", "succeeded 3 d ago"],
+    ["ladder", "Locked snapshots", "newest locked snapshot 20 min ago or less on 2 volumes"],
+    ["verified", "Verified restore point", "drsfsxn_ladder.2026-01-07_0100, verified 3 d ago, locked for another 4 d"],
+    ["backup", "Backup restore test", "restored and checked 6 d ago or less"], ["anomaly", "Anomaly", "none"]];
   const RD_NA = ["replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"];
   function readiness(state, over = {}, progress = null) {
     return { state, progress, checks: RD.map(([id, label, text]) => ({ id, label, status: "pass", text, fix: "", ...(over[id] || {}) })) };

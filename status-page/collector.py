@@ -137,7 +137,7 @@ def _ontap_batch(cli, cfg):
                                             "fields": "name,ip.address,state,location.home_node.name,location.node.name"}),
         "sessions": ("/protocols/san/iscsi/sessions", {**svm, "fields": "initiator,connections,igroups"}),
         "volumes": ("/storage/volumes", {**svm, "is_svm_root": "false",
-                                         "fields": "name,space.size,space.used,space.performance_tier_footprint,"
+                                         "fields": "uuid,name,space.size,space.used,space.performance_tier_footprint,"
                                                     "space.capacity_tier_footprint,tiering.policy,clone,comment,qos.policy.name,metric,create_time"}),
         "igroups": ("/protocols/san/igroups", {**svm, "fields": "name,initiators"}),
         "luns": ("/storage/luns", {**svm, "fields": "name,serial_number,space.size,space.used,location.volume.name"}),
@@ -145,6 +145,21 @@ def _ontap_batch(cli, cfg):
     }
     body = cli.ontap_get([{"path": path, "params": params} for path, params in reqs.values()])
     return {key: (res or {}).get("records", []) for key, res in zip(reqs, body or [])}
+
+
+def _snapshot_batch(cli, volumes, luns):
+    """(#180) Snapshots with their lock times for every production volume that holds a LUN, in one more GET-only
+    invocation: volume name -> records. Drill clones and volumes without LUNs are not read."""
+    with_luns = {str(lun.get("name", "")).split("/")[2] for lun in luns or []
+                 if str(lun.get("name", "")).startswith("/vol/")}
+    vols = [v for v in volumes or [] if v.get("name") in with_luns and v.get("uuid")
+            and not (v.get("clone") or {}).get("is_flexclone")]
+    if not vols:
+        return {}
+    body = cli.ontap_get([{"path": f"/storage/volumes/{v['uuid']}/snapshots",
+                           "params": {"fields": "name,create_time,snaplock_expiry_time", "max_records": 1000}}
+                          for v in vols])
+    return {v["name"]: (res or {}).get("records", []) for v, res in zip(vols, body or [])}
 
 
 def _metrics(cli, cfg, now):
@@ -304,6 +319,8 @@ def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
                                         f"{cfg['paramPrefix']}/disks", "--recursive")["Parameters"],
         "onboardingParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
                                              f"{cfg['paramPrefix']}/onboarding", "--recursive")["Parameters"],
+        "backupParams": lambda: cli.call("ssm", "get-parameters-by-path", "--path",
+                                         f"{cfg['paramPrefix']}/backup", "--recursive")["Parameters"],
         "fileSystem": lambda: cli.call("fsx", "describe-file-systems", "--file-system-ids",
                                        cfg["fsxId"])["FileSystems"][0],
         "metrics": lambda: _metrics(cli, cfg, now),
@@ -350,6 +367,10 @@ def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
         "subnets": lambda: cli.call("ec2", "describe-subnets", "--subnet-ids", *fs_subnets)["Subnets"]
         if fs_subnets else [],
     }
+    if raw.get("volumes") is not None:  # without the volume list (already an error) the snapshots stay unread
+        second["snapshots"] = lambda: _snapshot_batch(cli, raw.get("volumes"), raw.get("luns"))
+    else:
+        raw["snapshots"] = None
     with ThreadPoolExecutor(max_workers=min(3, MAX_WORKERS)) as pool:
         futures = {k: pool.submit(fn) for k, fn in second.items()}
         for key, fut in futures.items():
@@ -658,6 +679,11 @@ def build_status(raw, cfg, now=None):
     # ---- hosts
     # onboard.sh progress records (<prefix>/onboarding/<HOST>); a host that only has one is mid-onboarding
     records, stubs, progress = _host_records(raw.get("hostParams"), raw.get("onboardingParams"))
+    # (#180) restore points: snapshots by volume (None = unread) and backup restore tests by volume name
+    snapshots = raw.get("snapshots")
+    backup_tests = None if raw.get("backupParams", []) is None else {
+        p["Name"].rsplit("/", 1)[-1]: _json(p.get("Value")) or p.get("Value")
+        for p in raw.get("backupParams") or [] if p.get("Name")}
     ec2_by_id = {i.get("InstanceId"): i for i in raw.get("instances") or []}
     rd = raw.get("readiness") or {}
     rd_by_source, rd_errors = rd.get("bySource") or {}, rd.get("errors") or []
@@ -756,7 +782,11 @@ def build_status(raw, cfg, now=None):
             base_unknown.add("tag")
         if raw.get("jobs") is None:
             base_unknown.add("lastDrill")
+        host_vols = sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]})
         rd_inputs = {
+            "volumes": host_vols,
+            "snapshots": None if snapshots is None else {v: snapshots.get(v) for v in host_vols},
+            "backupTests": None if backup_tests is None else {v: backup_tests.get(v) for v in host_vols},
             "host": host, "drState": state, "progress": progress.get(host.upper()),
             "record": None if host.upper() in stubs else rec, "sourceServer": ss,
             "productionInstance": ec2_by_id.get(prod_id),
@@ -784,7 +814,7 @@ def build_status(raw, cfg, now=None):
             "hostname": host, "iqn": rec.get("iqn"), "state": state, "health": health, "alerts": alerts,
             "consistencyGroup": rec.get("consistencyGroup"), "productionInstanceId": prod_id,
             # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
-            "volumes": sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]}),
+            "volumes": host_vols,
             "driveLetters": rec.get("volumes") or {},
             "replication": replication, "instances": instances, "drillJob": drill_job, "readiness": host_readiness,
         })

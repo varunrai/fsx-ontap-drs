@@ -81,9 +81,13 @@ resource "aws_lambda_function" "status" {
         postLaunchDoc      = aws_ssm_document.post_launch_trigger.name
         drillMaxAgeDays    = var.status_drill_max_age_days
         progressStaleHours = var.status_progress_stale_hours
-        readinessTtl       = var.status_readiness_ttl_seconds
-        discover           = true
-        discoveryPrefix    = var.status_discovery_name_prefix
+        # (#180) restore point checks; the verified window is the drill sweep's
+        ladderStaleHours     = var.status_ladder_stale_hours
+        verifiedWarnHours    = var.verified_warn_hours
+        backupTestMaxAgeDays = var.status_backup_test_max_age_days
+        readinessTtl         = var.status_readiness_ttl_seconds
+        discover             = true
+        discoveryPrefix      = var.status_discovery_name_prefix
         securityGroups = {
           isolated = [aws_security_group.isolated.id]
           drill    = [aws_security_group.drill_iscsi.id]

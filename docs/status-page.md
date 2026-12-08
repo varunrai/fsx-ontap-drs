@@ -157,6 +157,10 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 | Launch configuration | post-launch actions on, started, no private-IP copy | IP copy, not started, or right-sizing not `NONE` | post-launch actions off |
 | Post-launch action | `FSxN attach LUNs` is active, not optional and runs the `PostLaunchTrigger` document | | missing, inactive, optional or another document: the LUNs never attach and the [L-17](validation/evidence.md#l-17) guard never runs |
 | Last drill | the newest drill succeeded within 30 days | drill overdue (older than the limit) | the newest drill failed |
+| Locked snapshots | every volume of the host has a locked snapshot newer than 2 hours | the newest one is older (the ladder has stopped) | a volume has no snapshot with a running lock: nothing to restore a damaged LUN from |
+| Verified restore point | `lastVerifiedGood` stays locked for more than 48 hours | its lock runs out within 48 hours: drill again | its lock ran out, or the lock time cannot be read |
+| Backup restore test | every volume's last `backup-restore-test.sh` passed within 30 days | failed, older than 30 days, unreadable, or a volume never tested | |
+| Anomaly | no anomaly on the host record | | an anomaly is set: drills and restores pick a snapshot from before it |
 
 - **A running drill shows as in progress.** From the moment `drs-test.sh drill` starts the DRS job, the "Last drill"
   check is `running` with the phase (DRS converting the disk, launching the instance, running the post-launch
@@ -183,6 +187,12 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   instead of `warn`. The percentage is `min(replicated, total - backlog) / total`: DRS can report all bytes
   replicated while a backlog is still waiting. "Last drill" is `pending` until replication is continuous. A stalled
   or disconnected sync is still `crit`.
+- **Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).** The page reads the snapshots of
+  every production volume that holds a LUN (with their lock times, one extra GET-only call) and the
+  `<prefix>/backup/<volume>` records `backup-restore-test.sh` writes. A host on `snapshotSelection=latest` has no
+  locked restore points, so "Locked snapshots" and "Verified restore point" are `n/a`. No drill has verified a
+  restore point yet: `untested`, like "Last drill". No backup restore test recorded: `n/a`, because the backup
+  module is optional.
 - A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data
   banner.
 - During onboarding, checks for steps that have not run yet are `pending`, not failures.
@@ -191,6 +201,10 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 - Limits: 30 days for the last drill and 2 hours for a stale run. The launch settings are re-read at most every
   5 minutes. Locally: `--drill-max-age-days`, `--progress-stale-hours`, `--readiness-ttl`. Hosted: the module
   variables `status_drill_max_age_days`, `status_progress_stale_hours`, `status_readiness_ttl_seconds`.
+  Restore points: 2 hours for the newest locked snapshot, 48 hours for the verified lock, 30 days for the backup
+  restore test. Locally: `--ladder-stale-hours`, `--verified-warn-hours`, `--backup-test-max-age-days`. Hosted:
+  `status_ladder_stale_hours`, `verified_warn_hours` (shared with the drill sweep's alert),
+  `status_backup_test_max_age_days`.
 - Drift is visible only while someone has the page open. Alerting when nobody is looking is tracked in
   [#96](https://github.com/varunrai/fsx-ontap-drs/issues/96).
 
@@ -260,6 +274,8 @@ Module variables (`modules/orchestrator/variables.tf`):
 | `status_drill_max_age_days` | `30` | Readiness: last drill older than this is a warning |
 | `status_progress_stale_hours` | `2` | Readiness: a running `onboard.sh` record without an update for this long is stale |
 | `status_readiness_ttl_seconds` | `300` | Readiness: how long the per-host launch settings are cached |
+| `status_ladder_stale_hours` | `2` | Readiness: a volume whose newest locked snapshot is older than this is a warning |
+| `status_backup_test_max_age_days` | `30` | Readiness: a backup restore test older than this is a warning |
 
 `examples/lab` and `examples/existing` expose `enable_status_page`, `status_ontap_secret_arn` and
 `status_ontap_host`. The lab passes its own file system id; `examples/existing` takes `fsx_file_system_id`, which

@@ -319,7 +319,8 @@ class LambdaEntryTest(unittest.TestCase):
     def test_readiness_config_and_fetcher_passed_to_collector(self):
         cfg_env = json.loads(self.ENV["STATUS_CONFIG"])
         cfg_env.update(drSubnetId="subnet-0aaaaaaaaaaaaaaaa", recoveryProfile="prof", postLaunchDoc="doc-pl",
-                       drillMaxAgeDays=14, progressStaleHours=1, readinessTtl=60)
+                       drillMaxAgeDays=14, progressStaleHours=1, readinessTtl=60,
+                       ladderStaleHours=4, verifiedWarnHours=1, backupTestMaxAgeDays=7)
         env = dict(self.ENV, STATUS_CONFIG=json.dumps(cfg_env), REDACTION_KEY="k")
         seen = {}
 
@@ -338,6 +339,7 @@ class LambdaEntryTest(unittest.TestCase):
         self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]),
                          ("subnet-0aaaaaaaaaaaaaaaa", "prof", "doc-pl"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"]), (14, 1))
+        self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (4, 1, 7))
         self.assertIsInstance(seen["readiness"], lh.collector.ReadinessFetcher)
         self.assertEqual(seen["readiness"]._ttl, 60)
 

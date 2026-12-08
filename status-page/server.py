@@ -58,6 +58,9 @@ def build_config(args):
         "postLaunchDoc": args.post_launch_doc or tf.get("post_launch_document"),
         "drillMaxAgeDays": args.drill_max_age_days,
         "progressStaleHours": args.progress_stale_hours,
+        "ladderStaleHours": args.ladder_stale_hours,
+        "verifiedWarnHours": args.verified_warn_hours,
+        "backupTestMaxAgeDays": args.backup_test_max_age_days,
         "readinessTtl": args.readiness_ttl,
     }
     explicit = [parse_backend(x) for x in args.backend or []]
@@ -202,6 +205,12 @@ def make_parser():
     p.add_argument("--recovery-profile", help="expected instance profile (default: recovery_instance_profile)")
     p.add_argument("--post-launch-doc", help="expected post-launch document (default: post_launch_document)")
     p.add_argument("--drill-max-age-days", type=float, default=30, help="readiness: last drill limit (default 30)")
+    p.add_argument("--ladder-stale-hours", type=float, default=2,
+                   help="readiness: newest locked snapshot older than this warns (default 2)")
+    p.add_argument("--verified-warn-hours", type=float, default=48,
+                   help="readiness: verified restore point lock running out within this warns (default 48)")
+    p.add_argument("--backup-test-max-age-days", type=float, default=30,
+                   help="readiness: AWS Backup restore test older than this warns (default 30)")
     p.add_argument("--progress-stale-hours", type=float, default=2,
                    help="readiness: a running onboard.sh record older than this is stale (default 2)")
     p.add_argument("--readiness-ttl", type=int, default=300, help="launch settings cache seconds (default 300)")

@@ -58,7 +58,13 @@ def base_raw():
         "errors": [],
         "hostParams": [{"Name": "/drs-fsxn/host/APP01", "Value": json.dumps(
             {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC,
-             "consistencyGroup": "cg_app01", "sessionsPerTarget": 2, "volumes": {"DATA": "D"}})}],
+             "consistencyGroup": "cg_app01", "sessionsPerTarget": 2, "volumes": {"DATA": "D"},
+             "lastVerifiedGood": {"snapshot": "drsfsxn_ladder.1", "createTime": "2025-01-10T11:00:00Z",
+                                  "verifiedAt": "2025-01-10T11:45:00Z", "lockUntil": "2025-01-17T11:45:00Z"}})}],
+        "snapshots": {"app01_data": [{"name": "drsfsxn_ladder.2", "create_time": "2025-01-10T11:50:00Z",
+                                      "snaplock_expiry_time": "2025-01-11T11:50:00Z"}]},
+        "backupParams": [{"Name": "/drs-fsxn/backup/app01_data", "Value": json.dumps(
+            {"recoveryPoint": "rp-1", "restoredAt": "2025-01-09T12:00:00Z", "seconds": 900, "result": "pass"})}],
         "sourceServers": [{"sourceServerID": "s-0bbbbbbbbbbbbbbbb", "replicationDirection": "FAILOVER",
                            "sourceProperties": {"identificationHints": {"awsInstanceID": SRC, "hostname": "app01.corp"}},
                            "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
@@ -84,9 +90,9 @@ def base_raw():
         + [session(f"iqn.1991-05.com.microsoft:drill-{DRILL[2:]}", "10.20.2.31", lif, f"drl_{DRILL[2:]}")
            for lif in (LIF_A, LIF_A, LIF_B)],  # one drill path missing
         "volumes": [
-            {"name": "app01_data", "space": {"size": 100 * 1024 ** 3, "used": 40 * 1024 ** 3}, "clone": {"is_flexclone": False},
+            {"name": "app01_data", "uuid": "vu-data", "space": {"size": 100 * 1024 ** 3, "used": 40 * 1024 ** 3}, "clone": {"is_flexclone": False},
              "metric": {"iops": {"total": 900}, "latency": {"total": 450}, "throughput": {"total": 10485760}}},
-            {"name": f"drl_{DRILL[2:]}_app01_data", "space": {"size": 100 * 1024 ** 3, "used": 1024 ** 3},
+            {"name": f"drl_{DRILL[2:]}_app01_data", "uuid": "vu-clone", "space": {"size": 100 * 1024 ** 3, "used": 1024 ** 3},
              "clone": {"is_flexclone": True, "parent_volume": {"name": "app01_data"}},
              "comment": f"drs-fsxn-drill instance={DRILL} job=drsjob-0cccccccccccccccc host=APP01 expires={expires}",
              "qos": {"policy": {"name": "drill-qos"}}},
@@ -488,6 +494,87 @@ class FetchRawTest(unittest.TestCase):
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 
 
+class RestorePointReadsTest(unittest.TestCase):
+    """#180/#186: snapshots of the host's production volumes and <prefix>/backup records feed four readiness checks."""
+
+    def _cli(self, fail_snapshots=False, fail_backup=False):
+        class Cli:
+            def __init__(self):
+                self.batches, self.paths = [], []
+
+            def call(self, service, op, *args):
+                if (service, op) == ("ssm", "get-parameters-by-path"):
+                    self.paths.append(args[1])
+                    if fail_backup and args[1].endswith("/backup"):
+                        raise RuntimeError("AccessDenied")
+                return {"Parameters": [], "items": [], "FileSystems": [{}], "MetricDataResults": [],
+                        "AutomationExecutionMetadataList": [], "Reservations": [], "Volumes": [], "Subnets": []}
+
+            def ontap_get(self, requests):
+                self.batches.append(requests)
+                if any("/snapshots" in r["path"] for r in requests):
+                    if fail_snapshots:
+                        raise RuntimeError("ontap_get: 500")
+                    return [{"records": [{"name": "drsfsxn_ladder.2"}]} for _ in requests]
+                raw = base_raw()
+                return [{"records": raw[k]} for k in ("lifs", "sessions", "volumes", "igroups", "luns", "lunMaps")]
+        return Cli()
+
+    def test_fetch_reads_snapshots_of_production_volumes_with_luns_only(self):
+        cli = self._cli()
+        raw = collector.fetch_raw(cli, CFG, NOW)
+        snaps = [b for b in cli.batches if any("/snapshots" in r["path"] for r in b)]
+        self.assertEqual(len(snaps), 1)
+        self.assertEqual([r["path"] for r in snaps[0]], ["/storage/volumes/vu-data/snapshots"])  # not the drill clone
+        self.assertIn("snaplock_expiry_time", snaps[0][0]["params"]["fields"])
+        self.assertEqual(raw["snapshots"], {"app01_data": [{"name": "drsfsxn_ladder.2"}]})
+        self.assertIn("/drs-fsxn/backup", cli.paths)
+        self.assertEqual(raw["errors"], [])
+
+    def test_volume_fields_include_the_uuid(self):
+        cli = self._cli()
+        collector.fetch_raw(cli, CFG, NOW)
+        vols = next(r for r in cli.batches[0] if r["path"] == "/storage/volumes")
+        self.assertIn("uuid", vols["params"]["fields"].split(","))
+
+    def test_a_failing_snapshot_read_marks_only_the_ladder_unknown(self):
+        raw = collector.fetch_raw(self._cli(fail_snapshots=True), CFG, NOW)
+        self.assertIsNone(raw["snapshots"])
+        self.assertTrue(any(e.startswith("snapshots:") for e in raw["errors"]), raw["errors"])
+        base = {c["id"]: c["status"] for c in collector.build_status(base_raw(), CFG, NOW)["hosts"][0]["readiness"]["checks"]}
+        full = base_raw()
+        full["snapshots"] = None
+        r = collector.build_status(full, CFG, NOW)["hosts"][0]["readiness"]
+        by = {c["id"]: c["status"] for c in r["checks"]}
+        self.assertEqual((base["ladder"], by["ladder"]), ("pass", "unknown"))
+        self.assertEqual({k: v for k, v in by.items() if k != "ladder"}, {k: v for k, v in base.items() if k != "ladder"})
+        self.assertEqual(r["state"], "warn")
+
+    def test_a_failing_backup_read_marks_the_backup_check_unknown(self):
+        raw = collector.fetch_raw(self._cli(fail_backup=True), CFG, NOW)
+        self.assertIsNone(raw["backupParams"])
+        full = base_raw()
+        full["backupParams"] = None
+        r = collector.build_status(full, CFG, NOW)["hosts"][0]["readiness"]
+        self.assertEqual(next(c for c in r["checks"] if c["id"] == "backup")["status"], "unknown")
+
+    def test_backup_records_are_matched_to_the_host_volumes(self):
+        r = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]["readiness"]
+        self.assertEqual(next(c for c in r["checks"] if c["id"] == "backup")["status"], "pass")
+        raw = base_raw()
+        raw["backupParams"] = [{"Name": "/drs-fsxn/backup/other_data", "Value": raw["backupParams"][0]["Value"]}]
+        r = collector.build_status(raw, CFG, NOW)["hosts"][0]["readiness"]
+        self.assertEqual(next(c for c in r["checks"] if c["id"] == "backup")["status"], "na")
+
+    def test_a_missing_ladder_raises_a_crit_alert(self):
+        raw = base_raw()
+        raw["snapshots"] = {"app01_data": []}
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertEqual(host["readiness"]["state"], "drift")
+        self.assertTrue(any(a["level"] == "crit" and "Locked snapshots" in a["text"] for a in host["alerts"]),
+                        host["alerts"])
+
+
 class TieringTest(unittest.TestCase):
     """SSD tier and capacity pool: per file system (CloudWatch StorageUsed by tier) and per volume (ONTAP footprints)."""
 
@@ -562,7 +649,7 @@ class ReadinessStatusTest(unittest.TestCase):
         st = collector.build_status(base_raw(), CFG, NOW)
         r = st["hosts"][0]["readiness"]
         self.assertEqual(r["state"], "ready", r["checks"])
-        self.assertEqual(len(r["checks"]), 9)
+        self.assertEqual(len(r["checks"]), 13)
         self.assertEqual(st["readiness"]["counts"], {"ready": 1})
 
     def test_auto_replicate_new_disks_on_shows_as_an_agent_warning_in_the_status(self):

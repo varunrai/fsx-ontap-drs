@@ -38,14 +38,17 @@ class ReadinessConfigTest(unittest.TestCase):
         self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]),
                          ("subnet-0aaaaaaaaaaaaaaaa", "drs-fsxn-recovery", "drs-fsxn-PostLaunchTrigger"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"], cfg["readinessTtl"]), (30, 2, 300))
+        self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (2, 48, 30))
 
     def test_flags_override(self):
         args = server.make_parser().parse_args([
             "--no-terraform", "--dr-subnet", "subnet-x", "--recovery-profile", "p", "--post-launch-doc", "d",
-            "--drill-max-age-days", "14", "--progress-stale-hours", "1", "--readiness-ttl", "60"])
+            "--drill-max-age-days", "14", "--progress-stale-hours", "1", "--readiness-ttl", "60",
+            "--ladder-stale-hours", "4", "--verified-warn-hours", "1", "--backup-test-max-age-days", "7"])
         cfg, _ = server.build_config(args)
         self.assertEqual((cfg["drSubnetId"], cfg["recoveryProfile"], cfg["postLaunchDoc"]), ("subnet-x", "p", "d"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"], cfg["readinessTtl"]), (14, 1, 60))
+        self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (4, 1, 7))
 
 
 class BackendsConfigTest(unittest.TestCase):

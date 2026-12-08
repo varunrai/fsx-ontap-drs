@@ -2,7 +2,8 @@
 
 `evaluate()` turns what the collector read for one host (host record, DRS source server, production EC2
 instance, DRS launch configuration and launch actions, the EC2 launch template's default version, recent drill
-jobs and the onboard.sh progress record) into nine checks and an overall readiness state. Severities follow the
+jobs, the onboard.sh progress record, and (#180) the host's snapshots and AWS Backup restore tests) into thirteen
+checks and an overall readiness state. Severities follow the
 design: anything that would make a drill or recovery unsafe or unable to attach the LUNs is `crit`.
 """
 
@@ -11,13 +12,17 @@ import json
 import re
 
 CHECK_IDS = ("preflight", "agent", "replication", "tag", "record",
-             "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
+             "launchTemplate", "launchConfig", "postLaunch", "lastDrill",
+             "ladder", "verified", "backup", "anomaly")
 LABELS = {"preflight": "Preflight", "agent": "DRS agent", "replication": "Replication", "tag": "Fencing tag",
           "record": "Host record", "launchTemplate": "Launch template", "launchConfig": "Launch configuration",
-          "postLaunch": "Post-launch action", "lastDrill": "Last drill"}
+          "postLaunch": "Post-launch action", "lastDrill": "Last drill",
+          "ladder": "Locked snapshots", "verified": "Verified restore point", "backup": "Backup restore test",
+          "anomaly": "Anomaly"}
 # onboard.sh step that establishes each check (5 = only after onboarding finished)
 _STEP = {"preflight": 1, "agent": 2, "replication": 5, "tag": 3, "record": 3,
-         "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5}
+         "launchTemplate": 4, "launchConfig": 4, "postLaunch": 4, "lastDrill": 5,
+         "ladder": 5, "verified": 5, "backup": 5, "anomaly": 5}
 # while failed over, these describe the old direction and are expected to differ
 _NA_FAILED_OVER = ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill")
 # A lab drill takes about 28 minutes: DRS conversion ~15, boot ~5, trigger and reboot ~5, attach ~2.5 (L-29).
@@ -27,6 +32,10 @@ POSTLAUNCH_WAIT_MINUTES = 30  # DRS normally starts the post-launch action withi
 ACTION_NAME = "FSxN attach LUNs"
 TAG_KEY = "drs-fsxn:host"
 LAG_WARN_SECONDS = 300
+# #180 restore points: defaults when the status page configuration does not set them
+LADDER_STALE_HOURS = 2      # newest locked snapshot older than this: the ladder has stopped
+VERIFIED_WARN_HOURS = 48    # the verified restore point's lock runs out within this: drill again
+BACKUP_TEST_MAX_AGE_DAYS = 30
 # DRS replication states that are expected work after onboarding or a rescan: shown as in progress, not a warning.
 SYNC_PHASE = {"INITIAL_SYNC": "transferring data", "BACKLOG": "transferring the backlog",
               "CREATING_SNAPSHOT": "creating snapshot", "RESCAN": "rescanning", "INITIATING": "starting replication"}
@@ -350,6 +359,108 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
 
 
+# ------------------------------------------------------------------ restore points (#180)
+def _no_ladder(rec):
+    """Hosts without locked restore points: no record, or snapshotSelection=latest (plain snapshots)."""
+    if not rec:
+        return _c("ladder", "na", "no host record")
+    if rec.get("snapshotSelection") == "latest":
+        return _c("ladder", "na", "snapshotSelection=latest: no locked restore points")
+    return None
+
+
+def _ladder(rec, volumes, snapshots, cfg, now, fix):
+    skip = _no_ladder(rec)
+    if skip:
+        return skip
+    if not volumes:
+        return _c("ladder", "na", "no LUN mapped to the host")
+    if snapshots is None or any(snapshots.get(v) is None for v in volumes):
+        return _c("ladder", "unknown", "could not read the snapshots")
+    stale_h = float(cfg.get("ladderStaleHours", LADDER_STALE_HOURS))
+    none, stale, ages = [], [], []
+    for vol in volumes:
+        locked = [_time(s.get("create_time")) for s in snapshots[vol]
+                  if isinstance(s, dict) and (_time(s.get("snaplock_expiry_time")) or now) > now and _time(s.get("create_time"))]
+        if not locked:
+            none.append(vol)
+            continue
+        age = (now - max(locked)).total_seconds()
+        ages.append(age)
+        if age > stale_h * 3600:
+            stale.append(f"{vol} ({_age(age)} ago)")
+    if none:
+        return _c("ladder", "crit", f"no locked snapshot on {', '.join(none)}: nothing to restore from if a LUN is "
+                                    "damaged", fix["onboard"])
+    if stale:
+        return _c("ladder", "warn", f"newest locked snapshot older than {stale_h:g} h on {', '.join(stale)}: the "
+                                    "snapshot ladder has stopped", fix["onboard"])
+    return _c("ladder", "pass", f"newest locked snapshot {_age(max(ages))} ago or less on {len(volumes)} "
+                                f"volume{'s' if len(volumes) != 1 else ''}")
+
+
+def _verified(rec, cfg, now, fix):
+    if not rec:
+        return _c("verified", "na", "no host record")
+    if rec.get("snapshotSelection") == "latest":
+        return _c("verified", "na", "snapshotSelection=latest: no locked restore points")
+    lvg = rec.get("lastVerifiedGood")
+    if not isinstance(lvg, dict) or not lvg.get("snapshot"):
+        return _c("verified", "untested", "no drill has verified a locked restore point yet", fix["drill"])
+    until = _time(lvg.get("lockUntil"))
+    snap = lvg["snapshot"]
+    verified = _time(lvg.get("verifiedAt"))
+    when = f", verified {_age((now - verified).total_seconds())} ago" if verified else ""
+    if until is None:
+        return _c("verified", "crit", f"{snap}: lock time unreadable ({lvg.get('lockUntil')!r})", fix["drill"])
+    left = (until - now).total_seconds()
+    if left <= 0:
+        return _c("verified", "crit", f"{snap}: lock ran out {_age(-left)} ago{when}; drill again to verify a "
+                                      "locked restore point", fix["drill"])
+    if left < float(cfg.get("verifiedWarnHours", VERIFIED_WARN_HOURS)) * 3600:
+        return _c("verified", "warn", f"{snap}: lock runs out in {_age(left)}{when}; drill again to renew it", fix["drill"])
+    return _c("verified", "pass", f"{snap}{when}, locked for another {_age(left)}")
+
+
+def _backup(volumes, tests, cfg, now, fix):
+    if tests is None:
+        return _c("backup", "unknown", "could not read the backup restore test records")
+    have = {v: tests.get(v) for v in volumes or [] if tests.get(v) is not None}
+    if not have:
+        return _c("backup", "na", "no AWS Backup restore test recorded (optional backup module)")
+    max_days = float(cfg.get("backupTestMaxAgeDays", BACKUP_TEST_MAX_AGE_DAYS))
+    problems, ages = [], []
+    for vol in volumes:
+        t = have.get(vol)
+        if t is None:
+            problems.append(f"{vol}: never tested")
+            continue
+        at = _time(t.get("restoredAt")) if isinstance(t, dict) else None
+        if at is None:
+            problems.append(f"{vol}: unreadable record")
+        elif t.get("result") != "pass":
+            problems.append(f"{vol}: last test failed ({t.get('reason') or t.get('result')})")
+        elif (now - at).total_seconds() > max_days * 86400:
+            problems.append(f"{vol}: last test {_age((now - at).total_seconds())} ago (limit {max_days:g} d)")
+        else:
+            ages.append((now - at).total_seconds())
+    if problems:
+        return _c("backup", "warn", "; ".join(problems), fix["backup"])
+    return _c("backup", "pass", f"restored and checked {_age(max(ages))} ago or less")
+
+
+def _anomaly(rec):
+    if not rec:
+        return _c("anomaly", "na", "no host record")
+    a = rec.get("anomaly")
+    if not a:
+        return _c("anomaly", "pass", "none")
+    a = a if isinstance(a, dict) else {}
+    return _c("anomaly", "crit", f"anomaly since {a.get('since') or '?'}: {a.get('reason') or 'no reason recorded'}; "
+                                 "drills and restores pick a snapshot from before it",
+              "check the host, then clear it with the Lambda action clear_anomaly")
+
+
 # ------------------------------------------------------------------ evaluate
 def evaluate(inp, cfg, now):
     host = str(inp.get("host") or "?").upper()
@@ -368,7 +479,8 @@ def evaluate(inp, cfg, now):
     fix = {"configure": f"{env} scripts/configure-drs.sh", "install": f"{env} scripts/install-drs-agent.sh {iid} {host}",
            "drill": f"{env} scripts/drs-test.sh drill",
            "onboard": f"scripts/onboard.sh --instance-id {iid} --hostname {host} --iqn {(rec or {}).get('iqn') or '<iqn>'}",
-           "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}"}
+           "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}",
+           "backup": "scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes"}
 
     builders = {
         "preflight": lambda: _preflight(prog),
@@ -381,6 +493,10 @@ def evaluate(inp, cfg, now):
         "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
         "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix, syncing=any(
             c["id"] == "replication" and c["status"] == "running" for c in checks)),
+        "ladder": lambda: _ladder(rec, inp.get("volumes"), inp.get("snapshots"), cfg, now, fix),
+        "verified": lambda: _verified(rec, cfg, now, fix),
+        "backup": lambda: _backup(inp.get("volumes"), inp.get("backupTests"), cfg, now, fix),
+        "anomaly": lambda: _anomaly(rec),
     }
     # A running record (live or stale) means later steps have not run: pending, not failures.
     running = bool(prog and prog.get("status") == "running")

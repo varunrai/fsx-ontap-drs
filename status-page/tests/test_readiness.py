@@ -66,10 +66,28 @@ def progress(status="done", step=4, updated=dt.timedelta(minutes=1), pf="pass"):
                           "checks": [["fsx_multi_az", "PASS", "MULTI_AZ_1"]]}}
 
 
+def locked_snap(name, age, lock=dt.timedelta(days=2)):
+    """An ONTAP snapshot record as the collector reads it: created `age` ago, locked for `lock` from now."""
+    return {"name": name, "create_time": iso(age), "snaplock_expiry_time": iso(-lock) if lock is not None else None}
+
+
+def backup_test(days_ago=2, result="pass", reason=None):
+    rec = {"recoveryPoint": "arn:aws:backup:ap-southeast-1:123456789012:recovery-point:rp-1",
+           "restoredAt": iso(dt.timedelta(days=days_ago)), "seconds": 900, "result": result}
+    if reason:
+        rec["reason"] = reason
+    return rec
+
+
 def ready_inputs():
     return {
         "host": "APP01", "drState": "protected", "progress": progress(),
-        "record": {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC},
+        "record": {"hostname": "APP01", "iqn": "iqn.1991-05.com.microsoft:app01", "instanceId": SRC,
+                   "lastVerifiedGood": {"snapshot": "drsfsxn_ladder.1", "createTime": iso(dt.timedelta(days=3, hours=1)),
+                                        "verifiedAt": iso(dt.timedelta(days=3)), "lockUntil": iso(-dt.timedelta(days=4))}},
+        "volumes": ["app01_data"],
+        "snapshots": {"app01_data": [locked_snap("drsfsxn_ladder.2", dt.timedelta(minutes=20))]},
+        "backupTests": {"app01_data": backup_test(2)},
         "sourceServer": {"sourceServerID": SID, "replicationDirection": "FAILOVER",
                          "sourceProperties": {"identificationHints": {"awsInstanceID": SRC}},
                          "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS", "lagDuration": "PT4S",
@@ -137,7 +155,7 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(res["state"], "ready")
         self.assertEqual([c["id"] for c in res["checks"]], list(readiness.CHECK_IDS))
         self.assertEqual({c["status"] for c in res["checks"]}, {"pass"}, res["checks"])
-        self.assertEqual(len(readiness.CHECK_IDS), 9)
+        self.assertEqual(len(readiness.CHECK_IDS), 13)
         self.assertTrue(all(c["label"] == readiness.LABELS[c["id"]] for c in res["checks"]))
 
     def test_two_disks_crit(self):
@@ -504,6 +522,154 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(c["status"], "pending")
         self.assertIn("no progress record", c["text"])
         self.assertEqual(run(inp)["state"], "ready")
+
+
+class RestorePointChecksTest(unittest.TestCase):
+    """#180/#186: the locked snapshot ladder, the verified restore point, the AWS Backup restore test, an anomaly."""
+
+    # ---- ladder
+    def test_ladder_passes_with_a_recent_locked_snapshot_on_every_volume(self):
+        c = check(run(), "ladder")
+        self.assertEqual(c["status"], "pass")
+        self.assertIn("20 min", c["text"])
+
+    def test_ladder_older_than_the_stale_limit_warns(self):
+        inp = ready_inputs()
+        inp["snapshots"]["app01_data"] = [locked_snap("drsfsxn_ladder.2", dt.timedelta(hours=3))]
+        res = run(inp)
+        self.assertEqual(check(res, "ladder")["status"], "warn")
+        self.assertIn("app01_data", check(res, "ladder")["text"])
+        self.assertEqual(res["state"], "warn")
+        self.assertEqual(check(run(inp, {**CFG, "ladderStaleHours": 4}), "ladder")["status"], "pass")
+
+    def test_a_volume_without_a_running_lock_is_critical(self):
+        inp = ready_inputs()
+        inp["volumes"] = ["app01_data", "app01_log"]
+        inp["snapshots"]["app01_log"] = [locked_snap("drsfsxn_ladder.1", dt.timedelta(minutes=5), lock=-dt.timedelta(hours=1)),
+                                         locked_snap("hourly.1", dt.timedelta(minutes=5), lock=None)]
+        res = run(inp)
+        c = check(res, "ladder")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("app01_log", c["text"])
+        self.assertNotIn("app01_data", c["text"])
+        self.assertIn("onboard.sh", c["fix"])
+        self.assertEqual(res["state"], "drift")
+
+    def test_ladder_unread_volume_is_unknown_not_crit(self):
+        inp = ready_inputs()
+        inp["snapshots"] = {"app01_data": None}
+        self.assertEqual(check(run(inp), "ladder")["status"], "unknown")
+        inp["snapshots"] = None
+        self.assertEqual(check(run(inp), "ladder")["status"], "unknown")
+
+    def test_ladder_and_verified_are_na_with_selection_latest(self):
+        inp = ready_inputs()
+        inp["record"]["snapshotSelection"] = "latest"
+        inp["snapshots"] = {"app01_data": []}
+        inp["record"].pop("lastVerifiedGood")
+        res = run(inp)
+        self.assertEqual((check(res, "ladder")["status"], check(res, "verified")["status"]), ("na", "na"))
+        self.assertEqual(res["state"], "ready")
+
+    def test_no_mapped_lun_makes_the_ladder_na(self):
+        inp = ready_inputs()
+        inp["volumes"], inp["snapshots"] = [], {}
+        self.assertEqual(check(run(inp), "ladder")["status"], "na")
+
+    # ---- verified
+    def test_verified_passes_with_more_than_the_warn_window_left(self):
+        c = check(run(), "verified")
+        self.assertEqual(c["status"], "pass")
+        self.assertIn("drsfsxn_ladder.1", c["text"])
+
+    def test_verified_lock_running_out_warns(self):
+        inp = ready_inputs()
+        inp["record"]["lastVerifiedGood"]["lockUntil"] = iso(-dt.timedelta(hours=24))
+        self.assertEqual(check(run(inp), "verified")["status"], "warn")
+        self.assertEqual(check(run(inp, {**CFG, "verifiedWarnHours": 1}), "verified")["status"], "pass")
+
+    def test_verified_lock_expired_is_critical(self):
+        inp = ready_inputs()
+        inp["record"]["lastVerifiedGood"]["lockUntil"] = iso(dt.timedelta(hours=1))
+        res = run(inp)
+        self.assertEqual(check(res, "verified")["status"], "crit")
+        self.assertIn("drs-test.sh drill", check(res, "verified")["fix"])
+        self.assertEqual(res["state"], "drift")
+
+    def test_verified_unreadable_lock_time_is_critical(self):
+        inp = ready_inputs()
+        inp["record"]["lastVerifiedGood"]["lockUntil"] = "soon"
+        self.assertEqual(check(run(inp), "verified")["status"], "crit")
+
+    def test_no_verified_restore_point_yet_is_untested(self):
+        inp = ready_inputs()
+        inp["record"].pop("lastVerifiedGood")
+        res = run(inp)
+        self.assertEqual(check(res, "verified")["status"], "untested")
+        self.assertEqual(res["state"], "untested")
+
+    # ---- backup
+    def test_backup_is_na_without_a_recorded_restore_test(self):
+        inp = ready_inputs()
+        inp["backupTests"] = {}
+        res = run(inp)
+        self.assertEqual(check(res, "backup")["status"], "na")
+        self.assertEqual(res["state"], "ready")
+
+    def test_backup_recent_pass(self):
+        inp = ready_inputs()
+        inp["backupTests"] = {"app01_data": backup_test(2)}
+        self.assertEqual(check(run(inp), "backup")["status"], "pass")
+
+    def test_backup_failed_or_old_or_partial_warns(self):
+        cases = {"failed": {"app01_data": backup_test(1, "fail", "LUN sizes differ")},
+                 "old": {"app01_data": backup_test(31)},
+                 "bad record": {"app01_data": "not a record"}}
+        for name, tests in cases.items():
+            inp = ready_inputs()
+            inp["backupTests"] = tests
+            c = check(run(inp), "backup")
+            self.assertEqual(c["status"], "warn", name)
+            self.assertIn("backup-restore-test.sh", c["fix"], name)
+        self.assertIn("LUN sizes differ", check(run({**ready_inputs(), "backupTests": cases["failed"]}), "backup")["text"])
+        inp = ready_inputs()
+        inp["volumes"] = ["app01_data", "app01_log"]
+        inp["snapshots"]["app01_log"] = inp["snapshots"]["app01_data"]
+        inp["backupTests"] = {"app01_data": backup_test(1)}
+        c = check(run(inp), "backup")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("app01_log", c["text"])
+
+    def test_backup_unreadable_is_unknown(self):
+        inp = ready_inputs()
+        inp["backupTests"] = None
+        self.assertEqual(check(run(inp), "backup")["status"], "unknown")
+
+    # ---- anomaly
+    def test_anomaly_on_the_record_is_critical(self):
+        inp = ready_inputs()
+        inp["record"]["anomaly"] = {"since": iso(dt.timedelta(hours=2)), "reason": "snapshot growth 8x"}
+        res = run(inp)
+        c = check(res, "anomaly")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("snapshot growth 8x", c["text"])
+        self.assertEqual(res["state"], "drift")
+        self.assertEqual(check(run(), "anomaly")["status"], "pass")
+
+    # ---- shared
+    def test_new_checks_wait_for_onboarding_to_finish(self):
+        inp = ready_inputs()
+        inp["progress"] = progress(status="running", step=4)
+        res = run(inp)
+        for cid in ("ladder", "verified", "backup", "anomaly"):
+            self.assertEqual(check(res, cid)["status"], "pending", cid)
+
+    def test_no_host_record_makes_them_na(self):
+        inp = ready_inputs()
+        inp["record"] = None
+        res = run(inp)
+        for cid in ("ladder", "verified", "anomaly"):
+            self.assertEqual(check(res, cid)["status"], "na", cid)
 
 
 if __name__ == "__main__":
