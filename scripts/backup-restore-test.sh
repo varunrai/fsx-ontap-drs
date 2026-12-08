@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# backup-restore-test.sh: prove the AWS Backup copy of a protected FSx volume restores (#180).
+#   newest COMPLETED recovery point in the vault -> restore to a scratch volume drsfsxn_rt_<epoch> on the same SVM
+#   -> compare its LUNs (names, sizes) with the production volume -> delete the scratch volume
+#   -> record <prefix>/backup/<volume name> = {recoveryPoint, restoredAt, seconds, result} for the status page.
+usage() {
+  cat <<'EOF'
+Usage: backup-restore-test.sh --volume-id fsvol-... --yes [--vault NAME] [--role-arn ARN]
+
+Restores the newest completed recovery point of the volume to a new scratch volume drsfsxn_rt_<epoch> on the same
+storage virtual machine, checks that it has the same LUNs with the same sizes, deletes the scratch volume (only a
+volume named drsfsxn_rt_*), and records the result in SSM <prefix>/backup/<volume name>. Production is not touched.
+
+  --volume-id ID   protected FSx volume (fsvol-...)
+  --vault NAME     backup vault (default: Terraform output backup_vault_name)
+  --role-arn ARN   IAM role for the restore (default: Terraform output backup_restore_role_arn)
+  --yes            run it (it creates and deletes a volume and takes as long as the restore, often 10-60 minutes)
+
+The same steps restore a recovery point for real: see the lab guide, "Restore from the AWS Backup copy".
+Terraform outputs are read from TF_DIR (default examples/lab; existing servers: TF_DIR=examples/existing).
+EOF
+}
+bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+[[ $# -gt 0 ]] || { usage >&2; exit 2; }
+
+VOL_ID="" VAULT="" ROLE="" YES=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --yes) YES=true; shift; continue ;;
+    --volume-id|--vault|--role-arn|--region) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
+    *) bad "unknown argument '$1'" ;;
+  esac
+  case "$1" in
+    --volume-id) VOL_ID="$2" ;; --vault) VAULT="$2" ;; --role-arn) ROLE="$2" ;; --region) REGION="$2" ;;
+  esac
+  shift 2
+done
+[[ "$VOL_ID" =~ ^fsvol-[0-9a-f]{17}$ ]] || bad "invalid or missing --volume-id '$VOL_ID'"
+[[ -z "$VAULT" || "$VAULT" =~ ^[A-Za-z0-9_.-]{2,50}$ ]] || bad "invalid --vault '$VAULT'"
+[[ -z "$ROLE" || "$ROLE" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] || bad "invalid --role-arn '$ROLE'"
+$YES || bad "pass --yes to run the restore test"
+
+. "$(dirname "$0")/common.sh"
+require_region
+VAULT="${VAULT:-$(tf_out_opt backup_vault_name)}"
+ROLE="${ROLE:-$(tf_out_opt backup_restore_role_arn)}"
+missing=""
+for v in FN PREFIX VAULT ROLE; do [[ -n "${!v}" && "${!v}" != null ]] || missing+=" $v"; done
+[[ -z "$missing" ]] || die "unresolved:$missing (pass --vault/--role-arn, or set TF_DIR to a deployment with enable_backup)"
+
+SLEEP="${BACKUP_RT_SLEEP:-30}" TIMEOUT="${BACKUP_RT_TIMEOUT:-7200}"
+volume_json() { aws fsx describe-volumes --volume-ids "$1" --output json | jq -c --arg id "$1" '.Volumes[] | select(.VolumeId == $id)'; }
+luns_of() { # luns_of <ONTAP volume uuid> -> sorted [[path inside the volume, size]]
+  invoke_lambda "$(jq -cn --arg u "$1" '{action: "ontap_get", path: "/storage/luns",
+    params: {"location.volume.uuid": $u, fields: "name,space.size"}}')" \
+    | jq -c '[.records[]? | [(.name | sub("^/vol/[^/]+"; "")), .space.size]] | sort'
+}
+
+PROD="$(volume_json "$VOL_ID")"; [[ -n "$PROD" ]] || die "volume $VOL_ID not found"
+NAME="$(jq -r '.Name' <<<"$PROD")" ARN="$(jq -r '.ResourceARN' <<<"$PROD")"
+PROD_UUID="$(jq -r '.OntapConfiguration.UUID' <<<"$PROD")"
+[[ "$NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "unexpected volume name '$NAME'"
+RP="" RESULT=fail REASON="" SECONDS_TAKEN=0 STARTED="$(date -u +%s)"
+
+RECORDED=false SCRATCH_ID="" SCRATCH_OK=false DELETED=false ERR_LINE=""
+record() {
+  local v
+  RECORDED=true
+  v="$(jq -cn --arg rp "$RP" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson s "$SECONDS_TAKEN" --arg r "$RESULT" \
+    --arg why "$REASON" '{recoveryPoint: $rp, restoredAt: $at, seconds: $s, result: $r} + (if $why == "" then {} else {reason: $why} end)')"
+  aws ssm put-parameter --name "$PREFIX/backup/$NAME" --type String --overwrite --value "$v" >/dev/null \
+    || log "WARNING: could not record the result in $PREFIX/backup/$NAME"
+  echo "result: $v"
+}
+finish() { record; [[ "$RESULT" == pass ]]; exit $?; }
+# delete_scratch: delete the restored volume, only once and only after it was checked to be our drsfsxn_rt_* volume
+delete_scratch() {
+  { $SCRATCH_OK && ! $DELETED; } || return 0
+  DELETED=true
+  if aws fsx delete-volume --volume-id "$SCRATCH_ID" --ontap-configuration SkipFinalBackup=true >/dev/null; then
+    log "deleting scratch volume $SCRATCH_ID ($SCRATCH)"
+  else
+    RESULT=fail; REASON="${REASON:+$REASON; }could not delete scratch volume $SCRATCH_ID; delete it by hand"
+  fi
+}
+# Any error that ends the script early (set -e, die) still cleans up and records a fail, so the status page never keeps
+# showing an older result.
+trap 'ERR_LINE=$LINENO' ERR
+on_exit() {
+  local rc=$?
+  $RECORDED && return
+  RESULT=fail REASON="${REASON:-unexpected error (exit $rc${ERR_LINE:+, line $ERR_LINE}); see the output above}"
+  delete_scratch
+  record
+  exit 1
+}
+trap on_exit EXIT
+
+RP="$(aws backup list-recovery-points-by-resource --resource-arn "$ARN" --output json | jq -r --arg v "$VAULT" '
+  [.RecoveryPoints[]? | select(.Status == "COMPLETED" and .BackupVaultName == $v)] | sort_by(.CreationDate) | last
+  | .RecoveryPointArn // empty')"
+if [[ -z "$RP" ]]; then REASON="no completed recovery point of $NAME in $VAULT"; log "$REASON"; finish; fi
+log "restoring $RP"
+
+SCRATCH="drsfsxn_rt_$(date -u +%s)"
+META="$(aws backup get-recovery-point-restore-metadata --backup-vault-name "$VAULT" --recovery-point-arn "$RP" --output json \
+  | jq -c --arg n "$SCRATCH" '.RestoreMetadata | .Name = $n
+      | if (.OntapConfiguration | type) == "string"
+        then .OntapConfiguration |= ((try fromjson catch null) as $o | if $o then ($o + {JunctionPath: ("/" + $n)} | tojson) else . end)
+        else . end')"
+JOB="$(aws backup start-restore-job --recovery-point-arn "$RP" --iam-role-arn "$ROLE" --resource-type FSx \
+  --metadata "$META" --output json | jq -r '.RestoreJobId')"
+[[ -n "$JOB" && "$JOB" != null ]] || { REASON="start-restore-job returned no job id"; finish; }
+
+job="" status="" errs=0
+while :; do
+  if ! job="$(aws backup describe-restore-job --restore-job-id "$JOB" --output json)"; then
+    errs=$((errs + 1))   # a throttle or a network error: try again, give up after 5 in a row
+    (( errs < 5 )) || { REASON="describe-restore-job $JOB failed $errs times; check the job and delete its volume"; finish; }
+    sleep "$SLEEP"; continue
+  fi
+  errs=0
+  status="$(jq -r '.Status' <<<"$job")"
+  case "$status" in COMPLETED|FAILED|ABORTED) break ;; esac
+  (( $(date -u +%s) - STARTED > TIMEOUT )) && { REASON="restore job $JOB still $status after ${TIMEOUT}s; check it and delete its volume"; finish; }
+  sleep "$SLEEP"
+done
+SECONDS_TAKEN=$(( $(date -u +%s) - STARTED ))
+[[ "$status" == COMPLETED ]] || { REASON="restore job $JOB $status: $(jq -r '.StatusMessage // ""' <<<"$job")"; finish; }
+
+SCRATCH_ID="$(jq -r '.CreatedResourceArn // ""' <<<"$job")"; SCRATCH_ID="${SCRATCH_ID##*/}"
+RESTORED="$( [[ "$SCRATCH_ID" =~ ^fsvol-[0-9a-f]{17}$ ]] && volume_json "$SCRATCH_ID" || true)"
+if [[ "$(jq -r '.Name // ""' <<<"$RESTORED")" != drsfsxn_rt_* ]]; then
+  REASON="restored resource '$SCRATCH_ID' is not a drsfsxn_rt_* volume; not deleting it, check it by hand"; finish
+fi
+SCRATCH="$(jq -r '.Name' <<<"$RESTORED")" SCRATCH_OK=true
+
+if want="$(luns_of "$PROD_UUID")" && got="$(luns_of "$(jq -r '.OntapConfiguration.UUID' <<<"$RESTORED")")"; then
+  if [[ "$want" != "[]" && "$want" == "$got" ]]; then RESULT=pass
+  else REASON="LUNs differ: production $want, restored $got"; fi
+else
+  REASON="could not read the LUNs through the orchestrator Lambda"
+fi
+
+delete_scratch
+finish

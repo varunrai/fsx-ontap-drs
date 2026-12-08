@@ -49,6 +49,11 @@ def ontap_body(st, path, params):
             if path.startswith("/storage/volumes/vu-2") and len(locks) > 1:
                 st["snap_locks"] = locks[1:]  # the next check sees the next value
         return {"records": [rec]}
+    if path == "/storage/luns":
+        lun = {"name": "/vol/app01_data/lun0", "space": {"size": 10737418240}}
+        if params.get("location.volume.uuid") == "vu-rt":
+            return {"records": st.get("rt_luns", [{"name": "/vol/drsfsxn_rt_x/lun0", "space": {"size": 10737418240}}])}
+        return {"records": [lun] if params.get("location.volume.uuid") == "vu-1" else []}
     if "interfaces" in path:
         return {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
     raise AssertionError(f"unexpected ONTAP GET {path}")
@@ -86,6 +91,9 @@ def main(argv):
     rc = 0
 
     err = st.get("errors", {}).get(f"{svc} {op}")
+    once = st.get("errors_once", {})  # "svc op" -> error for the next call only
+    if not err and once.get(f"{svc} {op}"):
+        err = once.pop(f"{svc} {op}")
     if err:
         print(f"An error occurred ({err})", file=sys.stderr)
         rc = 254
@@ -94,13 +102,43 @@ def main(argv):
     elif (svc, op) == ("fsx", "describe-file-systems"):
         out(st["deploy"])
     elif (svc, op) == ("fsx", "describe-volumes"):
+        if st.get("fsx_describe_err"):
+            print(f"An error occurred ({st['fsx_describe_err']})", file=sys.stderr); sys.exit(254)
         tagged = st.setdefault("protect_tagged", [])
         arn = "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/"
-        vols = [("fsvol-0aaaaaaaaaaaaaaa1", "app01_data"), ("fsvol-0aaaaaaaaaaaaaaa2", "app01_log"),
-                ("fsvol-0aaaaaaaaaaaaaaa9", "other_data")]
+        vols = [("fsvol-0aaaaaaaaaaaaaaa1", "app01_data", "vu-1"), ("fsvol-0aaaaaaaaaaaaaaa2", "app01_log", "vu-2"),
+                ("fsvol-0aaaaaaaaaaaaaaa9", "other_data", "vu-9")] + [tuple(r) for r in st.get("restored", [])]
+        vols = [v for v in vols if v[0] not in st.get("deleted_vols", [])]
         out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
+                          "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": "svm-0aaaaaaaaaaaaaaaa"},
                           "Tags": [{"Key": "drs-fsxn:protect", "Value": "true"}] if i in tagged else []}
-                         for i, n in vols]})
+                         for i, n, u in vols]})
+    elif (svc, op) == ("fsx", "delete-volume"):
+        st.setdefault("deleted_vols", []).append(opt(a, "--volume-id"))
+        out({"VolumeId": opt(a, "--volume-id"), "Lifecycle": "DELETING"})
+    elif (svc, op) == ("backup", "list-recovery-points-by-resource"):
+        out({"RecoveryPoints": st.get("recovery_points", [
+            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-old", "Status": "COMPLETED",
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T00:00:00Z"},
+            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-new", "Status": "COMPLETED",
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T06:00:00Z"},
+            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-other", "Status": "COMPLETED",
+             "BackupVaultName": "someone-elses", "CreationDate": "2026-12-08T09:00:00Z"},
+            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-running", "Status": "RUNNING",
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T08:00:00Z"}])})
+    elif (svc, op) == ("backup", "get-recovery-point-restore-metadata"):
+        out({"RestoreMetadata": {"Name": "app01_data",
+                                 "OntapConfiguration": json.dumps({"JunctionPath": "/app01_data", "SizeInMegabytes": 20480})}})
+    elif (svc, op) == ("backup", "start-restore-job"):
+        meta = json.loads(opt(a, "--metadata"))
+        st["restore_meta"] = meta
+        st["restored"] = [["fsvol-0bbbbbbbbbbbbbbb1", st.get("restored_name") or meta["Name"], "vu-rt"]]
+        out({"RestoreJobId": "rj-1"})
+    elif (svc, op) == ("backup", "describe-restore-job"):
+        status = st.get("restore_status", "COMPLETED")
+        out({"RestoreJobId": "rj-1", "Status": status,
+             **({"CreatedResourceArn": "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0bbbbbbbbbbbbbbb1"}
+                if status == "COMPLETED" else {})})
     elif (svc, op) == ("fsx", "tag-resource"):
         st.setdefault("protect_tagged", []).append(opt(a, "--resource-arn").rsplit("/", 1)[-1])
         out({})

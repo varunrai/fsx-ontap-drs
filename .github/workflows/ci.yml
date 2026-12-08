@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [modules/orchestrator, examples/lab, examples/existing]
+        dir: [modules/orchestrator, modules/backup, examples/lab, examples/existing]
     steps:
       - uses: actions/checkout@v4.2.2
       - uses: hashicorp/setup-terraform@v3.1.2

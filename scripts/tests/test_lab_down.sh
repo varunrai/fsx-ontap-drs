@@ -293,6 +293,30 @@ r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-re
 reset "$(jq -c '.no_lambda=true' <<<"$FULL")"; run lab-down.sh --yes
 grep -q 'ladder may still be attached' "$T/out" && grep -q 'snapshot-policy none' "$T/out" \
   && ok "missing Lambda: says the ladder may still be attached and how to detach it" || bad "missing lambda note"
+# #186: an air-gapped backup vault cannot be deleted before its minimum retention; destroy must still succeed
+AG='module.backup[0].aws_backup_logically_air_gapped_vault.this[0]'
+reset "$FULL"; EXTRA_ENV="FAKE_TF_STATE_EXTRA=$AG" run lab-down.sh --yes
+r=$(line_of "state rm .*aws_backup_logically_air_gapped_vault"); d=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$r" && -n "$d" ]] && (( r < d )) && grep -q 'air-gapped' "$T/out" && grep -q 'minimum retention' "$T/out" \
+  && ok "air-gapped vault left out of destroy, named with why" || bad "air-gapped vault (rc=$RC r=$r d=$d)"
+reset "$FULL"; run lab-down.sh --yes
+! grep -q 'state rm' "$LOG" && ok "no air-gapped vault: no state rm" || bad "state rm without vault"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
+
+# #186: scratch volumes drsfsxn_rt_* left by backup-restore-test.sh block the SVM delete; delete them before destroy
+RT="$(jq -c '.restored=[["fsvol-0ccccccccccccccc1","drsfsxn_rt_1700000000","vu-r"]]' <<<"$FULL")"
+reset "$RT"; run lab-down.sh --yes
+v=$(line_of '^fsx delete-volume --volume-id fsvol-0ccccccccccccccc1'); f=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$v" && -n "$f" ]] && (( v < f )) && [[ $(grep -c '^fsx delete-volume' "$LOG") -eq 1 ]] \
+  && grep -q 'SkipFinalBackup=true' "$LOG" && grep -q 'file-system-id.*fs-0aaaaaaaaaaaaaaaa' "$LOG" \
+  && ok "scratch drsfsxn_rt_* volume deleted (only it) before terraform destroy" || bad "scratch volume (rc=$RC v=$v f=$f)"
+reset "$FULL"; run lab-down.sh --yes
+! grep -q '^fsx delete-volume' "$LOG" && grep -q '^fsx describe-volumes' "$LOG" \
+  && ok "no scratch volume: describe only, nothing deleted" || bad "no scratch volume"
+reset "$(jq -c '.fsx_describe_err="AccessDenied"' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -ne 0 ]] && grep -q 'FAILED: .*scratch' "$T/out" && ! grep -q '^fsx delete-volume' "$LOG" \
+  && ok "scratch volume lookup error: reported FAILED, nothing deleted" || bad "scratch lookup error (rc=$RC)"
+reset "$FULL"; run lab-down.sh --dry-run
+grep -q 'drsfsxn_rt_' "$T/out" && ok "dry-run lists the scratch volume step" || bad "dry-run scratch step"
 exit $fail

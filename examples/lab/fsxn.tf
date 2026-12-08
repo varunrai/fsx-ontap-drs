@@ -59,6 +59,15 @@ resource "aws_fsx_ontap_volume" "lab" {
   tiering_policy {
     name = "NONE"
   }
+  # #180: every lab volume belongs to a protected host; the AWS Backup plan (enable_backup) selects on this tag, and
+  # declaring it here keeps a re-apply from removing the tag onboard.sh sets.
+  tags = { "drs-fsxn:protect" = "true" }
+
+  lifecycle {
+    # #180: ensure_ladder moves the volume to the locked ladder policy (or "none" under a consistency group);
+    # a re-apply (lab-up resumes with apply) must not put "default" back and stop the restore points.
+    ignore_changes = [snapshot_policy]
+  }
 }
 
 locals {

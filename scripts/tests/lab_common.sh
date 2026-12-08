@@ -12,7 +12,8 @@ case "$sub" in
   destroy) [[ -n "${FAKE_TF_FAIL_ONCE:-}" && -e "$FAKE_TF_FAIL_ONCE" ]] && { rm -f "$FAKE_TF_FAIL_ONCE"; echo "Error: DependencyViolation" >&2; exit 1; }
            rm -f "$FAKE_TF_STATE"; exit 0 ;;
   state) [[ -n "${FAKE_TF_STATE_ERR:-}" ]] && { echo "$FAKE_TF_STATE_ERR" >&2; exit 1; }
-         [[ -e "$FAKE_TF_STATE" ]] && echo aws_vpc.lab; exit 0 ;;
+         [[ " $* " == *" rm "* ]] && exit 0
+         [[ -e "$FAKE_TF_STATE" ]] && { echo aws_vpc.lab; [[ -n "${FAKE_TF_STATE_EXTRA:-}" ]] && echo "$FAKE_TF_STATE_EXTRA"; }; exit 0 ;;
 esac
 [[ -e "$FAKE_TF_STATE" ]] || exit 1
 case "${@: -1}" in
@@ -20,6 +21,7 @@ case "${@: -1}" in
   vpc_id) printf vpc-0aaaaaaaaaaaaaaaa ;; source_instance_id) printf i-0123456789abcdef0 ;; source_hostname) printf APP01 ;;
   host_backends) [[ -n "${FAKE_TF_HOST_BACKENDS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_HOST_BACKENDS" ;;
   sources) one='{"APP01":"i-0123456789abcdef0"}'; printf '%s' "${FAKE_TF_SOURCES:-$one}" ;;
+  fsx_file_system_ids) fs='{"primary":"fs-0aaaaaaaaaaaaaaaa"}'; printf '%s' "${FAKE_TF_FSX_IDS:-$fs}" ;;
   *) exit 1 ;;
 esac
 STUB

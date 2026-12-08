@@ -10,6 +10,7 @@
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
 #   c) Lambda lab_cleanup (a consistency group blocks FSx volume deletion)
+#   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
 #   d) delete SSM parameters under <prefix>/host and <prefix>/disks
 #   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
 #      (replication ENIs draining) is polled (LAB_DOWN_POLLS x LAB_DOWN_SLEEP) before falling back to "retry later"
@@ -88,9 +89,11 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
+  echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems (Terraform output fsx_file_system_ids)"
   echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding (every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
-  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
+  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more); an air-gapped backup vault is"
+  echo "   left out of Terraform first (it cannot be deleted before its minimum retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs only if the region has no DRS source servers and no recovery instances"
   $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available only if the region has no DRS source servers and no recovery instances"
@@ -362,6 +365,31 @@ else
   done
 fi
 
+# c2) (#186) scratch volumes drsfsxn_rt_* that backup-restore-test.sh left (an interrupted run, a failed delete)
+#     block the SVM delete in terraform destroy. Only volumes with that name prefix on the lab's own file systems.
+FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null | jq -r '.[]' 2>/dev/null; } || true)"
+rt_vols() { # describe the lab file systems; RT_LIVE = scratch volumes not yet deleting, RT_ALL = every scratch volume
+  aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
+  [[ $ARC -eq 0 ]] || return 1
+  RT_ALL="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | .VolumeId' <<<"$AOUT")"
+  RT_LIVE="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | select(.Lifecycle != "DELETING") | .VolumeId' <<<"$AOUT")"
+}
+if [[ -z "$FSX_IDS" ]] || ! $CAN_AWS; then
+  skipped "c2) scratch volumes: no lab file system known"
+elif ! rt_vols; then
+  failed "c2) scratch volumes: fsx describe-volumes ($AERR)" c2
+elif [[ -z "$RT_ALL" ]]; then
+  ok "c2) no scratch volumes drsfsxn_rt_*"
+else
+  for v in $RT_LIVE; do
+    aws_try aws fsx delete-volume --volume-id "$v" --ontap-configuration SkipFinalBackup=true
+    step_result "c2) scratch volume" c2 "delete-volume $v (drsfsxn_rt_*, left by backup-restore-test.sh)" || true
+  done
+  n=0
+  while rt_vols && [[ -n "$RT_ALL" ]] && (( n < ${LAB_DOWN_POLLS:-30} )); do n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"; done
+  [[ $ARC -eq 0 && -z "$RT_ALL" ]] || failed "c2) scratch volumes still present: $(echo $RT_ALL) (a locked snapshot on one blocks its delete until the lock runs out)" c2
+fi
+
 # d) SSM parameters, only under the lab's own prefixes (one per file system)
 for dpfx in "${PREFIXES[@]}"; do
 if [[ -z "$dpfx" || "$dpfx" == "/" || ! "$dpfx" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
@@ -413,6 +441,16 @@ STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>"$err")" || trc=$?
 if [[ $trc -ne 0 ]] && ! grep -Eiq 'No state file' "$err"; then
   failed "terraform state list failed ($(tr '\n' ' ' <"$err")); not treating it as already destroyed" f
 elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
+  # #186: an air-gapped backup vault (opt-in backup_air_gapped) cannot be deleted while it holds recovery points
+  # younger than its minimum retention, so destroy would fail on it. Leave it out of Terraform and name it.
+  while IFS= read -r addr; do
+    [[ "$addr" == *aws_backup_logically_air_gapped_vault* ]] || continue
+    if terraform -chdir="$TF_DIR" state rm "$addr" >/dev/null 2>&1; then
+      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until their minimum retention ends; delete it then with aws backup delete-backup-vault. Until then a lab-up with backup_air_gapped and the same name_prefix fails (the vault name is taken): use another name_prefix"
+    else
+      failed "terraform state rm $addr failed; destroy may fail on the air-gapped vault" f
+    fi
+  done <<<"$STATE_LIST"
   if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy"
   elif [[ -n "$VPC" ]] && $CAN_AWS; then
     echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"

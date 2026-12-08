@@ -43,3 +43,20 @@ module "orchestrator" {
   status_ontap_host       = each.key == "primary" ? var.status_ontap_host : ""
   fsxn_file_system_id     = aws_fsx_ontap_file_system.lab[each.key].id
 }
+
+# #180: the independent copy (optional). Short retention and force_destroy keep the lab deletable; an air-gapped vault
+# is opt-in because it outlives lab-down by its minimum retention.
+module "backup" {
+  count  = var.enable_backup ? 1 : 0
+  source = "../../modules/backup"
+
+  name_prefix               = var.name_prefix
+  retention_days            = 1
+  force_destroy             = true
+  air_gapped                = var.backup_air_gapped
+  air_gapped_retention_days = 7
+  tags = merge(var.extra_tags, {
+    creator = var.creator_tag
+    project = "drs-fsxn-iscsi-dr"
+  })
+}

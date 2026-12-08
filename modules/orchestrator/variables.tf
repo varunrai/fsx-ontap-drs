@@ -108,9 +108,9 @@ variable "lock_max_hours" {
 }
 
 variable "verified_lock_hours" {
-  description = "A drill that passed extends the lock on the restore point it tested to this many hours (#180). Clipped to lock_max_hours; a lock is never shortened."
+  description = "A drill that passed extends the lock on the restore point it tested to this many hours (#180). Clipped to lock_max_hours; a lock is never shortened. Keep it longer than the drill cadence (status_drill_max_age_days), or the verified point loses its lock between drills and the sweep and the status page report it as critical."
   type        = number
-  default     = 168
+  default     = 840
   validation {
     condition     = var.verified_lock_hours >= 1 && var.verified_lock_hours <= 8760 && floor(var.verified_lock_hours) == var.verified_lock_hours
     error_message = "verified_lock_hours must be a whole number of hours between 1 and 8760."
@@ -229,6 +229,28 @@ variable "status_progress_stale_hours" {
   validation {
     condition     = var.status_progress_stale_hours > 0
     error_message = "status_progress_stale_hours must be greater than 0."
+  }
+}
+
+variable "status_ladder_stale_hours" {
+  description = "Readiness check (#180): a protected volume whose newest locked snapshot is older than this many hours is flagged (warn); none at all is crit."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.status_ladder_stale_hours > 0
+    error_message = "status_ladder_stale_hours must be greater than 0."
+  }
+}
+
+variable "status_backup_test_max_age_days" {
+  description = "Readiness check (#180): an AWS Backup restore test (scripts/backup-restore-test.sh) older than this many days is flagged (warn)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.status_backup_test_max_age_days > 0
+    error_message = "status_backup_test_max_age_days must be greater than 0."
   }
 }
 

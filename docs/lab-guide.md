@@ -158,6 +158,48 @@ aws ec2 start-instances --instance-ids <host instance>
 - A **volume** with a locked snapshot cannot be deleted at all until the lock runs out, which is what protects the
   restore points themselves.
 
+## Restore from the AWS Backup copy
+
+The locked snapshots live on the file system they protect. If the volume or the file system is lost, the copy in
+AWS Backup is what is left. The lab makes it only with `enable_backup = true`: a vault with one-day retention that
+Terraform can delete, plus a logically air-gapped vault with `backup_air_gapped = true`, which `lab-down.sh` leaves to
+expire (see [Tear it down](#tear-it-down)). The plan backs up every FSx volume tagged `drs-fsxn:protect=true`.
+The air-gapped vault stays for at least 7 days after `lab-down.sh`, so a new lab with `backup_air_gapped = true` and the
+same `name_prefix` fails until then (the vault name is taken): use another `name_prefix`. Its copy jobs most likely need
+the file system on a customer managed KMS key; the lab uses the AWS managed key, so check the copy jobs first.
+
+**Prove the copy restores** (production is not touched):
+
+```bash
+scripts/backup-restore-test.sh --volume-id fsvol-<id> --yes
+```
+
+It restores the newest completed recovery point of the volume to a new volume `drsfsxn_rt_<epoch>` on the same SVM,
+checks that it has the same LUNs with the same sizes, deletes it, and records the result in SSM
+`<prefix>/backup/<volume name>` for the status page. A restore takes 10 to 60 minutes. Exit 0 is pass, 1 is fail (the
+reason is printed and recorded), 2 is a usage error.
+If a run is interrupted, the scratch volume stays: delete it with
+`aws fsx delete-volume --volume-id <id> --ontap-configuration SkipFinalBackup=true`. `lab-down.sh` also deletes every
+`drsfsxn_rt_*` volume on the lab file systems before `terraform destroy`, because one left behind blocks the SVM delete.
+
+**Restore for real** (the volume is gone, or every snapshot on it is damaged). The same steps, without the delete:
+
+1. Stop the host.
+2. Pick the recovery point: `aws backup list-recovery-points-by-resource --resource-arn <volume ARN>`, or the vault
+   in the console.
+3. Restore it to a new volume on the same SVM: `aws backup get-recovery-point-restore-metadata` gives the metadata;
+   set a new volume `Name` and junction path in it, then run `aws backup start-restore-job --resource-type FSx` with
+   the `backup_restore_role_arn` output as the IAM role.
+4. Map each restored LUN to the host's igroup with the LUN id it had before (from the host's disk report or an
+   earlier `lun mapping show`), so Windows finds the same disks:
+
+   ```
+   lun mapping create -vserver <svm> -path /vol/<restored vol>/<lun> -igroup <host igroup> -lun-id <id>
+   ```
+5. Start the host and check its disks. If the host has a consistency group, recreate it with the new volume. Then
+   rerun `onboard.sh` for the host: the host record takes its volumes from the mapped LUNs, and the ladder goes onto
+   the new volume.
+
 ## Tear it down
 
 ```bash

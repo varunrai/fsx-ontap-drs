@@ -143,3 +143,13 @@ output "lock_max_hours" {
   description = "Longest snapshot lock in the lab (#180); lab-down.sh waits at most this long for a lock."
   value       = var.lock_max_hours
 }
+
+output "backup_vault_name" {
+  description = "Standard AWS Backup vault of the lab (null without enable_backup); scripts/backup-restore-test.sh reads it."
+  value       = var.enable_backup ? module.backup[0].vault_name : null
+}
+
+output "backup_restore_role_arn" {
+  description = "IAM role for AWS Backup restores (null without enable_backup)."
+  value       = var.enable_backup ? module.backup[0].restore_role_arn : null
+}

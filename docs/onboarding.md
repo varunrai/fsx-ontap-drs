@@ -23,7 +23,7 @@ fit and you should not continue.
 | 1 | Which workload runs on the server? | Crash consistency is all this gives ([G-18](validation/evidence.md#g-18)). If the workload needs application-consistent snapshots: **Stop**. Services that must restart after the LUNs attach are handled by the attach step ([G-06](validation/evidence.md#g-06)), so list them. |
 | 2 | How many servers, LUNs per server, LUNs per volume, total size? | Several volumes under one host need an ONTAP consistency group, or `preflight` fails. Boot-disk size sets the initial sync time (about 13 MB/s on a t3.large, [L-26](validation/evidence.md#l-26)). |
 | 3 | What are the RTO and RPO? | The first lab drills took about 28 minutes, mostly DRS conversion and Windows boot ([L-29](validation/evidence.md#l-29)), and a recovery runs the same steps. The early trigger and boot login shortened the post-launch part ([L-38](validation/evidence.md#l-38), [L-39](validation/evidence.md#l-39)); the DRS part depends on the recovery mode ([#149](https://github.com/varunrai/fsx-ontap-drs/issues/149)). Each source reboot puts replication into rescan and degrades RPO ([L-30](validation/evidence.md#l-30)). If the RTO is shorter than that: **Stop**. |
-| 4 | Is protection from a Region or FSxN-level failure, or from a corrupted or deleted LUN, in scope? | Multi-AZ covers AZ loss only ([G-20](validation/evidence.md#g-20)); cross-Region DR is out of scope by decision ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). If Region-level DR is required: **Stop**. A recovery attaches the production LUNs as they are; a corrupted or deleted LUN is restored in place from a locked snapshot by an operator ([restore-lun.sh](lab-guide.md#restore-a-lun-from-a-locked-snapshot)). Keep your own backups for file-system loss until the AWS Backup copy of #180 ships. |
+| 4 | Is protection from a Region or FSxN-level failure, or from a corrupted or deleted LUN, in scope? | Multi-AZ covers AZ loss only ([G-20](validation/evidence.md#g-20)); cross-Region DR is out of scope by decision ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). If Region-level DR is required: **Stop**. A recovery attaches the production LUNs as they are; a corrupted or deleted LUN is restored in place from a locked snapshot by an operator ([restore-lun.sh](lab-guide.md#restore-a-lun-from-a-locked-snapshot)). For file-system loss, add the AWS Backup copy ([Backup copy](#backup-copy-aws-backup)) or keep your own backups. |
 | 5 | How often are drills run, and do they need AD, DNS or application clients? | Drills are isolated and have no AD ([G-11](validation/evidence.md#g-11)). Smoke tests that need AD are not supported yet ([#82](https://github.com/varunrai/fsx-ontap-drs/issues/82)). |
 | 6 | What production impact is acceptable during a drill? | Set `drill_qos_max_iops` and `drill_qos_max_mbps` (defaults 5000 IOPS and 50 MB/s, [G-08](validation/evidence.md#g-08)). In the lab the 50 MB/s cap held clone writes there for -13 % production IOPS. |
 | 7 | Is IP preservation required on recovery? | The recovery instance runs in the DR AZ subnet, so its IP differs from the source (this repository does not preserve it); plan a DNS update step in the recovery runbook. |
@@ -220,6 +220,33 @@ A real recovery (`CONFIRM=yes scripts/drs-test.sh recovery`) modifies production
 [safety model](./safety-model.md) first, set `allowFenceStop` if the old source may still be running (also
 possible at onboarding with `--settings '{"allowFenceStop":true}'`), and see the
 [lab guide](./lab-guide.md#run-drills-and-recovery) for the recovery and [failback](./lab-guide.md#failback) procedure.
+
+### Backup copy (AWS Backup)
+
+The locked snapshots live on the file system they protect. For the loss of a volume or the file system, deploy
+`modules/backup` next to the orchestrator (in `examples/existing` or your own root module). It backs up every FSx
+volume tagged `drs-fsxn:protect=true` (onboarding sets the tag) to a vault, and optionally copies each recovery
+point to a logically air-gapped vault and to a vault you name in another account or Region.
+
+```hcl
+module "backup" {
+  source         = "../../modules/backup"
+  name_prefix    = "drs-fsxn"
+  retention_days = 35
+  air_gapped     = true   # recovery points cannot be deleted before air_gapped_retention_days
+}
+```
+
+- Never set `force_destroy` outside a test environment: a destroy would take the recovery points with it.
+- An air-gapped vault cannot be deleted before its recovery points reach their minimum retention, and it bills
+  until then.
+- The copy to an air-gapped vault (and to a vault in another account) most likely needs the file system encrypted
+  with a customer managed KMS key; FSx for ONTAP is not fully managed by AWS Backup. A file system on the AWS
+  managed key may fail every copy job. This is still to be confirmed in a lab run
+  ([#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)); check the copy jobs after the first backup.
+- Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes` restores the newest
+  recovery point to a scratch volume, compares the LUNs and deletes it. Run it monthly: the status page warns after
+  30 days. A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
 
 ## Environment overrides
 

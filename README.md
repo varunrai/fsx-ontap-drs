@@ -121,6 +121,9 @@ source server with the same `onboard.sh`.
   ([L-37](docs/validation/evidence.md#l-37) to [L-42](docs/validation/evidence.md#l-42)).
   The record, the findings and what was not covered are in
   [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
+- **Locked restore points and the AWS Backup copy ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180))**
+  are unit-tested and shown on the status page (four readiness checks); their lab run is pending
+  ([#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)).
 - **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
   shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check` and
   `terraform validate` for the module and both examples, and an identifier scrub gate.

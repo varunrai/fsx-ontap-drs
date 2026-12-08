@@ -113,7 +113,8 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
 4. An igroup `drl_<id>` containing only `…:drill-<id>`; the clone LUNs are mapped with the production LUN ids.
 5. **Verified good.** When `finalize` reports the drill `Success` with no containment, the snapshot the clones
    came from becomes the host record's `lastVerifiedGood` (also kept in `verifiedHistory`, five newest), and its
-   lock is extended to `VERIFIED_LOCK_HOURS` (default 168), clipped to `LOCK_MAX_HOURS` and never shortened.
+   lock is extended to `VERIFIED_LOCK_HOURS` (default 840, 35 days: longer than the 30-day drill limit, so a host
+   drilled on time always has a locked verified point), clipped to `LOCK_MAX_HOURS` and never shortened.
    Nothing is marked for a failed or contained drill, a `latest` drill snapshot (not locked), or a snapshot not
    older than a recorded anomaly. A drill of an older snapshot (`matchDrsPit`) adds it to `verifiedHistory` and
    extends its lock, but `lastVerifiedGood` stays the newer point. A marking error sends an SNS alert and never
