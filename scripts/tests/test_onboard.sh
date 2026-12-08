@@ -24,7 +24,7 @@ STUB
 chmod +x "$T/bin/terraform"
 
 INST=i-0123456789abcdef0 IQN=iqn.1991-05.com.microsoft:app01
-ARGS=(--instance-id "$INST" --hostname APP01 --iqn "$IQN" --cg cg_app01)
+ARGS=(--instance-id "$INST" --hostname APP01 --iqn "$IQN")  # #196: one volume, no consistency group
 LOG="$T/aws.log" STATE="$T/state.json"
 FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "launch_cfg":{"copyPrivateIp":true,"copyTags":false,"launchDisposition":"STOPPED","targetInstanceTypeRightSizingMethod":"BASIC","postLaunchEnabled":false},
@@ -103,7 +103,7 @@ else bad "fresh order (rc=$RC p=$p i=$i r=$r u=$u c=$c m=$m a=$a)"; fi
 grep -q -- '--devices' "$LOG" && ! grep -E 'ssm send-command' "$LOG" | grep -q 'APP01\|cg_app01\|iqn\.' \
   && ok "user values never reach PowerShell source" || bad "user value in PowerShell source"
 jq -e '.lt_data.NetworkInterfaces[0].SubnetId == "subnet-0aaaaaaaaaaaaaaaa" and .lt_data.NetworkInterfaces[0].Groups == ["sg-0bbbbbbbbbbbbbbbb"]
-  and .lt_data.IamInstanceProfile.Name == "drs-fsxn-recovery" and .record.consistencyGroup == "cg_app01"
+  and .lt_data.IamInstanceProfile.Name == "drs-fsxn-recovery" and (.record | has("consistencyGroup") | not)
   and (.actions | length) == 1 and .actions[0].actionCode == "drs-fsxn-post-launch"' "$STATE" >/dev/null \
   && ok "fresh state: module outputs used (no lab outputs available)" || bad "fresh state result $(cat "$STATE")"
 
@@ -151,7 +151,7 @@ reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh "${ARGS[@]}"
 reset "$(jq -c '.tag = "OLDNAME"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 && $(grep -c '^ec2 create-tags' "$LOG") -eq 1 && "$(jq -r .tag "$STATE")" == APP01 ]] && grep -q 'was OLDNAME' "$T/out" \
   && ok "tag different: updated" || bad "tag different (rc=$RC)"
-reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN" --cg cg_app01
+reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN"
 [[ "$(jq -r .tag "$STATE")" == APP01 ]] && ok "tag value is upper-case for a lower-case --hostname" || bad "tag case (rc=$RC, $(jq -r .tag "$STATE"))"
 reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"
 ! grep -q '^ec2 create-tags' "$LOG" && ok "preflight fail: no tag is set" || bad "tag set despite preflight fail"
@@ -189,9 +189,9 @@ grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-gro
 # M-6: an unknown --cg fails; a CG covering only some of the volumes fails (explicit or discovered)
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_manual
 [[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*cg_manual.*not found' "$T/out" && ok "preflight: unknown --cg fails" || bad "unknown --cg (rc=$RC)"
-reset "$(jq -c '.cg_vols = ["data"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+reset "$(jq -c '.cg_vols = ["data"] | .lun_vols = ["data", "log"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL' "$T/out" && ok "preflight: discovered CG covering a subset of the volumes is not accepted" || bad "subset CG (rc=$RC)"
-reset "$(jq -c '.cg_vols = ["data"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
+reset "$(jq -c '.cg_vols = ["data"] | .lun_vols = ["data", "log"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
 [[ $RC -eq 1 ]] && grep -q 'consistency_group *FAIL.*app01_log' "$T/out" && ok "preflight: explicit --cg covering a subset fails" || bad "subset explicit CG (rc=$RC)"
 # M-6: --svm (or the Terraform output svm_name) scopes igroup, lun-map, CG and LIF queries
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --svm svmx
@@ -266,7 +266,7 @@ reset "$(jq -c '.errors = {"drs update-launch-configuration": "AccessDenied"}' <
 reset "$FRESH"; run onboard.sh "${ARGS[@]}"; RC_A=$RC
 reset "$(jq -c '.errors = {"ssm put-parameter": "AccessDenied"}' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq $RC_A && $RC -eq 0 ]] && grep -q 'progress record not written' "$T/out" && ok "progress: put failure does not change the result" || bad "put failure (rc=$RC vs $RC_A)"
-reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN" --cg cg_app01
+reset "${ONBOARDED/\"tag\":\"APP01\",/}"; run onboard.sh --instance-id "$INST" --hostname app01 --iqn "$IQN"
 jq -e 'length > 0 and all(.name == "/drs-fsxn/onboarding/APP01")' <<<"$(puts)" >/dev/null && ok "progress: lower-case hostname uses the upper-case key" || bad "progress key case: $(puts)"
 
 # --boot-login (#153): conversion runs, verifies its summary, then the host record gets bootLogin
@@ -320,7 +320,7 @@ pl="$(grep -m1 'lambda invoke.*ensure_ladder' "$LOG")"
   && (( $(line_of 'lambda invoke.*register_source') < $(line_of 'lambda invoke.*ensure_ladder') )) \
   && ok "default ladder sent after register_source" || bad "default ladder (rc=$RC)"
 grep -q 'fsx tag-resource --resource-arn arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0aaaaaaaaaaaaaaa1 --tags Key=drs-fsxn:protect,Value=true' "$LOG" \
-  && grep -q 'fsvol-0aaaaaaaaaaaaaaa2' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa9' "$LOG" \
+  && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa[29]' "$LOG" \
   && ok "tags only the host's FSx volumes drs-fsxn:protect=true" || bad "volume tags"
 : >"$LOG"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 ]] && ! grep -q 'fsx tag-resource' "$LOG" && ok "rerun: volumes already tagged, no tag-resource" || bad "tag rerun (rc=$RC)"
@@ -328,12 +328,25 @@ reset "$FRESH"; run onboard.sh "${ARGS[@]}" --ladder "5min:12:1"
 grep -q '"schedule":"5min","count":12,"retentionHours":1' "$LOG" && ! grep -q '"schedule":"daily"' "$LOG" \
   && ok "--ladder overrides the schedules" || bad "--ladder (rc=$RC)"
 reset "$FRESH"; run onboard.sh "${ARGS[@]}" --no-ladder
-[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && ! grep -q 'fsx tag-resource' "$LOG" \
-  && ok "--no-ladder skips the ladder and the tags" || bad "--no-ladder (rc=$RC)"
+[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa1' "$LOG" \
+  && ok "--no-ladder skips the ladder, still tags the volume for AWS Backup" || bad "--no-ladder (rc=$RC)"
 reset "$(jq -c '.ladder_error="retention 168 h for daily exceeds lock_max_hours (3 h)"' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
 [[ $RC -ne 0 ]] && grep -q 'exceeds lock_max_hours' "$T/out" && ! grep -q 'drs update-launch-configuration' "$LOG" \
   && jq -e '[.puts[] | .value | fromjson] | last | .status == "failed" and .stepName == "ladder"' "$STATE" >/dev/null \
   && ok "ensure_ladder error stops onboarding before step 4, progress failed" || bad "ladder error (rc=$RC)"
+
+# --- #196: ONTAP cannot lock snapshots on consistency-group members, so the ladder needs one volume, no CG
+TWO="$(jq -c '.lun_vols = ["data", "log"]' <<<"$FRESH")"
+reset "$TWO"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && grep -q 'one volume' "$T/out" && grep -q 'app01_log' "$T/out" && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
+  && ! grep -q 'fsx tag-resource' "$LOG" && ok "ladder for a host whose LUNs span volumes: refused before any change" || bad "multi-volume ladder (rc=$RC)"
+reset "$FRESH"; run onboard.sh "${ARGS[@]}" --cg cg_app01
+[[ $RC -ne 0 ]] && grep -q 'consistency group' "$T/out" && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
+  && ok "ladder with --cg: refused before any change" || bad "ladder with --cg (rc=$RC)"
+reset "$TWO"; run onboard.sh "${ARGS[@]}" --cg cg_app01 --no-ladder --settings '{"snapshotSelection":"latest"}'
+[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa1' "$LOG" \
+  && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa2' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa9' "$LOG" \
+  && ok "multi-volume host with --no-ladder: both volumes tagged for AWS Backup" || bad "multi-volume --no-ladder (rc=$RC)"
 
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"

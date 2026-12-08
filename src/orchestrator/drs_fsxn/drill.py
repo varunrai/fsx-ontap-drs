@@ -70,16 +70,9 @@ class DrillMixin:
         vol_objs = {v: self.ontap.volume(svm, v) for v in volumes}
         if selection == "latest":
             return self._fresh_drill_snapshot(ctx, volumes, vol_objs)
-        if len(volumes) > 1 and not rec.get("consistencyGroup"):
-            raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
-                             f"{selection} needs consistency-group restore points")
+        if len(volumes) > 1:  # #196: no locked restore points across volumes
+            raise FailClosed(f"{selection}: LUNs span volumes {volumes}: {logic.ONE_VOLUME}")
         by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
-        if len(volumes) > 1:  # only a snapshot the consistency group took counts: same names alone are not proof
-            cg = self.ontap.cg(svm, rec["consistencyGroup"])
-            if not cg:
-                raise FailClosed(f"consistency group {rec['consistencyGroup']} not found")
-            taken = {s["name"] for s in self.ontap.cg_snapshots(cg["uuid"])}
-            by_vol = {v: [s for s in snaps if s["name"] in taken] for v, snaps in by_vol.items()}
         now = self._now()
         anomaly = self._anomaly_since(rec)
         if selection == "lastVerifiedGood":

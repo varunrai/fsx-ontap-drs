@@ -13,7 +13,8 @@ Usage: $0 [--yes] [--dry-run] [--onboard-all] [--boot-login] [--region <region>]
                onboard command is printed, so the onboarding can be watched live on the status page)
   --boot-login onboard with --boot-login --verify-reboot (startup-task login, no saved logins; #153)
   --region     AWS region for the bootstrap/onboard stages (default: REGION, Terraform output, AWS_REGION)
-Stages: terraform init, terraform apply, lab-bootstrap.sh --host <HOST> per source, onboard.sh --cg cg_<host>.
+Stages: terraform init, terraform apply, lab-bootstrap.sh --host <HOST> per source, onboard.sh (one volume per host, no
+consistency group: ONTAP cannot lock snapshots on consistency-group members, #196).
 Terraform dir: TF_DIR (default examples/lab). Stage scripts can be replaced with DRS_FSXN_LAB_BOOTSTRAP / DRS_FSXN_ONBOARD.
 USAGE
 }
@@ -40,7 +41,7 @@ if $DRY; then
   echo "2) terraform apply$($YES && echo ' -auto-approve' || echo ' (asks for confirmation)')"
   echo "3) $LAB_BOOTSTRAP --host <HOST>, for every host in the Terraform output sources, in parallel"
   echo "   (a host on a second file system, Terraform output host_backends, uses that file system's orchestrator)"
-  echo "4) $ONBOARD --instance-id <instance-id> --hostname <HOST> --iqn <iqn.1991-05.com.microsoft:host> --cg cg_<host>$($BOOT_LOGIN && echo ' --boot-login --verify-reboot')"
+  echo "4) $ONBOARD --instance-id <instance-id> --hostname <HOST> --iqn <iqn.1991-05.com.microsoft:host>$($BOOT_LOGIN && echo ' --boot-login --verify-reboot')"
   echo "   for the primary source$($ONBOARD_ALL && echo ' and every other source' || echo '; the other sources are left prepared and their onboard command is printed')"
   echo "dry-run: nothing was called"
   exit 0
@@ -76,12 +77,11 @@ echo "lab-up 4/4: onboard"
 LATER=()
 for h in "${HOSTS[@]}"; do
   iid="$(jq -r --arg h "$h" '.[$h]' <<<"$SOURCES")" lc="$(tr '[:upper:]' '[:lower:]' <<<"$h")"
-  nm="$(tr '[:upper:]-' '[:lower:]_' <<<"$h")"   # ONTAP names: hyphens become underscores (lab-bootstrap.sh)
   # the lab disks are D: (DATA) and E: (LOGS); SERVICES=a,b adds services to restart after the attach
   settings="$(jq -cn --arg s "${SERVICES:-}" '{volumes: {DATA: "D", LOGS: "E"}} + (if $s == "" then {} else {services: ($s | split(","))} end)')"
   # #180: the lab ladder takes a snapshot every 5 minutes, each locked 1 hour (within the lab's lock_max_hours = 3),
   # so a lab-down never waits long for a lock.
-  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --cg "cg_$nm" --region "$REGION" --settings "$settings"
+  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --region "$REGION" --settings "$settings"
     --ladder "${LAB_LADDER:-5min:12:1}")
   $BOOT_LOGIN && args+=(--boot-login --verify-reboot)
   # a source on another file system is onboarded against that file system's orchestrator deployment

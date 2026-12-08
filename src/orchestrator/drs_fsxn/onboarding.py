@@ -30,9 +30,8 @@ class OnboardingMixin:
         merged = {**rec, **(settings or {}), "hostname": host, "iqn": iqn, "instanceId": instance_id}
         if len(vols) > 1 and not merged.get("consistencyGroup") and not merged.get("allowInconsistentSnapshots"):
             raise ValueError(f"LUNs span {vols}: set consistencyGroup (G-09)")
-        if len(vols) > 1 and not merged.get("consistencyGroup") and merged.get("snapshotSelection") != "latest":
-            raise ValueError(f"LUNs span {vols} without a consistencyGroup: locked restore points need one (G-09); "
-                             "with allowInconsistentSnapshots also set snapshotSelection=latest")
+        if len(vols) > 1 and merged.get("snapshotSelection") != "latest":
+            raise ValueError(f"LUNs span {vols}: {logic.ONE_VOLUME}")
         merged = self._update_host_record(host, {**(settings or {}), "hostname": host, "iqn": iqn,
                                                  "instanceId": instance_id})
         return {"host": merged, "luns": [lun["name"] for lun in luns], "volumes": vols}

@@ -16,11 +16,11 @@ locals {
   # sources -> the file system key they live on
   host_fs = merge([for k, fs in local.file_systems : { for h in fs.hosts : h => k }]...)
 
-  # ONTAP names allow letters, digits and underscores: <host>_data / <host>_log per source. lab_volumes, when set,
-  # replaces the volumes of the primary file system only.
+  # ONTAP names allow letters, digits and underscores: one volume <host>_data per source holding both LUNs (DATA 50 GB,
+  # LOGS 20 GB). #196: locked snapshots need the host's LUNs in one volume, outside any consistency group.
+  # lab_volumes, when set, replaces the volumes of the primary file system only.
   default_volumes = { for h in keys(local.sources) : h => {
-    "${replace(lower(h), "-", "_")}_data" = 102400
-    "${replace(lower(h), "-", "_")}_log"  = 51200
+    "${replace(lower(h), "-", "_")}_data" = 153600
   } }
   fs_volumes = { for k, fs in local.file_systems : k => (k == "primary" && var.lab_volumes != null ? var.lab_volumes : merge([for h in fs.hosts : local.default_volumes[h]]...)) }
   # flat map for the volume resource: "<fs key>/<volume>"

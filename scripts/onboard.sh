@@ -10,7 +10,7 @@ Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
   --instance-id       EC2 instance id of the existing Windows server
   --hostname          Windows computer name (1-15 letters, digits, hyphens)
   --iqn               host iSCSI initiator IQN (must start with "iqn.")
-  --cg                ONTAP consistency group (required when the LUNs span several volumes)
+  --cg                ONTAP consistency group (required when the LUNs span several volumes; not with the ladder, #196)
   --settings          extra host-record settings as a JSON object, e.g. '{"allowFenceStop":true}'
   --fsx-id            FSx for ONTAP file system id         (default: Terraform output fsx_file_system_id)
   --dr-subnet-id      DR subnet for staging and launch     (default: dr_subnet_id)
@@ -29,7 +29,8 @@ Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
                       5min, 8hour, hourly, daily, weekly (default hourly:24:24,daily:7:168). Every retention must be
                       within the module's lock_max_hours; the lab uses 5min:12:1. Locked snapshots cannot be
                       deleted before they expire, and neither can their volume.
-  --no-ladder         do not set up the ladder or tag the volumes
+  --no-ladder         do not set up the ladder (the volumes are still tagged for AWS Backup); needed when the LUNs
+                      span volumes or a consistency group: ONTAP cannot lock snapshots there (#196)
   --drill             start a first drill (scripts/drs-test.sh drill) after onboarding
 Terraform outputs are read from TF_DIR (default examples/lab; existing servers: TF_DIR=examples/existing).
 USAGE
@@ -135,6 +136,13 @@ pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")
 pf_rc=0; bash "$SCRIPT_DIR/preflight.sh" "${pf[@]}" || pf_rc=$?
 PREFLIGHT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 (( pf_rc == 0 )) || die "preflight reported a FAIL (see above); nothing was changed"
+# #196: ONTAP cannot lock snapshots on a volume in a consistency group, so the ladder needs all of the host's LUNs
+# in one volume and no --cg. Checked before anything changes; the volumes are also the AWS Backup tag targets.
+HOST_VOLS="$(invoke_lambda "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn: $i}')" | jq -c '.volumes // []')"
+if $USE_LADDER; then
+  (( $(jq length <<<"$HOST_VOLS") <= 1 )) || die "the LUNs span volumes $(jq -r 'join(", ")' <<<"$HOST_VOLS"): locked restore points need them in one volume (ONTAP cannot lock snapshots on volumes in a consistency group, #196); move the LUNs into one volume, or re-run with --no-ladder --settings '{\"snapshotSelection\":\"latest\"}'; nothing was changed"
+  [[ -z "$CG" ]] || die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196); drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
+fi
 
 step 2 agent; log "2/4 DRS agent (boot disk only)"
 # Match on the EC2 instance id (unique). A live server with the same short hostname but another
@@ -220,15 +228,17 @@ if $USE_LADDER; then
   step 3 ladder; log "3/4 locked snapshot ladder $LADDER"
   ladder="$(invoke_lambda "$(jq -cn --arg h "$HOST" --argjson s "$LADDER_JSON" '{action: "ensure_ladder", hostname: $h, schedules: $s}')")"
   jq -r '"ladder: policy \(.policy) on \(.target) for \(.volumes | join(", "))" + (if .firstSnapshot then ", first locked snapshot \(.firstSnapshot)" else "" end)' <<<"$ladder" >&2
-  # Tag the host's FSx volumes for the AWS Backup selection (modules/backup).
-  arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json | jq -r --argjson v "$(jq -c '.volumes' <<<"$ladder")" '
-    .Volumes[] | select(.Name as $n | $v | index($n)) | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
-    | .ResourceARN')"
-  for arn in $arns; do
-    aws fsx tag-resource --resource-arn "$arn" --tags Key=drs-fsxn:protect,Value=true
-    log "tagged ${arn##*/} drs-fsxn:protect=true"
-  done
+  HOST_VOLS="$(jq -c '.volumes' <<<"$ladder")"
 fi
+# Tag the host's FSx volumes for the AWS Backup selection (modules/backup), with or without the ladder: for a
+# multi-volume host (no locked snapshots, #196) the AWS Backup copy is the only independent one.
+arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json | jq -r --argjson v "$HOST_VOLS" '
+  .Volumes[] | select(.Name as $n | $v | index($n)) | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
+  | .ResourceARN')"
+for arn in $arns; do
+  aws fsx tag-resource --resource-arn "$arn" --tags Key=drs-fsxn:protect,Value=true
+  log "tagged ${arn##*/} drs-fsxn:protect=true"
+done
 
 step 4 launch; log "4/4 launch settings, launch template and post-launch trigger"
 bash "$SCRIPT_DIR/configure-drs.sh"

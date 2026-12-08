@@ -2,6 +2,7 @@
 
 import itertools
 from datetime import datetime, timezone
+from drs_fsxn.ontap import OntapError  # noqa: E402
 
 _ids = itertools.count(1)
 
@@ -115,6 +116,9 @@ class FakeOntap:
 
     def set_volume_snapshot_policy(self, volume_uuid, policy, enable_locking=True):
         name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
+        if enable_locking and any(name in c["volumes"] for c in self.cgs.values()):
+            raise OntapError(f'ONTAP job failed: Volume "{name}" is part of a Consistency Group. Snapshot locking '
+                             "cannot be enabled on a volume that is part of a Consistency Group. (code 918636)")
         self.calls.append(("set_volume_snapshot_policy", name, policy))
         self.vols[name]["snapshot_policy"] = {"name": policy}
         if enable_locking and not self.ignore_locking:
@@ -127,7 +131,9 @@ class FakeOntap:
 
     # volumes
     def volume(self, svm, name, fields=None):
-        return self.vols.get(name)
+        v = self.vols.get(name)
+        cg = next((c["name"] for c in self.cgs.values() if name in c["volumes"]), None)
+        return v if v is None or cg is None else {**v, "consistency_group": {"name": cg}}
 
     def volumes(self, svm, name_glob, fields=None):
         prefix = "" if name_glob == "*" else name_glob.rstrip("*")

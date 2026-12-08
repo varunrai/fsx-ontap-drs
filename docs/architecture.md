@@ -96,8 +96,9 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
 1. The host record gives the production LUNs: the LUN maps of the igroups that contain the host IQN.
 2. Snapshot, by the host record's `snapshotSelection` ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)):
    - `newestLocked` (default): the newest **locked** ladder snapshot that every volume has
-     ([onboarding](./onboarding.md#ladder)). For several volumes only a snapshot the consistency group took
-     counts (ONTAP lists it as a CG snapshot), so the clones stay consistent.
+     ([onboarding](./onboarding.md#ladder)). Locked restore points exist only for a host whose LUNs are in one
+     volume: ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). For several volumes the three locked selections fail closed before anything is cloned,
+     and `register_source` accepts such a host only with `snapshotSelection=latest`.
    - `matchDrsPit`: the newest locked snapshot not later than the DRS point in time.
    - `lastVerifiedGood`: the snapshot the last passed drill recorded (below).
    - `latest`: the old behaviour, a fresh drill snapshot of now (a consistency-group snapshot for several volumes).

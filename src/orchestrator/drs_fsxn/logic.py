@@ -25,6 +25,11 @@ LADDER_SCHEDULES = ("5min", "8hour", "hourly", "daily", "weekly")
 # How a drill picks the snapshot it clones (host record snapshotSelection / Automation parameter).
 SELECTIONS = ("newestLocked", "matchDrsPit", "lastVerifiedGood", "latest")
 DEFAULT_SELECTION = "newestLocked"
+# #196: ONTAP refuses snapshot locking on a volume in a consistency group (code 918636), so a host whose LUNs span
+# volumes cannot have locked restore points; it keeps consistency-group snapshots (G-09) with snapshotSelection=latest.
+ONE_VOLUME = ("locked restore points need all of the host's LUNs in one volume: ONTAP cannot lock snapshots on "
+              "volumes in a consistency group (#196). Move the LUNs into one volume, or onboard with --no-ladder "
+              "and snapshotSelection=latest (consistency-group snapshots, not locked; the AWS Backup copy still applies)")
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
