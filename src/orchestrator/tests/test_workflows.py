@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from drs_fsxn import logic  # noqa: E402
 from drs_fsxn.logic import FailClosed, SafetyError  # noqa: E402
+from drs_fsxn.ontap import OntapError  # noqa: E402
 from drs_fsxn.workflows import Config, Orchestrator  # noqa: E402
 from fakes import FakeAws, FakeOntap  # noqa: E402
 
@@ -219,21 +220,41 @@ class LadderTests(unittest.TestCase):
                   for c in ontap.policies[logic.LADDER_POLICY]["copies"]}
         self.assertEqual(copies, {"hourly": (24, "PT24H"), "weekly": (2, "P14D")})
 
-    def test_ensure_ladder_multi_volume_targets_cg(self):
+    # #196: ONTAP refuses snapshot locking on a volume in a consistency group (code 918636), so a multi-volume
+    # host cannot have a locked ladder: refused before anything is written.
+    def test_ensure_ladder_multi_volume_with_cg_fails_closed_before_any_write(self):
         orch, ontap, _ = build(locked=False, volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
         ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        out = orch.ensure_ladder("APP01", self.HOURLY)
-        self.assertEqual(out["target"], "cg")
-        self.assertEqual(ontap.cgs["cg_app01"]["snapshot_policy"]["name"], logic.LADDER_POLICY)
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "one volume.*--no-ladder.*snapshotSelection=latest"):
+            orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertNotIn(logic.LADDER_POLICY, ontap.policies)
+        self.assertEqual([c for c in ontap.calls if c[0].startswith(("set_", "create_"))], [])
         for v in ("app01_data", "app01_log"):
-            self.assertEqual((ontap.vols[v]["snapshot_policy"]["name"], ontap.vols[v]["snapshot_locking_enabled"]),
-                             ("none", True))
-        self.assertTrue(any(c[0] == "create_cg_snapshot" for c in ontap.calls))
+            self.assertIsNot(ontap.vols[v].get("snapshot_locking_enabled"), True)
 
     def test_ensure_ladder_multi_volume_without_cg_fails_closed(self):
         orch, _, _ = build(locked=False, volumes=("app01_data", "app01_log"))
-        with self.assertRaisesRegex(FailClosed, "G-09"):
+        with self.assertRaisesRegex(FailClosed, "one volume"):
             orch.ensure_ladder("APP01", self.HOURLY)
+
+    def test_ensure_ladder_single_volume_in_a_cg_fails_closed_before_any_write(self):  # #196
+        orch, ontap, _ = build(locked=False, rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data"])
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "app01_data is in consistency group cg_app01"):
+            orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertNotIn(logic.LADDER_POLICY, ontap.policies)
+        self.assertEqual([c for c in ontap.calls if c[0].startswith(("set_", "create_"))], [])
+
+    def test_ensure_ladder_asks_ontap_for_the_cg_membership(self):
+        self.assertIn("consistency_group", orch_fields())
+
+    def test_fake_refuses_locking_on_a_cg_member_like_ontap(self):
+        _, ontap, _ = build(locked=False, volumes=("app01_data", "app01_log"))
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        with self.assertRaisesRegex(OntapError, "918636"):
+            ontap.set_volume_snapshot_policy(ontap.vols["app01_data"]["uuid"], "none", enable_locking=True)
 
     def test_ensure_ladder_is_idempotent(self):
         orch, ontap, _ = build(locked=False)
@@ -289,22 +310,6 @@ class LadderTests(unittest.TestCase):
         with self.assertRaisesRegex(FailClosed, "disabled"):
             orch.ensure_ladder("APP01", self.HOURLY)
 
-    def test_cg_policy_read_back_fails_closed(self):
-        orch, ontap, _ = build(locked=False, volumes=("app01_data", "app01_log"),
-                               rec_extra={"consistencyGroup": "cg_app01"})
-        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        ontap.set_cg_snapshot_policy = lambda uuid, policy: None  # ONTAP accepted the call, nothing changed
-        with self.assertRaisesRegex(FailClosed, "cg_app01"):
-            orch.ensure_ladder("APP01", self.HOURLY)
-
-    def test_cg_members_get_locking_before_the_cg_gets_the_policy(self):
-        orch, ontap, _ = build(locked=False, volumes=("app01_data", "app01_log"),
-                               rec_extra={"consistencyGroup": "cg_app01"})
-        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        orch.ensure_ladder("APP01", self.HOURLY)
-        order = [c[0] for c in ontap.calls if c[0] in ("set_volume_snapshot_policy", "set_cg_snapshot_policy")]
-        self.assertEqual(order, ["set_volume_snapshot_policy", "set_volume_snapshot_policy", "set_cg_snapshot_policy"])
-
     def test_ladder_reads_volumes_with_the_locking_fields(self):
         orch, ontap, _ = build(locked=False)
         asked = []
@@ -354,17 +359,19 @@ class SelectionTests(unittest.TestCase):
         ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
         ontap.add_snapshot("app01_data", "drsfsxn_hourly.a", "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
         ontap.add_snapshot("app01_log", "drsfsxn_hourly.b", "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
-        with self.assertRaisesRegex(FailClosed, "no locked restore point"):
+        with self.assertRaisesRegex(FailClosed, "one volume"):
             orch.prepare(DR)
         self.assertFalse([c for c in ontap.calls if c[0] == "create_flexclone"])
 
-    def test_match_drs_pit_picks_newest_locked_before_pit_multi_volume(self):
-        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
-                               rec_extra={"consistencyGroup": "cg_app01", "snapshotSelection": "matchDrsPit"})
-        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        for v in ("app01_data", "app01_log"):  # newer than the DRS PIT (02:00): not eligible
-            ontap.add_snapshot(v, "drsfsxn_hourly.later", "2026-11-14T03:00:00Z", lock=LOCK_UNTIL, cg="c2")
-        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], LOCKED)
+    def test_multi_volume_locked_selection_fails_closed_before_any_clone(self):  # #196
+        for sel in ("newestLocked", "matchDrsPit", "lastVerifiedGood"):
+            orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                                   rec_extra={"consistencyGroup": "cg_app01", "snapshotSelection": sel,
+                                              "lastVerifiedGood": {"snapshot": LOCKED}})
+            ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+            with self.assertRaisesRegex(FailClosed, "one volume.*snapshotSelection=latest"):
+                orch.prepare(DR)
+            self.assertFalse([c for c in ontap.calls if c[0] in ("create_flexclone", "create_cg_snapshot")])
 
     def test_default_takes_the_newer_locked_point(self):
         orch, ontap, _ = build(drill=True)
@@ -400,7 +407,7 @@ class SelectionTests(unittest.TestCase):
         ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
         for v in ("app01_data", "app01_log"):  # same timestamp name from per-volume policies, not taken together
             ontap.add_snapshot(v, "drsfsxn_hourly.x", "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
-        with self.assertRaisesRegex(FailClosed, "no locked restore point"):
+        with self.assertRaisesRegex(FailClosed, "one volume"):
             orch.prepare(DR)
         self.assertFalse([c for c in ontap.calls if c[0] == "create_flexclone"])
 
@@ -427,7 +434,7 @@ class LabToolsTests(unittest.TestCase):
     def test_release_ladder_detaches_policy_from_volumes_and_cgs_only(self):
         orch, ontap, _ = build(volumes=("app01_data", "app01_log"), rec_extra={"consistencyGroup": "cg_app01"})
         ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        orch.ensure_ladder("APP01", [{"schedule": "5min", "count": 12, "retentionHours": 1}])
+        ontap.set_cg_snapshot_policy(ontap.cgs["cg_app01"]["uuid"], logic.LADDER_POLICY)  # e.g. set by hand
         other = ontap.add_volume("other_data")
         other["snapshot_policy"] = {"name": "default"}
         ontap.vols["app01_log"]["snapshot_policy"] = {"name": logic.LADDER_POLICY}  # as if a volume carried it
@@ -576,6 +583,11 @@ def build(drill=True, volumes=("app01_data",), rec_extra=None, locked=True):
     return Orchestrator(cfg, ontap, aws, sleep=sleep, clock=lambda: t[0]), ontap, aws
 
 
+def orch_fields():
+    from drs_fsxn.restore_points import RestorePointsMixin
+    return RestorePointsMixin.VOLUME_FIELDS.split(",")
+
+
 def plan_of(result):
     return json.loads(base64.b64decode(result["planB64"]))
 
@@ -631,6 +643,9 @@ class DrillTests(unittest.TestCase):
 
     def test_multi_volume_without_cg_fails_closed(self):
         orch, _, _ = build(drill=True, volumes=("app01_data", "app01_log"))
+        with self.assertRaisesRegex(FailClosed, "one volume"):
+            orch.prepare(DR)
+        orch, _, _ = build(drill=True, volumes=("app01_data", "app01_log"), rec_extra={"snapshotSelection": "latest"})
         with self.assertRaisesRegex(FailClosed, "G-09"):
             orch.prepare(DR)
 
@@ -1221,7 +1236,14 @@ class OnboardingTests(unittest.TestCase):
         del aws.params[HOST_PARAM]
         with self.assertRaisesRegex(ValueError, "G-09"):
             orch.register_source("APP01", SRC)
-        orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg"})
+        orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg", "snapshotSelection": "latest"})
+
+    def test_register_multi_volume_with_cg_needs_latest(self):  # #196: no locked restore points across volumes
+        orch, _, aws = build(volumes=("app01_data", "app01_log"))
+        del aws.params[HOST_PARAM]
+        with self.assertRaisesRegex(ValueError, "one volume.*snapshotSelection=latest"):
+            orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg"})
+        self.assertNotIn(HOST_PARAM, aws.params)
 
 
 class VerifiedTests(unittest.TestCase):
@@ -1312,18 +1334,6 @@ class VerifiedTests(unittest.TestCase):
         orch.finalize(DR, "drill", "APP01")
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
         self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], LOCK_UNTIL)
-
-    def test_multi_volume_cg_extends_every_parent(self):
-        orch, ontap, aws = build(drill=True, volumes=("app01_data", "app01_log"),
-                                 rec_extra={"consistencyGroup": "cg_app01"})
-        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
-        orch.prepare(DR)
-        orch.open_network(DR)
-        orch.finalize(DR, "drill", "APP01")
-        until = logic.iso_utc(self.NOW + logic.timedelta(hours=orch.cfg.verified_lock_hours))
-        for v in ("app01_data", "app01_log"):
-            self.assertEqual(self._lock(ontap, v)["snaplock_expiry_time"], until)
-        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["snapshot"], LOCKED)
 
     def test_anomaly_blocks_marking_newer_snapshot(self):
         orch, ontap, aws = self._drill()

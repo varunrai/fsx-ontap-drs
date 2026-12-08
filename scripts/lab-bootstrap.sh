@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Lab bootstrap of one lab source after `terraform apply` (lab-up.sh runs it once per source, in parallel):
-#   wait for hostname -> MPIO (up to 3 passes) -> LUNs/igroup/CG on FSxN -> iSCSI login -> format lab disks
+#   wait for hostname -> MPIO (up to 3 passes) -> LUNs/igroup on FSxN -> iSCSI login -> format lab disks
 #   -> marker data for drill/recovery verification. The host record is written by onboard.sh.
 # Usage: lab-bootstrap.sh [--host <HOST>]   (default: the primary source, Terraform output source_hostname)
-# Names per host (hyphens become underscores in ONTAP names): volumes <host>_data / <host>_log, igroup ig_<host>,
-# consistency group cg_<host>, IQN iqn.1991-05.com.microsoft:<host>.
+# Names per host (hyphens become underscores in ONTAP names): volume <host>_data holding lun0 (DATA) and lun1 (LOGS),
+# igroup ig_<host>, IQN iqn.1991-05.com.microsoft:<host>. No consistency group (#196).
 HOST_ARG=""
 case "${1:-}" in
   --host) [[ -n "${2:-}" ]] || { echo "lab-bootstrap.sh: --host needs a value" >&2; exit 2; }; HOST_ARG="$2" ;;
@@ -55,9 +55,11 @@ done
 actual_iqn="$(run_ps "$SRC" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" | tr -d '\r\n ')"
 [[ "$actual_iqn" == "$IQN" ]] || die "source IQN '$actual_iqn' != expected '$IQN'"
 
-log "lab_setup: LUNs, prod igroup, consistency group"
-invoke_lambda "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),consistencyGroup:("cg_" + $n),
-  luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},{volume:($n + "_log"),name:"lun0",sizeGb:20,lunId:1}]}')" | jq .
+# #196: both LUNs in one volume and no consistency group: a volume snapshot is consistent across its LUNs, and
+# ONTAP cannot lock snapshots on consistency-group members.
+log "lab_setup: LUNs (one volume), prod igroup"
+invoke_lambda "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),
+  luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},{volume:($n + "_data"),name:"lun1",sizeGb:20,lunId:1}]}')" | jq .
 
 log "iSCSI login + lab disks"
 run_doc "$SRC" "$DOC" "$(jq -cn --arg t "$TARGETS" '{IscsiTargets:[$t],Step:["connect"]}')"

@@ -101,7 +101,7 @@ use the same names as the lab's, so the scripts work unchanged with `TF_DIR=exam
 ```mermaid
 flowchart LR
   subgraph LAB["Lab path"]
-    LU["lab-up.sh"] --> TA1["terraform apply<br/>examples/lab"] --> LB["lab-bootstrap.sh<br/>MPIO, LUNs, CG, disks"]
+    LU["lab-up.sh"] --> TA1["terraform apply<br/>examples/lab"] --> LB["lab-bootstrap.sh<br/>MPIO, LUNs, disks"]
   end
   subgraph EXI["Existing server"]
     TA2["terraform apply<br/>examples/existing"] --> PRE["Already in place on your side:<br/>Multi-AZ FSxN, MPIO, LUN maps,<br/>igroup, consistency group, secret"]
@@ -139,7 +139,7 @@ step reads the current state and writes only what differs.
      `<prefix>/host/<HOST>`: the IQN, instance id, consistency group, volume-to-letter map, services,
      `allowFenceStop` and `snapshotSelection`.
    - The Lambda's `ensure_ladder` action sets the locked snapshot ladder (policy `drsfsxn_ladder` with snapshot
-     locking, on the volume or the consistency group) and takes a first locked snapshot; every lock stays within
+     locking, on the host's one volume; never a consistency group, [#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)) and takes a first locked snapshot; every lock stays within
      `lock_max_hours`. `onboard.sh` then tags the host's FSx volumes `drs-fsxn:protect=true`
      ([onboarding](./onboarding.md#ladder), [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
 4. **Launch settings, [configure-drs.sh](../scripts/configure-drs.sh).**
@@ -164,12 +164,13 @@ configuration, post-launch action and last drill ([status-page.md](./status-page
 3. [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) turns the empty source into a production-like iSCSI server:
    - It waits for SSM and for the computer rename.
    - MPIO runs in up to three passes with a reboot after each, until iSCSI is claimed (about 20 minutes).
-   - The Lambda's `lab_setup` creates the LUNs (`app01_data` 50 GB, `app01_log` 20 GB), the igroup `ig_app01` and the
-     consistency group `cg_app01`.
+   - The Lambda's `lab_setup` creates two LUNs in the volume `app01_data` (`lun0` 50 GB for D:, `lun1` 20 GB for E:)
+     and the igroup `ig_app01`. There is no consistency group: the locked ladder needs one volume outside any
+     consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)).
    - The `LabSetup` document logs in with two sessions per LIF and formats D: and E:.
    - It writes `drs-marker.txt` on D: and E:, which later proves what a drill sees. The host record comes later,
      from `onboard.sh` (section 2).
-4. `onboard.sh --cg cg_app01`, the same path as section 2, for the primary source. With
+4. `onboard.sh`, the same path as section 2, for the primary source. With
    `additional_source_hostnames` the lab builds more sources; `lab-bootstrap.sh --host <HOST>` prepares each in
    parallel, and `lab-up.sh` prints the `onboard.sh` command for the others (`--onboard-all` onboards them too).
 
@@ -312,7 +313,7 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 |---|---|---|---|
 | [common.sh](../scripts/common.sh) | all | library | Terraform output reader, Region resolution, `invoke_lambda`, `run_ps` and `run_doc` over SSM, reboot and wait, source-server lookups, replication settings. |
 | [lab-up.sh](../scripts/lab-up.sh) | lab | creates | init, apply, bootstrap, onboard. |
-| [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs, igroup, consistency group, iSCSI login, disks, marker files. |
+| [lab-bootstrap.sh](../scripts/lab-bootstrap.sh) | lab | guest and ONTAP | MPIO, LUNs (one volume), igroup, iSCSI login, disks, marker files. |
 | [preflight.sh](../scripts/preflight.sh) | both | read only | Collects facts; `onboarding.preflight` judges them. |
 | [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs; writes the progress record the status page shows. |
 | [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |

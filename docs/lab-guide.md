@@ -12,7 +12,7 @@ CIDR, which must not be copied into production. It costs money while it runs ([c
   see `additional_file_systems`), a generated ONTAP admin secret, a NAT gateway in the DR AZ, a Windows Server source instance with its role, and optionally the
   account-level DRS replication template. It calls the orchestrator module for everything else (Lambda, SSM
   documents, EventBridge rules, IAM, SNS, security groups).
-- `scripts/lab-up.sh` then sets up MPIO, LUNs, an igroup and a consistency group, formats two lab disks, installs
+- `scripts/lab-up.sh` then sets up MPIO, two LUNs in one volume and an igroup, formats two lab disks, installs
   the DRS agent (boot disk only), registers the host and configures the DRS launch settings and post-launch action.
 
 ## Prerequisites
@@ -35,8 +35,9 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
 - `extra_tags`: the governance tags your account requires on all resources. Use it where governance stops or
   deletes untagged instances, for example `extra_tags = { "owner-name" = "you" }`.
 - `additional_source_hostnames`: more Windows source servers next to `source_hostname` (default `APP01`), for
-  example `["APP02"]`. Each gets its own instance, volumes `<host>_data` and `<host>_log`, LUNs, igroup `ig_<host>` and
-  consistency group `cg_<host>` (hyphens become underscores in these names).
+  example `["APP02"]`. Each gets its own instance, volume `<host>_data` holding both LUNs, igroup `ig_<host>` (hyphens
+  become underscores in these names) and no consistency group: the locked ladder needs one volume outside any
+  consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)).
 - `additional_file_systems`: more **FSx for ONTAP file systems**, each with its own sources, as
   `{ <name> = [hostnames] }`. The default (empty) is one file system with one source. For example
   `additional_source_hostnames = ["APP02"]` and `additional_file_systems = { secondary = ["APP03"] }`: APP01 and APP02
@@ -59,7 +60,7 @@ scripts/lab-up.sh [--yes] [--onboard-all] [--boot-login] [--region <region>]
 ```
 
 `lab-up.sh` runs `terraform init`, `terraform apply` (asks for confirmation unless `--yes`),
-`scripts/lab-bootstrap.sh --host <HOST>` for every source in parallel, and `scripts/onboard.sh --cg cg_<host>` for the
+`scripts/lab-bootstrap.sh --host <HOST>` for every source in parallel, and `scripts/onboard.sh` for the
 primary source. Additional sources are prepared (MPIO, LUNs, iSCSI, lab disks) but not onboarded: `lab-up.sh` prints
 their `onboard.sh` command so you can run it and watch the onboarding on the status page. `--onboard-all` onboards
 every source, and `--boot-login` onboards with the startup-task login and a reboot check ([onboarding](./onboarding.md#boot-login)). It is resumable: each stage reads the current
@@ -144,8 +145,9 @@ aws ec2 start-instances --instance-ids <host instance>
   nothing uses a half-restored set. Fix the cause and rerun (a new `pre_restore_*` is taken), or bring them online
   with `lun modify -vserver <svm> -path <path> -state online` after checking them.
 - The plan lists only the LUNs mapped to the host now: compare it with the host's disks before `--yes`.
-- Several volumes: the snapshot must have been taken by the host's consistency group (ladder snapshots are), so
-  every LUN comes back from the same point in time.
+- Several volumes: the snapshot must have been taken by the host's consistency group, so every LUN comes back from
+  the same point in time. Such hosts have no locked ladder ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)), so this is a consistency-group snapshot such as a
+  `pre_restore_*` (drill snapshots are deleted with the drill).
 - A LUN that was **deleted** is no longer mapped, so `restore-lun.sh` does not see it. Restore it from the ONTAP CLI
   with the host stopped, then map it back with its old LUN id (in the host's disk report or an earlier `lun mapping
   show`):

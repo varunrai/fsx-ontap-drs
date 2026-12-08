@@ -33,9 +33,10 @@ def ontap_body(st, path, params):
                 [{"uuid": "11111111-2222-3333-4444-aaaaaaaaaaaa", "name": "ig_app01"}], "num_records": 1}
     if path.endswith("lun-maps"):
         # igroup carries name/uuid only, never initiators; filtered by igroup.name
-        return {"records": [{"lun": {"name": f"/vol/app01_{v}/lun0"}, "igroup": {"name": "ig_app01"}}
-                            for v in ("data", "log")] if params.get("igroup.name") == "ig_app01" else [],
-                "num_records": 2}
+        vols = st.get("lun_vols", ["data", "data"])  # one LUN per entry; #196 default: both LUNs in app01_data
+        return {"records": [{"lun": {"name": f"/vol/app01_{v}/lun{i}"}, "igroup": {"name": "ig_app01"}}
+                            for i, v in enumerate(vols)] if params.get("igroup.name") == "ig_app01" else [],
+                "num_records": len(vols)}
     if "consistency-groups" in path:
         return {"records": [{"name": "cg_app01",
                              "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
@@ -386,8 +387,8 @@ def main(argv):
             r = {"errorMessage": st["ladder_error"], "errorType": "ValueError"}
             failing = ["ensure_ladder"]
         elif act == "ensure_ladder":
-            r = {"host": p["hostname"].upper(), "volumes": ["app01_data", "app01_log"], "policy": "drsfsxn_ladder",
-                 "target": "cg", "firstSnapshot": None}
+            r = {"host": p["hostname"].upper(), "volumes": sorted({f"app01_{v}" for v in st.get("lun_vols", ["data"])}),
+                 "policy": "drsfsxn_ladder", "target": "volume", "firstSnapshot": None}
         elif act == "lab_release_ladder" and st.get("release_fails"):
             r = {"errorMessage": "lab actions are disabled", "errorType": "ValueError"}
             failing = ["lab_release_ladder"]

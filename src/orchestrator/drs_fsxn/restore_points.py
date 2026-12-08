@@ -13,7 +13,7 @@ from .logic import FailClosed
 
 
 class RestorePointsMixin:
-    VOLUME_FIELDS = "uuid,name,snapshot_locking_enabled,snapshot_policy"  # only the ladder asks ONTAP for these
+    VOLUME_FIELDS = "uuid,name,snapshot_locking_enabled,snapshot_policy,consistency_group"  # only the ladder asks
 
     def _host_record(self, hostname):
         host = normalize_host(hostname)
@@ -101,32 +101,15 @@ class RestorePointsMixin:
                  "retentionHours": logic.duration_hours(c.get("retention_period"))} for c in pol.get("copies") or []]
 
     def _apply_policy(self, rec, volumes):
-        """Attach the ladder to the volume, or to the host's consistency group (members: locking on, policy none)."""
+        """Attach the ladder to the host's one volume, with snapshot locking on (#196: never a consistency group)."""
         svm, previous = self.cfg.svm, {}
         vol_objs = {v: self.ontap.volume(svm, v, fields=self.VOLUME_FIELDS) for v in volumes}
-        if len(volumes) > 1:
-            cg_name = rec.get("consistencyGroup")
-            if not cg_name:
-                raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
-                                 "a locked ladder needs consistency-group snapshots")
-            cg = self.ontap.cg(svm, cg_name)
-            if not cg:
-                raise FailClosed(f"consistency group {cg_name} not found")
-            member_policy, target = "none", "cg"
-        else:
-            cg, member_policy, target = None, logic.LADDER_POLICY, "volume"
-        for v, o in vol_objs.items():  # locking first: a policy with retention needs locking on its volumes
+        member_policy, target = logic.LADDER_POLICY, "volume"
+        for v, o in vol_objs.items():  # locking with the policy: a policy with retention needs locking on
             cur = (o.get("snapshot_policy") or {}).get("name")
             previous[v] = cur
             if cur != member_policy or o.get("snapshot_locking_enabled") is not True:
                 self.ontap.set_volume_snapshot_policy(o["uuid"], member_policy, enable_locking=True)
-        if cg is not None:
-            if ((cg.get("snapshot_policy") or {}).get("name")) != logic.LADDER_POLICY:
-                self.ontap.set_cg_snapshot_policy(cg["uuid"], logic.LADDER_POLICY)
-            back = self.ontap.cg(svm, cg["name"]) or {}
-            if ((back.get("snapshot_policy") or {}).get("name")) != logic.LADDER_POLICY:
-                raise FailClosed(f"#180: snapshot policy on consistency group {cg['name']} is not "
-                                 f"{logic.LADDER_POLICY} after the change")
         for v in volumes:  # read back: a ladder that did not take must not look like protection
             o = self.ontap.volume(svm, v, fields=self.VOLUME_FIELDS)
             if o.get("snapshot_locking_enabled") is not True:
@@ -144,11 +127,7 @@ class RestorePointsMixin:
             return None
         name = f"{logic.LADDER_PREFIX}onboard_{int(self.clock())}"
         expiry, clipped = logic.capped_expiry(now, hours * 3600, self.cfg.lock_max_hours)
-        if len(volumes) > 1:
-            cg = self.ontap.cg(self.cfg.svm, rec["consistencyGroup"])
-            self.ontap.create_cg_snapshot(cg["uuid"], name, "drs-fsxn ladder: first locked restore point")
-        else:
-            self.ontap.create_snapshot(vol_objs[volumes[0]]["uuid"], name, "drs-fsxn ladder: first locked restore point")
+        self.ontap.create_snapshot(vol_objs[volumes[0]]["uuid"], name, "drs-fsxn ladder: first locked restore point")
         for o in vol_objs.values():
             snap = next(s for s in self.ontap.snapshots(o["uuid"], name) if s["name"] == name)
             self.ontap.set_snapshot_expiry(o["uuid"], snap["uuid"], logic.iso_utc(expiry))
@@ -159,9 +138,15 @@ class RestorePointsMixin:
         copies = self._ladder_copies(schedules, self.cfg.lock_max_hours)
         host, rec = self._host_record(hostname)
         volumes = self._host_volumes(rec)
-        if len(volumes) > 1 and not rec.get("consistencyGroup"):
-            raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
-                             "a locked ladder needs consistency-group snapshots")
+        if len(volumes) > 1:  # #196: refused before anything is written
+            raise FailClosed(f"LUNs of {host} span volumes {volumes}: {logic.ONE_VOLUME}")
+        for v in volumes:  # a consistency-group member cannot be locked either, even alone in its group
+            cg = ((self.ontap.volume(self.cfg.svm, v, fields=self.VOLUME_FIELDS) or {}).get("consistency_group")
+                  or {}).get("name")
+            if cg:
+                raise FailClosed(f"volume {v} is in consistency group {cg}: ONTAP cannot lock snapshots on volumes "
+                                 "in a consistency group (#196); remove the volume from the group, or onboard "
+                                 "with --no-ladder")
         self._ensure_policy(copies)
         policy_copies = self._policy_in_effect()
         target, previous, vol_objs = self._apply_policy(rec, volumes)

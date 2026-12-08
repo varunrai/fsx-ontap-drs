@@ -28,7 +28,7 @@ fit and you should not continue.
 | 6 | What production impact is acceptable during a drill? | Set `drill_qos_max_iops` and `drill_qos_max_mbps` (defaults 5000 IOPS and 50 MB/s, [G-08](validation/evidence.md#g-08)). In the lab the 50 MB/s cap held clone writes there for -13 % production IOPS. |
 | 7 | Is IP preservation required on recovery? | The recovery instance runs in the DR AZ subnet, so its IP differs from the source (this repository does not preserve it); plan a DNS update step in the recovery runbook. |
 | 8 | Is CHAP in use? How many sessions per target? Any WSFC or shared igroups? | WSFC or shared igroups: **Stop** (IQN rotation assumes one host per IQN). Two sessions per LIF are expected. CHAP for production initiators is not supported yet ([#22](https://github.com/varunrai/fsx-ontap-drs/issues/22)). |
-| 9 | Which FSxN ONTAP version and snapshot policies? | Several volumes need a consistency-group snapshot ([G-09](validation/evidence.md#g-09)). Drills clone the newest locked ladder snapshot by default (`snapshotSelection`: `newestLocked`, `matchDrsPit`, `lastVerifiedGood` or `latest`, [architecture](./architecture.md#drill-prepare)). Note the existing snapshot policies: the [ladder](#ladder) replaces the volume's policy (a consistency group's policy for several volumes). |
+| 9 | Which FSxN ONTAP version and snapshot policies? | Several volumes need a consistency-group snapshot ([G-09](validation/evidence.md#g-09)), and such a host gets no locked restore points ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)): put the LUNs in one volume to have them. Drills clone the newest locked ladder snapshot by default (`snapshotSelection`: `newestLocked`, `matchDrsPit`, `lastVerifiedGood` or `latest`, [architecture](./architecture.md#drill-prepare)). Note the existing snapshot policies: the [ladder](#ladder) replaces the volume's policy (one-volume hosts only). |
 | 10 | Who triggers a recovery? Is stopping the source EC2 automatically acceptable? | Decide who may set `allowFenceStop=true`; a real recovery fails closed without it ([G-02](validation/evidence.md#g-02), [#81](https://github.com/varunrai/fsx-ontap-drs/issues/81)). |
 | 11 | May SSM run PowerShell as SYSTEM on the host and write under `C:\ProgramData\FsxnDr`? | The DRS agent install and the disk report need it. If not, install the agent by hand and skip the disk report. |
 | 12 | SSM and AWS APIs through NAT or VPC endpoints? May the Lambda run in the VPC? | NAT is the tested design; endpoints are an option ([#26](https://github.com/varunrai/fsx-ontap-drs/issues/26)). The Lambda subnets must route to the FSxN management endpoint ([G-07](validation/evidence.md#g-07)). |
@@ -175,9 +175,8 @@ identity step went from about 2 min 10 s to about 41 s ([L-38](validation/eviden
 
 <a id="ladder"></a>**Locked snapshot ladder (`--ladder`, on by default).** Step 3 calls the Lambda's `ensure_ladder`
 action. It creates the snapshot policy `drsfsxn_ladder` (or lengthens it: it never lowers a count or a retention and
-never drops a schedule), attaches it to the volume, or to the host's consistency group for several volumes (the
-member volumes then get the policy `none`, so every restore point is one consistency-group snapshot), turns
-snapshot locking on and reads both back, failing closed if they did not take. It then takes one locked snapshot so
+never drops a schedule), attaches it to the host's volume, turns snapshot locking on and reads both back, failing closed if they did not
+take. It then takes one locked snapshot so
 a drill works straight away. The default is `hourly:24:24,daily:7:168` (24 hourly snapshots kept 24 hours, 7 daily
 kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` and `weekly`.
 - **A locked snapshot cannot be deleted before it expires, and neither can its volume or the file system.** Every
@@ -185,8 +184,20 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   longer before it changes anything. Use small values in test environments; the lab uses `5min:12:1` with
   `lock_max_hours = 3`.
 - The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
-- The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy.
-- `--no-ladder` skips the ladder and the tags; drills then need `snapshotSelection=latest` in the host record.
+- **One volume per host.** ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). A locked ladder therefore needs all of the host's LUNs in one volume,
+  outside any consistency group; a volume snapshot is consistent across the LUNs in it. `onboard.sh` refuses the
+  ladder, before it changes anything, when the LUNs span volumes or `--cg` is given, and `ensure_ladder` refuses a
+  volume that is in a consistency group. A host whose LUNs span volumes keeps consistency-group snapshots
+  ([G-09](validation/evidence.md#g-09)), not locked: onboard it with
+  `--no-ladder --cg <consistency group> --settings '{"snapshotSelection":"latest"}'`; `onboard.sh` checks the
+  consistency group and `latest` before it changes anything, and names the group preflight found. Its independent
+  copy is then the AWS Backup copy only, and the hourly anomaly check skips it (it watches locked restore points).
+- **Hosts onboarded before #196 whose LUNs span volumes** keep a record without `latest`: their drills fail closed
+  and the status page shows "Locked snapshots" as critical. Set `latest` with
+  `scripts/drs-test.sh settings '{"snapshotSelection":"latest"}'`, or move the LUNs into one volume and onboard
+  again with the ladder. Until then the daily sweep lists the host under missing restore points.
+- The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy, with or without the ladder.
+- `--no-ladder` skips the ladder; drills then need `snapshotSelection=latest` in the host record.
 - **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of
   `anomaly_growth_pct` (default 20) percent of the volume per hour freezes the host's verified restore point and
   sends an alert. A workload that rewrites much of its volume in an hour (bulk loads, index rebuilds,

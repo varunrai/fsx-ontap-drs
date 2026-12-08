@@ -67,7 +67,7 @@ variable "fsxn_storage_gb" {
 }
 
 variable "lab_volumes" {
-  description = "FSxN volumes (name -> MB) for the source servers' LUNs. null (default): <host>_data (100 GiB) and <host>_log (50 GiB) for every lab source; two volumes per host exercise the consistency-group path (G-09)."
+  description = "FSxN volumes (name -> MB) for the source servers' LUNs. null (default): one volume <host>_data (150 GiB) per lab source holding both LUNs, so the locked snapshot ladder applies (#196: ONTAP cannot lock snapshots on consistency-group members)."
   type        = map(number)
   default     = null
 }

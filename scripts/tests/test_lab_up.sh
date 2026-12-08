@@ -24,7 +24,7 @@ i=$(line_of '^terraform .*init'); a=$(line_of '^terraform .*apply'); b=$(line_of
 if [[ $RC -eq 0 ]] && [[ -n "$i$a$b$o" ]] && (( i < a && a < b && b < o )); then ok "stage order init($i) apply($a) bootstrap($b) onboard($o)"
 else bad "order (rc=$RC i=$i a=$a b=$b o=$o)"; fi
 grep -q 'apply -auto-approve' "$LOG" && ok "--yes passes -auto-approve" || bad "auto-approve"
-grep -q '^onboard --instance-id i-0123456789abcdef0 --hostname APP01 --iqn iqn.1991-05.com.microsoft:app01 --cg cg_app01' "$LOG" \
+grep -q '^onboard --instance-id i-0123456789abcdef0 --hostname APP01 --iqn iqn.1991-05.com.microsoft:app01 --region' "$LOG" \
   && ok "onboard args from lab outputs" || bad "onboard args"
 grep -q -- '--ladder 5min:12:1' "$LOG" && ok "lab onboard uses the short lab ladder (#180)" || bad "lab ladder"
 
@@ -40,11 +40,11 @@ TWO="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"i-0aaaaaaaaa
 reset "$FULL" down; EXTRA_ENV="$export_env $TWO" run lab-up.sh --yes
 if [[ $RC -eq 0 ]] && grep -q '^bootstrap --host APP01$' "$LOG" && grep -q '^bootstrap --host APP02$' "$LOG" \
    && [[ $(grep -c '^onboard' "$LOG") -eq 1 ]] && grep -q '^onboard --instance-id i-0123456789abcdef0 --hostname APP01' "$LOG" \
-   && grep -q 'scripts/onboard.sh --instance-id i-0aaaaaaaaaaaaaaaa --hostname APP02 --iqn iqn.1991-05.com.microsoft:app02 --cg cg_app02' "$T/out"
+   && grep -q 'scripts/onboard.sh --instance-id i-0aaaaaaaaaaaaaaaa --hostname APP02 --iqn iqn.1991-05.com.microsoft:app02 --region' "$T/out"
 then ok "two sources: both bootstrapped, APP01 onboarded, APP02 left with its onboard command"
 else bad "two sources (rc=$RC)"; fi
 reset "$FULL" down; EXTRA_ENV="$export_env $TWO" run lab-up.sh --yes --onboard-all
-[[ $RC -eq 0 && $(grep -c '^onboard' "$LOG") -eq 2 ]] && grep -q '^onboard --instance-id i-0aaaaaaaaaaaaaaaa --hostname APP02 --iqn iqn.1991-05.com.microsoft:app02 --cg cg_app02' "$LOG" \
+[[ $RC -eq 0 && $(grep -c '^onboard' "$LOG") -eq 2 ]] && grep -q '^onboard --instance-id i-0aaaaaaaaaaaaaaaa --hostname APP02 --iqn iqn.1991-05.com.microsoft:app02 --region' "$LOG" \
   && ok "--onboard-all onboards every source" || bad "--onboard-all (rc=$RC)"
 b2=$(line_of '^bootstrap --host APP02'); o1=$(line_of '^onboard'); (( b2 < o1 )) && ok "every bootstrap finishes before the first onboard" || bad "bootstrap/onboard order b2=$b2 o1=$o1"
 # one failing host's bootstrap stops before any onboard
