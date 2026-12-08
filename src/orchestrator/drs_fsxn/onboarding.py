@@ -1,6 +1,5 @@
 """Onboarding and diagnostics: host registration and the inspect helper."""
 
-import json
 
 from . import logic
 from .logic import FailClosed
@@ -34,7 +33,8 @@ class OnboardingMixin:
         if len(vols) > 1 and not merged.get("consistencyGroup") and merged.get("snapshotSelection") != "latest":
             raise ValueError(f"LUNs span {vols} without a consistencyGroup: locked restore points need one (G-09); "
                              "with allowInconsistentSnapshots also set snapshotSelection=latest")
-        self.aws.put_param(self.cfg.host_param(host), json.dumps(merged))
+        merged = self._update_host_record(host, {**(settings or {}), "hostname": host, "iqn": iqn,
+                                                 "instanceId": instance_id})
         return {"host": merged, "luns": [lun["name"] for lun in luns], "volumes": vols}
 
     def inspect(self, instance_id=None):

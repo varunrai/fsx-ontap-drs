@@ -213,7 +213,7 @@ Written only by the Lambda: created by `register_source` (validated against ONTA
     "lockUntil": "2026-12-15T09:40:12Z"
   },
   "verifiedHistory": [{ "snapshot": "drsfsxn_hourly.2026-12-08_0905", "…": "…" }],
-  "anomaly": { "since": "2026-12-08T11:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 34.5 },
+  "anomaly": { "since": "2026-12-08T11:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 34.5, "frozen": true },
   "anomalyHistory": [{ "since": "…", "clearedAt": "…", "reason": "…" }]
 }
 ```

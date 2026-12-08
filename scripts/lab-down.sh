@@ -5,7 +5,8 @@
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
 #      with exit 3 and nothing changed, unless --wait-locks waits it out (only up to lock_max_hours). An unreadable
 #      lock or a failed check also stops it (exit 3) unless --ignore-lock-check. No Lambda: skipped with a note.
-#      Before it waits or goes on, the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
+#      Before it waits or goes on, it disables the hourly ladder-check rule (an anomaly would extend a lock, #187) and
+#      the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
 #      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
@@ -85,7 +86,8 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda); a running lock stops here unless --wait-locks;"
-  echo "   then lab_release_ladder detaches the locked snapshot ladder and lab-down waits out the remaining locks"
+  echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
+  echo "   lab-down waits out the remaining locks"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
@@ -226,6 +228,12 @@ release_ladder() { # lab_release_ladder on every orchestrator Lambda that exists
   for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
   for f in "${fns[@]}"; do
     [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
+    # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
+    # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
+    local rule="${f%-orchestrator}-ladder-check"
+    aws_try aws events disable-rule --name "$rule"
+    if [[ $ARC -eq 0 ]]; then ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
+    else skipped "0) ladder-check rule $rule not disabled ($AERR); an anomaly could extend a lock by up to lock_max_hours"; fi
     if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
     else

@@ -85,6 +85,17 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
     the good copy. The risk is that good points age out, and the freeze prevents that.
   - **The AWS Backup plan is not disabled.** Later points are still useful for forensics.
   - **A first sample never alerts, and shrinking is not growth** (the ladder deleting expired snapshots).
+  - **One sample per volume per run.** A volume shared by several hosts is sampled once, and every host using it gets
+    the anomaly. A run less than 45 minutes after the last sample (a re-delivered event, a Lambda retry) neither
+    compares nor moves the sample.
+  - **An error never loses a hit.** The anomaly is written before the freeze. A freeze that fails stays
+    `frozen: false` and is retried every hour, and only once it succeeds. A hit whose host record could not be
+    written is kept as `pending` in the volume's sample and raised again on the next run.
+  - **Writers of the host record re-read it just before writing and change only their own keys**, so a drill
+    finishing or a recovery at the same moment cannot undo an anomaly. A verified mark is refused if an anomaly
+    appeared while the drill finished.
+  - **`lab-down.sh` disables the hourly rule** before it waits out the locks, so an anomaly cannot extend one
+    during the teardown.
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
