@@ -319,4 +319,10 @@ reset "$(jq -c '.fsx_describe_err="AccessDenied"' <<<"$FULL")"; run lab-down.sh 
   && ok "scratch volume lookup error: reported FAILED, nothing deleted" || bad "scratch lookup error (rc=$RC)"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q 'drsfsxn_rt_' "$T/out" && ok "dry-run lists the scratch volume step" || bad "dry-run scratch step"
+
+# #187: ladder_check samples (<prefix>/ladder) and backup restore test records (<prefix>/backup) are lab leftovers too
+reset "$(jq -c '.params.ladder=["/drs-fsxn/ladder/app01_data"] | .params.backup=["/drs-fsxn/backup/app01_data"]' <<<"$FULL")"
+run lab-down.sh --yes
+grep -q 'delete-parameters --names /drs-fsxn/ladder/app01_data' "$LOG" && grep -q 'delete-parameters --names /drs-fsxn/backup/app01_data' "$LOG" \
+  && ok "SSM ladder samples and backup test records deleted" || bad "ladder/backup params"
 exit $fail

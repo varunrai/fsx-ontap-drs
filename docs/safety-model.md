@@ -23,7 +23,7 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 | ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition ([G-23](validation/evidence.md#g-23)), live sessions from the old source ([G-02](validation/evidence.md#g-02)) |
 | Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |
 | Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. | Anything the layers above missed |
-| Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) | Locked ONTAP snapshots on the production volumes ([ladder](./onboarding.md#ladder)). Every lock the code sets or extends is clipped to `LOCK_MAX_HOURS` (lab: 3 h). Locks are only ever extended, never shortened, and the Lambda never deletes a locked snapshot or one whose lock it cannot read. Drills clone a locked snapshot by default; a passed drill marks it `lastVerifiedGood`; the daily sweep alerts when that point is missing or its lock is ending. | A corrupted or encrypted production LUN replacing every restore point; an operator or compromised credential deleting snapshots |
+| Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) | Locked ONTAP snapshots on the production volumes ([ladder](./onboarding.md#ladder)). Every lock the code sets or extends is clipped to `LOCK_MAX_HOURS` (lab: 3 h). Locks are only ever extended, never shortened, and the Lambda never deletes a locked snapshot or one whose lock it cannot read. Drills clone a locked snapshot by default; a passed drill marks it `lastVerifiedGood`; the daily sweep alerts when that point is missing or its lock is ending. An hourly `ladder_check` freezes it when snapshot space grows suspiciously fast (anomaly). | A corrupted or encrypted production LUN replacing every restore point; an operator or compromised credential deleting snapshots |
 | Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
 Also: drill clones are capped by a QoS policy so a drill cannot starve production ([G-08](validation/evidence.md#g-08)), and the DRS agent
@@ -73,6 +73,18 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   LUNs offline, keeps the current state as an unlocked `pre_restore_<epoch>` snapshot (read back on every volume
   before any overwrite), restores each LUN with single-file SnapRestore, which keeps every newer snapshot, and brings
   it online; volume SnapRestore is never used. A failure leaves the remaining LUNs offline. It never starts the host.
+- **Anomaly freeze** ([#187](https://github.com/varunrai/fsx-ontap-drs/issues/187)). Every hour `ladder_check`
+  samples each protected volume's snapshot space (`<prefix>/ladder/<volume>`). Growth of `ANOMALY_GROWTH_PCT`
+  (default 20) percent of the volume per hour or more, the pattern of a ransomware rewrite, sets
+  `anomaly = {since, volume, signal, pct}` on the host record, where `since` is the previous sample. It then extends
+  the `lastVerifiedGood` lock by `VERIFIED_LOCK_HOURS` (capped) and sends `DRS-FSxN ANOMALY <host>`. While it is
+  set, drills and the verified mark only use snapshots taken before `since`, and the status page shows the host as
+  drift. A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
+  reason, kept in `anomalyHistory`).
+  - **This is the "pause" of #180.** Snapshots and backups never overwrite an older point, so nothing is copied over
+    the good copy. The risk is that good points age out, and the freeze prevents that.
+  - **The AWS Backup plan is not disabled.** Later points are still useful for forensics.
+  - **A first sample never alerts, and shrinking is not growth** (the ladder deleting expired snapshots).
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is

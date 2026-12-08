@@ -187,6 +187,13 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
 - The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
 - The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy.
 - `--no-ladder` skips the ladder and the tags; drills then need `snapshotSelection=latest` in the host record.
+- **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of
+  `anomaly_growth_pct` (default 20) percent of the volume per hour freezes the host's verified restore point and
+  sends an alert. A workload that rewrites much of its volume in an hour (bulk loads, index rebuilds,
+  defragmentation) can trip it: watch the first weeks and raise the value if needed. To clear an anomaly after
+  checking the host:
+  `aws lambda invoke --function-name <orchestrator> --cli-binary-format raw-in-base64-out --payload
+  '{"action":"clear_anomaly","hostname":"APP01","confirmHostname":"APP01","reason":"bulk load, checked"}' out.json`.
 
 `--drill` runs a first drill afterwards. Replication needs time to reach `CONTINUOUS` after the agent install
 (about 55 minutes for 35 GiB in the lab); start the first drill only after that.

@@ -68,7 +68,7 @@ class DispatchTests(unittest.TestCase):
     def test_every_documented_action_has_a_handler(self):
         documented = {"prepare", "open_network", "verify_sessions", "finalize", "early_trigger", "teardown", "sweep",
                       "register_source", "lab_setup", "lab_cleanup", "inspect", "ontap_get", "preflight_facts",
-                      "ensure_ladder", "lab_release_ladder", "restore_luns"}
+                      "ensure_ladder", "lab_release_ladder", "restore_luns", "ladder_check", "clear_anomaly"}
         self.assertEqual(set(handler._actions(mock.MagicMock())), documented)
 
     def test_restore_luns_is_routed(self):
@@ -83,6 +83,13 @@ class DispatchTests(unittest.TestCase):
         for bad in ("true", "false", 1, None):
             with self.assertRaisesRegex(ValueError, "dryRun"):
                 self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01", "dryRun": bad})
+
+    def test_ladder_check_and_clear_anomaly_are_routed(self):
+        orch, _ = self._call({"action": "ladder_check"})
+        orch.ladder_check.assert_called_once_with()
+        orch, _ = self._call({"action": "clear_anomaly", "hostname": "APP01", "confirmHostname": "APP01",
+                              "reason": "false positive"})
+        orch.clear_anomaly.assert_called_once_with("APP01", "APP01", "false positive")
 
     def test_ensure_ladder_is_routed(self):
         sched = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]

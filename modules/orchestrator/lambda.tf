@@ -47,6 +47,7 @@ resource "aws_lambda_function" "orchestrator" {
       LOCK_MAX_HOURS              = tostring(var.lock_max_hours)
       VERIFIED_LOCK_HOURS         = tostring(var.verified_lock_hours)
       VERIFIED_WARN_HOURS         = tostring(var.verified_warn_hours)
+      ANOMALY_GROWTH_PCT          = tostring(var.anomaly_growth_pct)
       ISOLATED_SECURITY_GROUP_IDS = aws_security_group.isolated.id
       DRILL_SECURITY_GROUP_IDS    = join(",", [aws_security_group.isolated.id, aws_security_group.drill_iscsi.id])
       RECOVERY_SECURITY_GROUP_IDS = join(",", var.recovery_security_group_ids)

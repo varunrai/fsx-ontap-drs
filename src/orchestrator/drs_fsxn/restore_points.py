@@ -203,14 +203,7 @@ class RestorePointsMixin:
             self._note(f"#180: verified-good not marked: {name} is not older than the anomaly at "
                        f"{logic.iso_utc(anomaly)}")
             return None
-        target, clipped = logic.capped_expiry(now, self.cfg.verified_lock_hours * 3600, self.cfg.lock_max_hours)
-        held = []
-        for v, (vol_uuid, snap) in found.items():
-            current = logic.lock_expiry(snap)
-            if current < target:
-                self.ontap.set_snapshot_expiry(vol_uuid, snap["uuid"], logic.iso_utc(target))
-                current = target
-            held.append(current)
+        held, clipped = self._hold_verified(found.values(), now)
         created = min(logic._iso(s["create_time"]) for _, s in found.values())
         mark = {"snapshot": name, "createTime": logic.iso_utc(created), "verifiedAt": logic.iso_utc(now),
                 "instanceId": instance_id, "jobId": self._drill_job(instance_id), "lockUntil": logic.iso_utc(min(held))}
@@ -226,6 +219,126 @@ class RestorePointsMixin:
                            json.dumps({**rec, "lastVerifiedGood": latest, "verifiedHistory": history[:5]}))
         self._note(f"#180: verified-good {name}, locked until {mark['lockUntil']}" + (" (capped)" if clipped else ""))
         return mark
+
+    def _hold_verified(self, vol_snaps, now):
+        """Extend each (volume uuid, snapshot) lock to verified_lock_hours (capped, never shortened).
+        Returns (lock expiry per snapshot, clipped)."""
+        target, clipped = logic.capped_expiry(now, self.cfg.verified_lock_hours * 3600, self.cfg.lock_max_hours)
+        held = []
+        for vol_uuid, snap in vol_snaps:
+            current = logic.lock_expiry(snap)
+            if current is None or current < target:
+                self.ontap.set_snapshot_expiry(vol_uuid, snap["uuid"], logic.iso_utc(target))
+                current = target
+            held.append(current)
+        return held, clipped
+
+    # ------------------------------------------------------------------ anomaly (scheduled check, operator clear)
+    ANOMALY_FIELDS = "uuid,name,space.size,space.snapshot.used"
+
+    def ladder_check(self):
+        """#180, hourly: per protected volume, compare snapshot space with the previous sample in <prefix>/ladder.
+        Growth of anomaly_growth_pct percent of the volume per hour or more sets the host's anomaly (since = the
+        previous sample: snapshots after it may hold damaged data), extends the verified-good lock and alerts.
+        An anomaly already set is never overwritten; only clear_anomaly removes it. Hosts on
+        snapshotSelection=latest have no locked restore points and are skipped. One failing host never stops the rest."""
+        now = self._now()
+        report = {"checked": 0, "anomalies": [], "errors": []}
+        path = self.cfg.host_param("").rstrip("/")
+        for name in sorted(self.aws.list_params(path)):
+            host = name[len(path) + 1:]
+            try:
+                hit = self._ladder_check_host(host, now, report)
+                if hit:
+                    report["anomalies"].append(hit)
+            except Exception as e:  # noqa: BLE001 - reported, never swallowed
+                self._note(f"#180 ladder_check: {host} failed ({type(e).__name__}: {e})")
+                report["errors"].append({"host": host, "error": f"{type(e).__name__}: {e}"})
+        if report["errors"]:
+            self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: ladder check needs attention", json.dumps(report))
+        return report
+
+    def _ladder_check_host(self, host, now, report):
+        rec = self.aws.get_json_param(self.cfg.host_param(host))
+        if not isinstance(rec, dict) or not rec.get("iqn"):
+            raise FailClosed("host record unreadable or without an iqn")
+        if rec.get("snapshotSelection") == "latest":
+            return None
+        hits = []
+        for v in self._host_volumes(rec):
+            vol = self.ontap.volume(self.cfg.svm, v, fields=self.ANOMALY_FIELDS) or {}
+            space = vol.get("space") or {}
+            used, size = (space.get("snapshot") or {}).get("used"), space.get("size")
+            if not isinstance(used, int) or not isinstance(size, int):
+                raise FailClosed(f"{v}: snapshot space not readable ({space})")
+            key = self.cfg.ladder_param(v)
+            prev = self.aws.get_json_param(key)
+            self.aws.put_param(key, json.dumps({"used": used, "at": logic.iso_utc(now)}))
+            report["checked"] += 1
+            try:
+                prev_at = logic._iso(prev["at"]) if isinstance(prev, dict) else None
+            except (KeyError, ValueError, TypeError):
+                prev_at = None  # an unreadable sample is replaced; the next run compares again
+            if prev_at is None or not isinstance(prev.get("used"), int):
+                continue
+            hours = (now - prev_at).total_seconds() / 3600
+            if logic.growth_anomaly(prev["used"], used, size, hours, self.cfg.anomaly_growth_pct):
+                hits.append((prev_at, v, round(logic.growth_rate(prev["used"], used, size, hours), 1)))
+        if not hits:
+            return None
+        if rec.get("anomaly"):
+            self._note(f"#180 ladder_check: {host} grew fast again ({hits}); the anomaly since "
+                       f"{rec['anomaly'].get('since')} stays")
+            return None
+        since, volume, pct = min(hits)
+        anomaly = {"since": logic.iso_utc(since), "volume": volume, "signal": "snapshot-growth", "pct": pct}
+        rec = {**rec, "anomaly": anomaly}
+        frozen = self._freeze_verified(rec, now)
+        self.aws.put_param(self.cfg.host_param(host), json.dumps(rec))
+        msg = {"host": host, **anomaly, "threshold": self.cfg.anomaly_growth_pct, "verifiedLockUntil": frozen,
+               "next": "drills and restores now pick a snapshot older than 'since'; check the host, then clear the "
+                       "anomaly with the Lambda action clear_anomaly"}
+        self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN ANOMALY {host}", json.dumps(msg))
+        self._note(f"#180 ladder_check: ANOMALY {host}: {anomaly}")
+        return {"host": host, **anomaly}
+
+    def _freeze_verified(self, rec, now):
+        """Keep the last verified-good point: extend its lock (capped) on every volume that holds it, and update
+        lockUntil in rec. Returns the new lockUntil, or None when the host has no verified point."""
+        mark = rec.get("lastVerifiedGood") or {}
+        name = mark.get("snapshot")
+        if not name:
+            return None
+        found = []
+        for v in self._host_volumes(rec):
+            vol = self.ontap.volume(self.cfg.svm, v)
+            snap = next((s for s in self.ontap.snapshots(vol["uuid"], name) if s["name"] == name), None)
+            if snap:
+                found.append((vol["uuid"], snap))
+        if not found:
+            self._note(f"#180: verified-good {name} is gone; nothing to freeze")
+            return None
+        held, _ = self._hold_verified(found, now)
+        rec["lastVerifiedGood"] = {**mark, "lockUntil": logic.iso_utc(min(held))}
+        return rec["lastVerifiedGood"]["lockUntil"]
+
+    def clear_anomaly(self, hostname, confirm_hostname, reason):
+        """#180, operator only: the anomaly was checked. Moves it to anomalyHistory (ten newest) with when and why."""
+        host = normalize_host(hostname)
+        if normalize_host(confirm_hostname) != host:
+            raise FailClosed(f"clear_anomaly of {host} refused: confirmHostname {confirm_hostname!r} does not name it")
+        if not str(reason or "").strip():
+            raise FailClosed("clear_anomaly needs a reason (it is kept in the host record)")
+        host, rec = self._host_record(host)
+        anomaly = rec.get("anomaly")
+        if not anomaly:
+            return {"host": host, "cleared": None}
+        entry = {**anomaly, "clearedAt": logic.iso_utc(self._now()), "reason": str(reason).strip()}
+        rec = {k: v for k, v in rec.items() if k != "anomaly"}
+        rec["anomalyHistory"] = ([entry] + list(rec.get("anomalyHistory") or []))[:10]
+        self.aws.put_param(self.cfg.host_param(host), json.dumps(rec))
+        self._note(f"#180: anomaly on {host} cleared: {entry['reason']}")
+        return {"host": host, "cleared": anomaly}
 
     @staticmethod
     def _newer_point(last, created, name):

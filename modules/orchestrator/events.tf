@@ -60,10 +60,25 @@ resource "aws_cloudwatch_event_target" "sweep" {
   input = jsonencode({ action = "sweep" })
 }
 
+# #180: hourly snapshot-growth check; a jump freezes the host's verified-good restore point and alerts.
+resource "aws_cloudwatch_event_rule" "ladder_check" {
+  name                = "${var.name_prefix}-ladder-check"
+  description         = "Hourly snapshot growth check of the protected FSxN volumes (anomaly freeze, #180)"
+  schedule_expression = "rate(1 hour)"
+  tags                = local.tags
+}
+
+resource "aws_cloudwatch_event_target" "ladder_check" {
+  rule  = aws_cloudwatch_event_rule.ladder_check.name
+  arn   = aws_lambda_function.orchestrator.arn
+  input = jsonencode({ action = "ladder_check" })
+}
+
 resource "aws_lambda_permission" "events" {
   for_each = merge({
-    terminated = aws_cloudwatch_event_rule.instance_terminated.arn
-    sweep      = aws_cloudwatch_event_rule.sweep.arn
+    terminated   = aws_cloudwatch_event_rule.instance_terminated.arn
+    sweep        = aws_cloudwatch_event_rule.sweep.arn
+    ladder_check = aws_cloudwatch_event_rule.ladder_check.arn
   }, var.enable_early_trigger ? { running = aws_cloudwatch_event_rule.instance_running[0].arn } : {})
   statement_id  = "events-${each.key}"
   action        = "lambda:InvokeFunction"
