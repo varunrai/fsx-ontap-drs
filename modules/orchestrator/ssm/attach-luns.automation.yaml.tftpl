@@ -30,8 +30,8 @@ parameters:
   SnapshotSelection:
     type: String
     default: default
-    allowedValues: [default, latest, matchDrsPit]
-    description: Drill only. default = host record setting.
+    allowedValues: [default, newestLocked, matchDrsPit, lastVerifiedGood, latest]
+    description: Drill only. default = host record setting (newestLocked when unset); lastVerifiedGood re-tests the recorded verified point.
 mainSteps:
   - name: WaitForSsmOnline
     action: aws:waitForAwsResourceProperty

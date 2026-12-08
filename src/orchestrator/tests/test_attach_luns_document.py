@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import unittest
 
 SSM = os.path.join(os.path.dirname(__file__), "..", "..", "..", "modules", "orchestrator", "ssm")
@@ -26,6 +27,14 @@ def steps():
 
 
 class TemplateTests(unittest.TestCase):
+    def test_snapshot_selection_accepts_every_selection(self):
+        """review #184: a per-run lastVerifiedGood re-test must not be rejected by SSM."""
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+        from drs_fsxn import logic
+        block = TEMPLATE.split("SnapshotSelection:", 1)[1].split("\n  ", 1)[0] + TEMPLATE.split("SnapshotSelection:", 1)[1]
+        allowed = re.search(r"allowedValues: \[([^\]]*)\]", block).group(1)
+        self.assertEqual({v.strip() for v in allowed.split(",")}, {"default", *logic.SELECTIONS})
+
     def test_lambda_steps_use_invoke_lambda_function(self):
         lam = {n for n, b in steps() if "aws:invokeLambdaFunction" in b}
         self.assertEqual(lam, {"Prepare", "OpenNetwork", "VerifySessions", "Finalize", "NotifyFailure"})

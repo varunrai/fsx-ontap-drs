@@ -74,6 +74,12 @@ class DrillMixin:
             raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured; "
                              f"{selection} needs consistency-group restore points")
         by_vol = {v: self.ontap.snapshots(o["uuid"]) for v, o in vol_objs.items()}
+        if len(volumes) > 1:  # only a snapshot the consistency group took counts: same names alone are not proof
+            cg = self.ontap.cg(svm, rec["consistencyGroup"])
+            if not cg:
+                raise FailClosed(f"consistency group {rec['consistencyGroup']} not found")
+            taken = {s["name"] for s in self.ontap.cg_snapshots(cg["uuid"])}
+            by_vol = {v: [s for s in snaps if s["name"] in taken] for v, snaps in by_vol.items()}
         now = self._now()
         anomaly = self._anomaly_since(rec)
         if selection == "lastVerifiedGood":
@@ -92,7 +98,9 @@ class DrillMixin:
             name = logic.pick_locked_snapshot(by_vol, now, anomaly)
         if not name:
             raise FailClosed(f"#180: no locked restore point ({selection}) on {volumes}"
-                             + (f" before the anomaly at {logic.iso_utc(anomaly)}" if anomaly else ""))
+                             + (f" before the anomaly at {logic.iso_utc(anomaly)}" if anomaly else "")
+                             + "; set up the ladder (onboard.sh, Lambda action ensure_ladder) or set "
+                               "snapshotSelection=latest for a fresh, unlocked drill snapshot")
         self._note(f"#180: drill clones {name} ({selection})")
         return name
 
@@ -103,7 +111,9 @@ class DrillMixin:
             value = logic._iso(since) if since else None
         except ValueError:
             raise FailClosed(f"host record anomaly.since {since!r} is unreadable") from None
-        return value if value is None or value.tzinfo else None
+        if value is not None and value.tzinfo is None:  # ambiguous: never let it switch the anomaly gate off
+            raise FailClosed(f"host record anomaly.since {since!r} has no time zone; write it in UTC (…Z)")
+        return value
 
     def _fresh_drill_snapshot(self, ctx, volumes, vol_objs):
         """snapshotSelection=latest: a drill snapshot of now (created here when missing)."""
@@ -238,14 +248,19 @@ class DrillMixin:
         report["restorePoints"] = {"missing": [], "expiring": [], "expired": []}
         self._sweep_step(report, "restore points", self._sweep_restore_points, report["restorePoints"])
         if report["expiredRunning"] or report["errors"] or any(report["restorePoints"].values()):
-            self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: drill sweep needs attention", json.dumps(report))
+            subject = "DRS-FSxN: drill sweep needs attention"
+            if report["restorePoints"]["expired"]:
+                subject = "DRS-FSxN CRITICAL: verified restore point no longer locked"
+            self.aws.notify(self.cfg.sns_topic, subject, json.dumps(report))
         return report
 
     def _sweep_restore_points(self, out):
         """#180: per host, whether a verified-good restore point exists and how long its lock still holds.
         Hosts on snapshotSelection=latest opted out of locked restore points and are skipped."""
         now = self._now()
-        warn = now + logic.timedelta(hours=self.cfg.verified_warn_hours)
+        # A verified lock lasts min(verified, cap) hours; a wider window would flag every fresh mark as expiring.
+        lock_hours = min(self.cfg.verified_lock_hours, self.cfg.lock_max_hours)
+        warn = now + logic.timedelta(hours=min(self.cfg.verified_warn_hours, lock_hours / 2))
         path = self.cfg.host_param("").rstrip("/")
         for name, value in sorted(self.aws.list_params(path).items()):
             host = name[len(path) + 1:]

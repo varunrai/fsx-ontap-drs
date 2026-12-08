@@ -61,8 +61,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   - If the old source is already stopped or has no sessions, the recovery proceeds without a stop and the IQN
     rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale ([L-22](validation/evidence.md#l-22)).
 - **No locked restore point for the drill's selection** (`newestLocked`, `matchDrsPit`, `lastVerifiedGood`): the
-  drill does not start and nothing is cloned. Several volumes without a consistency group fail closed for these
-  selections even with `allowInconsistentSnapshots`.
+  drill does not start and nothing is cloned. For several volumes only consistency-group snapshots count. Several
+  volumes without a consistency group fail closed for these selections even with `allowInconsistentSnapshots`,
+  and `register_source` accepts that combination only with `snapshotSelection=latest`. An `anomaly.since` that
+  cannot be read, or has no time zone, fails closed.
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is

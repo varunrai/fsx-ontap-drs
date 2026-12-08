@@ -172,7 +172,18 @@ class FakeOntap:
 
     # cg / qos
     def create_cg(self, svm, name, volumes):
-        self.cgs[name] = {"uuid": _uuid(), "name": name, "volumes": volumes}
+        """Member snapshots added with cg="ladder-cg" (taken by the CG's policy) become this CG's snapshots."""
+        snaps = []
+        volumes_here = [v for v in volumes if v in self.vols]
+        for n in sorted({sn["name"] for v in volumes_here for sn in self.snaps[self.vols[v]["uuid"]]
+                         if sn.get("cg") == "ladder-cg"}):
+            cg_snap = _uuid()
+            snaps.append({"uuid": cg_snap, "name": n, "comment": ""})
+            for v in volumes_here:
+                for sn in self.snaps[self.vols[v]["uuid"]]:
+                    if sn["name"] == n and sn.get("cg") == "ladder-cg":
+                        sn["cg"] = cg_snap
+        self.cgs[name] = {"uuid": _uuid(), "name": name, "volumes": volumes, "snaps": snaps}
 
     def cg(self, svm, name):
         return self.cgs.get(name)

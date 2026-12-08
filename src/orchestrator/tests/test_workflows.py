@@ -159,6 +159,10 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_LOCK_HOURS": "24"}).verified_lock_hours, 24)
 
 
+    def test_config_verified_warn_hours_default_and_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_warn_hours, 48)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_WARN_HOURS": "1"}).verified_warn_hours, 1)
+
 class LadderTests(unittest.TestCase):
     """#180: ensure_ladder sets a locked snapshot policy on the host's volumes, never lowering one."""
     HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
@@ -387,6 +391,35 @@ class SelectionTests(unittest.TestCase):
         orch, _, _ = build(drill=True)
         with self.assertRaisesRegex(ValueError, "snapshotSelection"):
             orch.register_source("app01", SRC, settings={"snapshotSelection": "newest"})
+
+    # review #184
+    def test_multi_volume_same_name_that_is_not_a_cg_snapshot_fails_closed(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01"}, locked=False)
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        for v in ("app01_data", "app01_log"):  # same timestamp name from per-volume policies, not taken together
+            ontap.add_snapshot(v, "drsfsxn_hourly.x", "2026-11-14T01:00:00Z", lock=LOCK_UNTIL)
+        with self.assertRaisesRegex(FailClosed, "no locked restore point"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "create_flexclone"])
+
+    def test_naive_anomaly_since_fails_closed(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"anomaly": {"since": "2026-11-14T02:30:00"}})
+        with self.assertRaisesRegex(FailClosed, "anomaly"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "create_flexclone"])
+
+    def test_no_locked_point_error_names_the_remedy(self):
+        orch, _, _ = build(drill=True, locked=False)
+        with self.assertRaisesRegex(FailClosed, "ensure_ladder.*snapshotSelection=latest"):
+            orch.prepare(DR)
+
+    def test_register_inconsistent_multi_volume_needs_latest(self):
+        orch, _, aws = build(volumes=("app01_data", "app01_log"))
+        del aws.params[HOST_PARAM]
+        with self.assertRaisesRegex(ValueError, "snapshotSelection=latest"):
+            orch.register_source("APP01", SRC, settings={"allowInconsistentSnapshots": True})
+        orch.register_source("APP01", SRC, settings={"allowInconsistentSnapshots": True, "snapshotSelection": "latest"})
 
 
 class LabToolsTests(unittest.TestCase):
@@ -1250,8 +1283,11 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], LOCK_UNTIL)
 
     def test_multi_volume_cg_extends_every_parent(self):
-        orch, ontap, aws = self._drill(volumes=("app01_data", "app01_log"),
-                                       rec_extra={"consistencyGroup": "cg_app01"})
+        orch, ontap, aws = build(drill=True, volumes=("app01_data", "app01_log"),
+                                 rec_extra={"consistencyGroup": "cg_app01"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        orch.open_network(DR)
         orch.finalize(DR, "drill", "APP01")
         until = logic.iso_utc(self.NOW + logic.timedelta(hours=168))
         for v in ("app01_data", "app01_log"):
@@ -1266,6 +1302,23 @@ class VerifiedTests(unittest.TestCase):
         orch.finalize(DR, "drill", "APP01")
         self.assertNotIn("lastVerifiedGood", rec_of(aws))
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
+
+    def test_older_verified_point_does_not_replace_a_newer_one(self):
+        orch, ontap, aws = self._drill()
+        rec = rec_of(aws)
+        newer = {"snapshot": "drsfsxn_hourly.newer", "createTime": "2026-11-14T05:00:00Z", "instanceId": "i-old"}
+        rec["lastVerifiedGood"], rec["verifiedHistory"] = newer, [newer]
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"], newer)
+        self.assertEqual([h["snapshot"] for h in rec_of(aws)["verifiedHistory"]], [LOCKED, "drsfsxn_hourly.newer"])
+        self.assertEqual(self._lock(ontap)["snaplock_expiry_time"],
+                         logic.iso_utc(self.NOW + logic.timedelta(hours=168)))
+
+    def test_mark_records_the_snapshot_time(self):
+        orch, _, aws = self._drill()
+        orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(rec_of(aws)["lastVerifiedGood"]["createTime"], "2026-11-14T01:00:00Z")
 
     def test_marking_error_alerts_but_drill_succeeds(self):
         orch, ontap, aws = self._drill()
@@ -1304,6 +1357,20 @@ class RestorePointSweepTests(unittest.TestCase):
         aws.params.clear()
         self._hosts(aws, BAD={"lastVerifiedGood": {"snapshot": LOCKED, "lockUntil": "garbage"}})
         self.assertEqual(orch.sweep()["restorePoints"]["expired"], ["BAD"])
+
+    def test_warn_window_is_never_wider_than_half_the_lock(self):
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        orch.cfg.lock_max_hours = 3  # lab: a verified lock lasts 3 h, so a 48 h window would always warn
+        self._hosts(aws, FRESH=self._mark(3), LATE=self._mark(1))
+        self.assertEqual(orch.sweep()["restorePoints"], {"missing": [], "expiring": ["LATE"], "expired": []})
+
+    def test_expired_restore_point_alert_is_critical(self):
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        self._hosts(aws, GONE=self._mark(-1))
+        orch.sweep()
+        self.assertIn("CRITICAL", aws.notifications[-1][0])
 
     def test_sweep_quiet_when_all_fresh(self):
         orch, _, aws = build(drill=True)

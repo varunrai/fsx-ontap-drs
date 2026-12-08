@@ -211,14 +211,32 @@ class RestorePointsMixin:
                 self.ontap.set_snapshot_expiry(vol_uuid, snap["uuid"], logic.iso_utc(target))
                 current = target
             held.append(current)
-        mark = {"snapshot": name, "verifiedAt": logic.iso_utc(now), "instanceId": instance_id,
-                "jobId": self._drill_job(instance_id), "lockUntil": logic.iso_utc(min(held))}
+        created = min(logic._iso(s["create_time"]) for _, s in found.values())
+        mark = {"snapshot": name, "createTime": logic.iso_utc(created), "verifiedAt": logic.iso_utc(now),
+                "instanceId": instance_id, "jobId": self._drill_job(instance_id), "lockUntil": logic.iso_utc(min(held))}
         history = [mark] + [h for h in rec.get("verifiedHistory") or []
                             if (h.get("snapshot"), h.get("instanceId")) != (name, instance_id)]
+        last = rec.get("lastVerifiedGood") or {}
+        if self._newer_point(last, created, name):
+            self._note(f"#180: {name} verified; lastVerifiedGood stays the newer {last['snapshot']}")
+            latest = last
+        else:
+            latest = mark
         self.aws.put_param(self.cfg.host_param(host),
-                           json.dumps({**rec, "lastVerifiedGood": mark, "verifiedHistory": history[:5]}))
+                           json.dumps({**rec, "lastVerifiedGood": latest, "verifiedHistory": history[:5]}))
         self._note(f"#180: verified-good {name}, locked until {mark['lockUntil']}" + (" (capped)" if clipped else ""))
         return mark
+
+    @staticmethod
+    def _newer_point(last, created, name):
+        """True when the recorded lastVerifiedGood is another, newer snapshot (a mark never moves backwards)."""
+        if not last.get("snapshot") or last.get("snapshot") == name:
+            return False
+        try:
+            when = logic._iso(last.get("createTime") or "")
+        except ValueError:
+            return False  # an older record without createTime: the new mark replaces it
+        return when.tzinfo is not None and when > created
 
     def _drill_job(self, instance_id):
         try:

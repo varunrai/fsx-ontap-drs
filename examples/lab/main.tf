@@ -30,10 +30,11 @@ module "orchestrator" {
 
   drill_ttl_hours = var.drill_ttl_hours
   # #180: locks in the lab stay short so a locked snapshot can never hold up lab-down for long.
-  lock_max_hours     = var.lock_max_hours
-  drill_qos_max_iops = var.drill_qos_max_iops
-  drill_qos_max_mbps = var.drill_qos_max_mbps
-  alert_email        = var.alert_email
+  lock_max_hours      = var.lock_max_hours
+  verified_warn_hours = 1 # the lab's locks last at most lock_max_hours (3 h)
+  drill_qos_max_iops  = var.drill_qos_max_iops
+  drill_qos_max_mbps  = var.drill_qos_max_mbps
+  alert_email         = var.alert_email
 
   # Optional hosted status page (off by default), deployed with the primary file system's deployment. It discovers
   # the other deployments by tag. Read-only ONTAP user secret required.

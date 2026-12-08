@@ -96,14 +96,17 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
 1. The host record gives the production LUNs: the LUN maps of the igroups that contain the host IQN.
 2. Snapshot, by the host record's `snapshotSelection` ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)):
    - `newestLocked` (default): the newest **locked** ladder snapshot that every volume has
-     ([onboarding](./onboarding.md#ladder)). Several volumes share a name only through a consistency-group
-     snapshot, so the clones stay consistent.
+     ([onboarding](./onboarding.md#ladder)). For several volumes only a snapshot the consistency group took
+     counts (ONTAP lists it as a CG snapshot), so the clones stay consistent.
    - `matchDrsPit`: the newest locked snapshot not later than the DRS point in time.
    - `lastVerifiedGood`: the snapshot the last passed drill recorded (below).
    - `latest`: the old behaviour, a fresh drill snapshot of now (a consistency-group snapshot for several volumes).
 
-   No matching locked snapshot: the drill fails closed and nothing is cloned. A recorded `anomaly.since` limits
-   the choice to snapshots taken before it. Several volumes without a configured consistency group fail closed
+   No matching locked snapshot: the drill fails closed and nothing is cloned; the message names the fix (set up
+   the ladder, or `snapshotSelection=latest`). **Upgrading:** hosts registered before #180 have no ladder, so
+   their drills fail this way until `onboard.sh` is rerun (it adds the ladder) or the host record sets `latest`.
+   A recorded `anomaly.since` limits the choice to snapshots taken before it; a `since` without a time zone fails
+   closed. The Automation parameter `SnapshotSelection` takes the same values (or `default`) for one run. Several volumes without a configured consistency group fail closed
    ([safety-model.md](./safety-model.md#fail-closed-rules)); only `latest` honours `allowInconsistentSnapshots`.
 3. One FlexClone per volume, `drl_<id>_<volume>`, with the comment
    `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos`.
@@ -112,7 +115,9 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
    came from becomes the host record's `lastVerifiedGood` (also kept in `verifiedHistory`, five newest), and its
    lock is extended to `VERIFIED_LOCK_HOURS` (default 168), clipped to `LOCK_MAX_HOURS` and never shortened.
    Nothing is marked for a failed or contained drill, a `latest` drill snapshot (not locked), or a snapshot not
-   older than a recorded anomaly. A marking error sends an SNS alert and never fails the drill.
+   older than a recorded anomaly. A drill of an older snapshot (`matchDrsPit`) adds it to `verifiedHistory` and
+   extends its lock, but `lastVerifiedGood` stays the newer point. A marking error sends an SNS alert and never
+   fails the drill.
 
 ### Recovery and failback (`prepare`)
 
@@ -144,8 +149,8 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
   marker. It alerts on expired drills that are still running and on anything it could not clean up. A failure on
   one drill is reported and never stops the sweep of the others.
 - The sweep also checks every host record's restore point (`restorePoints` in its report): **missing** (no
-  `lastVerifiedGood` yet), **expiring** (its lock ends within `VERIFIED_WARN_HOURS`, default 48) or **expired**.
-  Any entry sends the same SNS alert; run a drill to verify a newer locked snapshot. Hosts on
+  `lastVerifiedGood` yet), **expiring** (its lock ends within `VERIFIED_WARN_HOURS`, default 48, never more than
+  half the verified lock; lab 1) or **expired** (the subject then says CRITICAL). Any entry sends the SNS alert; run a drill to verify a newer locked snapshot. Hosts on
   `snapshotSelection=latest` opted out and are skipped.
 - No clean-up ever deletes a locked snapshot, or one whose lock cannot be read.
 
@@ -201,6 +206,7 @@ Written only by the Lambda: created by `register_source` (validated against ONTA
     "verifiedAt": "2026-12-08T09:40:12Z",
     "instanceId": "i-0def…",
     "jobId": "drsjob-…",
+    "createTime": "2026-12-08T09:05:00Z",
     "lockUntil": "2026-12-15T09:40:12Z"
   },
   "verifiedHistory": [{ "snapshot": "drsfsxn_hourly.2026-12-08_0905", "…": "…" }],
