@@ -1,6 +1,7 @@
 """Shared state and helpers for the orchestrator workflows (detection, session guard, plan building)."""
 
 import time
+from datetime import datetime, timezone
 
 from . import logic
 from .logic import DRILL, NOOP, FailClosed
@@ -16,6 +17,10 @@ class OrchestratorBase:
         self.cfg, self.ontap, self.aws = cfg, ontap, aws
         self.sleep, self.clock = sleep, clock
         self.log = []
+
+    def _now(self):
+        """The orchestrator clock as an aware UTC datetime (lock rules compare datetimes)."""
+        return datetime.fromtimestamp(self.clock(), timezone.utc)
 
     def _note(self, msg):
         self.log.append(msg)

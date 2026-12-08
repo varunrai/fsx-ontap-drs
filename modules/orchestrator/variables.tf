@@ -97,6 +97,16 @@ variable "drill_ttl_hours" {
   default     = 72
 }
 
+variable "lock_max_hours" {
+  description = "Longest lock, in hours, the orchestrator may set or extend on a snapshot (#180). Every lock is clipped to it. Keep it small (a few hours) in lab and dev environments: a locked snapshot blocks deleting its volume and file system until it expires."
+  type        = number
+  default     = 840
+  validation {
+    condition     = var.lock_max_hours >= 1 && var.lock_max_hours <= 8760 && floor(var.lock_max_hours) == var.lock_max_hours
+    error_message = "lock_max_hours must be a whole number of hours between 1 and 8760."
+  }
+}
+
 variable "drill_qos_max_iops" {
   description = "QoS IOPS ceiling applied to drill FlexClones (G-08)."
   type        = number

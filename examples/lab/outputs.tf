@@ -138,3 +138,8 @@ output "fsx_file_system_ids" {
   description = "Every lab FSxN file system ID, by key (primary, then the additional_file_systems names)."
   value       = { for k, fs in aws_fsx_ontap_file_system.lab : k => fs.id }
 }
+
+output "lock_max_hours" {
+  description = "Longest snapshot lock in the lab (#180); lab-down.sh waits at most this long for a lock."
+  value       = var.lock_max_hours
+}

@@ -28,7 +28,9 @@ module "orchestrator" {
   # lab-bootstrap.sh and lab-down.sh call the mutating lab_setup and lab_cleanup actions. Lab only.
   enable_lab_actions = true
 
-  drill_ttl_hours    = var.drill_ttl_hours
+  drill_ttl_hours = var.drill_ttl_hours
+  # #180: locks in the lab stay short so a locked snapshot can never hold up lab-down for long.
+  lock_max_hours     = var.lock_max_hours
   drill_qos_max_iops = var.drill_qos_max_iops
   drill_qos_max_mbps = var.drill_qos_max_mbps
   alert_email        = var.alert_email

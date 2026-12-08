@@ -5,7 +5,9 @@ Nothing in this module talks to AWS or ONTAP, so every rule here is unit-testabl
 
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+UTC_TZ = timezone.utc
 
 DRILL = "drill"
 RECOVERY = "recovery"
@@ -13,6 +15,11 @@ NOOP = "noop"
 
 DRILL_PREFIX = "drl_"
 DRILL_MARKER = "drs-fsxn-drill"
+
+# #180: locked restore points
+LADDER_PREFIX = "drsfsxn_"
+LADDER_POLICY = "drsfsxn_ladder"
+LOCK_FIELD = "snaplock_expiry_time"  # ONTAP REST snapshot field holding the lock expiry
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
@@ -208,3 +215,45 @@ def pick_snapshot_for_pit(snapshots_by_volume, pit_iso):
 def _iso(value):
     v = value.replace("Z", "+00:00")
     return datetime.fromisoformat(v)
+
+
+# ------------------------------------------------------------ lock rules (#180)
+def _lock_value(snapshot):
+    """(present, expiry): whether the snapshot carries a lock field, and its parsed time (None if unparsable)."""
+    raw = (snapshot or {}).get(LOCK_FIELD)
+    if raw in (None, ""):
+        return False, None
+    try:
+        value = _iso(str(raw))
+    except ValueError:
+        return True, None
+    return True, (value if value.tzinfo is not None else None)  # no offset: the time is ambiguous, so unreadable
+
+
+def lock_expiry(snapshot):
+    """The snapshot's lock expiry as an aware datetime, or None (no lock field, or unparsable)."""
+    return _lock_value(snapshot)[1]
+
+
+def is_locked(snapshot, now):
+    """True only for a readable lock that has not expired: only such a snapshot counts as a locked restore point."""
+    expiry = lock_expiry(snapshot)
+    return expiry is not None and expiry > now
+
+
+def may_delete(snapshot, now):
+    """False for a locked snapshot and for one whose lock field cannot be read (assume locked: never delete)."""
+    present, expiry = _lock_value(snapshot)
+    return not present or (expiry is not None and expiry <= now)
+
+
+def capped_expiry(now, requested_seconds, cap_hours):
+    """(expiry, clipped): now + requested, never beyond now + cap. Every lock this code sets goes through here."""
+    requested = now + timedelta(seconds=max(0, int(requested_seconds)))
+    cap = now + timedelta(hours=cap_hours)
+    return (cap, True) if requested > cap else (requested, False)
+
+
+def iso_utc(value):
+    """ISO 8601 text ONTAP accepts for a time (UTC, seconds)."""
+    return value.astimezone(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%SZ")

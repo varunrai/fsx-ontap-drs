@@ -67,3 +67,8 @@ output "status_page_url" {
   description = "Hosted status page Function URL (phase 1: unauthenticated, data always redacted). null when enable_status_page is false."
   value       = var.enable_status_page ? aws_lambda_function_url.status[0].function_url : null
 }
+
+output "lock_max_hours" {
+  description = "Longest snapshot lock the orchestrator may set (#180); scripts check against it."
+  value       = var.lock_max_hours
+}

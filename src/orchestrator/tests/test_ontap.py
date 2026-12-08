@@ -90,3 +90,32 @@ class WaitAndPurgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotLockTests(unittest.TestCase):
+    """#180: a lock can only be extended, never shortened."""
+    def test_set_snapshot_expiry_refuses_shortening(self):
+        t = FakeTime()
+        c = client(t, [{"uuid": "s1", "snaplock_expiry_time": "2026-12-09T00:00:00Z"}])
+        with self.assertRaises(ValueError):
+            c.set_snapshot_expiry("v1", "s1", "2026-12-08T12:00:00Z")
+        self.assertEqual([m for m, _ in c.requests], ["GET"])
+
+    def test_set_snapshot_expiry_extends(self):
+        t = FakeTime()
+        c = client(t, [{"uuid": "s1", "snaplock_expiry_time": "2026-12-09T00:00:00Z"}, {}])
+        c.set_snapshot_expiry("v1", "s1", "2026-12-10T00:00:00Z")
+        self.assertEqual(c.requests[-1], ("PATCH", "/storage/volumes/v1/snapshots/s1"))
+
+    def test_snapshots_read_the_lock_field(self):
+        t = FakeTime()
+        c = client(t, [{"records": []}])
+        seen = {}
+        orig = c._request_once
+
+        def spy(method, path, params=None, body=None):
+            seen.update(params or {})
+            return orig(method, path, params, body)
+        c._request_once = spy
+        c.snapshots("v1")
+        self.assertIn("snaplock_expiry_time", seen["fields"])

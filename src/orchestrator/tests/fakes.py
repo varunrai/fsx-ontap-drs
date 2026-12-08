@@ -1,6 +1,7 @@
 """In-memory fakes for ONTAP and AWS used by the unit tests."""
 
 import itertools
+from datetime import datetime, timezone
 
 _ids = itertools.count(1)
 
@@ -26,6 +27,7 @@ class FakeOntap:
         self.cli_sessions_error = None
         self.relogin_after_shutdown = None
         self._serial = itertools.count(1000)
+        self.lock_now = lambda: datetime.now(timezone.utc)  # build() points this at the test clock
 
     # helpers to build state
     def add_volume(self, name, comment="", flexclone=False, parent=None):
@@ -41,6 +43,28 @@ class FakeOntap:
                "location": {"volume": {"name": vol}}}
         self.luns_[path] = lun
         return lun
+
+    def add_snapshot(self, vol, name, create_time, lock=None, comment="", cg=None):
+        snap = {"uuid": _uuid(), "name": name, "create_time": create_time, "comment": comment}
+        if lock is not None:
+            snap["snaplock_expiry_time"] = lock
+        if cg is not None:
+            snap["cg"] = cg
+        self.snaps[self.vols[vol]["uuid"]].append(snap)
+        return snap
+
+    def _locked(self, snap):
+        from drs_fsxn import logic
+        return not logic.may_delete(snap, self.lock_now())
+
+    def set_snapshot_expiry(self, volume_uuid, snapshot_uuid, expiry_iso):
+        from drs_fsxn import logic
+        snap = next(s for s in self.snaps[volume_uuid] if s["uuid"] == snapshot_uuid)
+        cur = snap.get("snaplock_expiry_time")
+        if cur and logic._iso(cur) > logic._iso(expiry_iso):
+            raise ValueError("refusing to shorten a lock")
+        self.calls.append(("set_snapshot_expiry", volume_uuid, snap["name"], expiry_iso))
+        snap["snaplock_expiry_time"] = expiry_iso
 
     # volumes
     def volume(self, svm, name, fields=None):
@@ -76,6 +100,8 @@ class FakeOntap:
     def delete_snapshot(self, volume_uuid, snapshot_uuid):
         snap = next(s for s in self.snaps[volume_uuid] if s["uuid"] == snapshot_uuid)
         self._assert_not_held_by_queue(snap["name"])
+        if self._locked(snap):
+            raise RuntimeError("snapshot is locked (snapshot locking)")
         if snap.get("cg"):
             raise RuntimeError("snapshot has not expired or is locked (code 1638555)")  # real ONTAP behaviour
         self.calls.append(("delete_snapshot", volume_uuid, snapshot_uuid))
@@ -95,6 +121,8 @@ class FakeOntap:
 
     def delete_volume(self, volume_uuid):
         name = next(n for n, v in self.vols.items() if v["uuid"] == volume_uuid)
+        if any(self._locked(sn) for sn in self.snaps.get(volume_uuid, [])):
+            raise RuntimeError(f"volume {name} holds a locked snapshot")
         self.calls.append(("delete_volume", name))
         self.recovery_queue.append(f"{name}_{next(_ids)}")
         del self.vols[name]
@@ -127,6 +155,9 @@ class FakeOntap:
     def delete_cg_snapshot(self, cg_uuid, snapshot_uuid):
         cg = next(c for c in self.cgs.values() if c["uuid"] == cg_uuid)
         self._assert_not_held_by_queue(next(s["name"] for s in cg["snaps"] if s["uuid"] == snapshot_uuid))
+        if any(self._locked(sn) for v in cg["volumes"] for sn in self.snaps[self.vols[v]["uuid"]]
+               if sn.get("cg") == snapshot_uuid):
+            raise RuntimeError("a copy of the consistency-group snapshot is locked")
         self.calls.append(("delete_cg_snapshot", cg["name"], snapshot_uuid))
         cg["snaps"] = [s for s in cg.get("snaps", []) if s["uuid"] != snapshot_uuid]
         for v in cg["volumes"]:

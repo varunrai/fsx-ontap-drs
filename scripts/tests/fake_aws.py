@@ -39,6 +39,16 @@ def ontap_body(st, path, params):
     if "consistency-groups" in path:
         return {"records": [{"name": "cg_app01",
                              "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
+    if path == "/storage/volumes":
+        return {"records": [{"uuid": "vu-1", "name": "app01_data"}, {"uuid": "vu-2", "name": "app01_log"}]}
+    if path.startswith("/storage/volumes/") and path.endswith("/snapshots"):
+        locks = st.get("snap_locks")
+        rec = {"name": "drsfsxn_hourly.0"}
+        if locks:
+            rec["snaplock_expiry_time"] = locks[0]
+            if path.startswith("/storage/volumes/vu-2") and len(locks) > 1:
+                st["snap_locks"] = locks[1:]  # the next check sees the next value
+        return {"records": [rec]}
     if "interfaces" in path:
         return {"records": [{"ip": {"address": x}} for x in st.get("lif_addrs", ["198.51.100.10", "198.51.100.11"])]}
     raise AssertionError(f"unexpected ONTAP GET {path}")
@@ -289,9 +299,12 @@ def main(argv):
     elif (svc, op) == ("lambda", "invoke"):
         p = json.loads(opt(a, "--payload"))
         act = p.get("action")
-        failing = [x for x in st.get("ontap_fail", []) if act == "ontap_get" and x in p["path"]]
+        paths = [q["path"] for q in p.get("requests", [])] or [p.get("path", "")]
+        failing = [x for x in st.get("ontap_fail", []) for q in paths if act == "ontap_get" and x in q]
         if failing:
             r = {"errorMessage": "ONTAP GET failed: simulated"}
+        elif act == "ontap_get" and "requests" in p:
+            r = [ontap_body(st, q["path"], q.get("params", {})) for q in p["requests"]]
         elif act == "ontap_get":
             r = ontap_body(st, p["path"], p["params"])
         elif act == "preflight_facts":

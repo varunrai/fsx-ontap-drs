@@ -115,8 +115,17 @@ class OntapClient:
 
     def snapshots(self, volume_uuid, name_glob="*"):
         return self.records(
-            f"/storage/volumes/{volume_uuid}/snapshots", name=name_glob, fields="uuid,name,create_time,comment"
+            f"/storage/volumes/{volume_uuid}/snapshots", name=name_glob, fields="uuid,name,create_time,comment,snaplock_expiry_time"
         )
+
+    def set_snapshot_expiry(self, volume_uuid, snapshot_uuid, expiry_iso):
+        """#180: extend a snapshot's lock. Never shortens it: an earlier time than the current lock is refused."""
+        from .logic import _iso  # local: keeps the client free of the rules module at import time
+        path = f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}"
+        current = (self.get(path, fields="snaplock_expiry_time") or {}).get("snaplock_expiry_time")
+        if current and _iso(current) > _iso(expiry_iso):
+            raise ValueError(f"refusing to shorten the lock of snapshot {snapshot_uuid} ({current} -> {expiry_iso})")
+        self.patch(path, {"snaplock_expiry_time": expiry_iso})
 
     def delete_snapshot(self, volume_uuid, snapshot_uuid):
         self.delete(f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}")
@@ -176,7 +185,8 @@ class OntapClient:
         self.delete(f"/application/consistency-groups/{cg_uuid}")
 
     def cg(self, svm, name):
-        recs = self.records("/application/consistency-groups", **{"svm.name": svm, "name": name})
+        recs = self.records("/application/consistency-groups",
+                            **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name"})
         return recs[0] if recs else None
 
     def cgs_for_volume(self, svm, volume_name):

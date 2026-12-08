@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -47,6 +48,106 @@ class HelperTests(unittest.TestCase):
         aws.jobs[aws.ri[DR]["jobID"]]["initiatedBy"] = "DIAGNOSTIC"
         aws.ri[DR]["isDrill"] = False
         self.assertIn("notes", orch.prepare(DR))
+
+
+class LockRuleTests(unittest.TestCase):
+    """#180: lock cap and lock reading rules."""
+    NOW = logic._iso("2026-12-08T10:00:00Z")
+
+    def test_capped_expiry_clips_to_cap(self):
+        expiry, clipped = logic.capped_expiry(self.NOW, 10 * 3600, 3)
+        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T13:00:00Z"), True))
+
+    def test_capped_expiry_under_cap_unchanged(self):
+        expiry, clipped = logic.capped_expiry(self.NOW, 3600, 3)
+        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T11:00:00Z"), False))
+
+    def test_lock_expiry_missing_is_none(self):
+        self.assertIsNone(logic.lock_expiry({"name": "s"}))
+
+    def test_is_locked_future_and_past(self):
+        self.assertTrue(logic.is_locked({"snaplock_expiry_time": "2026-12-08T11:00:00Z"}, self.NOW))
+        self.assertFalse(logic.is_locked({"snaplock_expiry_time": "2026-12-08T09:00:00Z"}, self.NOW))
+        self.assertTrue(logic.may_delete({"snaplock_expiry_time": "2026-12-08T09:00:00Z"}, self.NOW))
+        self.assertTrue(logic.may_delete({"name": "s"}, self.NOW))
+
+    def test_lock_time_without_offset_is_unreadable(self):
+        snap = {"snaplock_expiry_time": "2026-12-08T11:00:00"}
+        self.assertIsNone(logic.lock_expiry(snap))
+        self.assertFalse(logic.is_locked(snap, self.NOW))
+        self.assertFalse(logic.may_delete(snap, self.NOW))
+
+    def test_iso_utc_formats_for_ontap(self):
+        self.assertEqual(logic.iso_utc(self.NOW), "2026-12-08T10:00:00Z")
+
+    def test_unparsable_lock_is_not_locked_but_not_deletable(self):
+        snap = {"snaplock_expiry_time": "garbage"}
+        self.assertFalse(logic.is_locked(snap, self.NOW))
+        self.assertFalse(logic.may_delete(snap, self.NOW))
+
+
+class LockedSnapshotSafetyTests(unittest.TestCase):
+    """#180: locked snapshots are never deleted, by the fake (like ONTAP) or by teardown."""
+    def test_fake_refuses_deleting_locked_snapshot_and_its_volume(self):
+        ontap = FakeOntap()
+        v = ontap.add_volume("app01_data")
+        snap = ontap.add_snapshot("app01_data", "drsfsxn_hourly.1", "2026-12-08T09:00:00Z",
+                                  lock="2099-01-01T00:00:00Z")
+        with self.assertRaisesRegex(RuntimeError, "locked"):
+            ontap.delete_snapshot(v["uuid"], snap["uuid"])
+        with self.assertRaisesRegex(RuntimeError, "locked"):
+            ontap.delete_volume(v["uuid"])
+
+    def test_teardown_never_deletes_a_locked_snapshot(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u][0]["snaplock_expiry_time"] = "2099-01-01T00:00:00Z"
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if r.startswith("snapshot")])
+        self.assertEqual(ontap.snaps[u][0]["name"], logic.drill_tag(DR))
+
+    def test_teardown_never_deletes_a_snapshot_with_unreadable_lock(self):
+        orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        u = ontap.vols["app01_data"]["uuid"]
+        ontap.snaps[u][0]["snaplock_expiry_time"] = "garbage"
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if r.startswith("snapshot")])
+
+    def _cg_drill(self, locked_volume):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"),
+                               rec_extra={"consistencyGroup": "cg_app01", "snapshotSelection": "latest"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        u = ontap.vols[locked_volume]["uuid"]
+        next(sn for sn in ontap.snaps[u] if sn["name"] == tag)["snaplock_expiry_time"] = "2099-01-01T00:00:00Z"
+        return orch, ontap, tag
+
+    def test_cg_snapshot_kept_when_a_member_not_passed_in_is_locked(self):
+        orch, ontap, tag = self._cg_drill("app01_log")
+        removed = orch._delete_drill_snapshots(tag, ["app01_data"])  # the orphan sweep passes one volume
+        self.assertFalse([r for r in removed if "snapshot" in r])
+        self.assertEqual(len(ontap.cgs["cg_app01"]["snaps"]), 1)
+        for v in ("app01_data", "app01_log"):
+            self.assertTrue(any(sn["name"] == tag for sn in ontap.snaps[ontap.vols[v]["uuid"]]))
+
+    def test_teardown_with_one_locked_cg_copy_keeps_all_copies_and_does_not_fail(self):
+        orch, ontap, tag = self._cg_drill("app01_log")
+        out = orch.teardown(DR)
+        self.assertFalse([r for r in out["removed"] if "snapshot" in r])
+        self.assertTrue(any(sn["name"] == tag for sn in ontap.snaps[ontap.vols["app01_data"]["uuid"]]))
+
+    def test_fake_refuses_deleting_a_cg_snapshot_with_a_locked_copy(self):
+        orch, ontap, tag = self._cg_drill("app01_log")
+        cg = ontap.cgs["cg_app01"]
+        with self.assertRaisesRegex(RuntimeError, "locked"):
+            ontap.delete_cg_snapshot(cg["uuid"], cg["snaps"][0]["uuid"])
+
+    def test_config_lock_max_hours_default_and_env(self):
+        self.assertEqual(Config.from_env({"SVM_NAME": "s"}).lock_max_hours, 840)
+        self.assertEqual(Config.from_env({"SVM_NAME": "s", "LOCK_MAX_HOURS": "3"}).lock_max_hours, 3)
 
 
 class LabToolsTests(unittest.TestCase):
@@ -184,6 +285,7 @@ def build(drill=True, volumes=("app01_data",), rec_extra=None):
     def sleep(s):
         t[0] += s
 
+    ontap.lock_now = lambda: datetime.fromtimestamp(t[0], timezone.utc)  # locks follow the test clock
     return Orchestrator(cfg, ontap, aws, sleep=sleep, clock=lambda: t[0]), ontap, aws
 
 
@@ -911,7 +1013,7 @@ class TeardownTests(unittest.TestCase):
     def test_sweep(self):
         orch, ontap, aws = build(drill=True)
         orch.prepare(DR)
-        orch.clock = lambda: 10 ** 12
+        orch.clock = lambda: 10 ** 10  # far future, still a valid datetime
         self.assertEqual(orch.sweep()["expiredRunning"], [DR])
         aws.states[DR] = "terminated"
         self.assertEqual(orch.sweep()["tornDown"], [DR])
