@@ -12,7 +12,8 @@ case "$sub" in
   destroy) [[ -n "${FAKE_TF_FAIL_ONCE:-}" && -e "$FAKE_TF_FAIL_ONCE" ]] && { rm -f "$FAKE_TF_FAIL_ONCE"; echo "Error: DependencyViolation" >&2; exit 1; }
            rm -f "$FAKE_TF_STATE"; exit 0 ;;
   state) [[ -n "${FAKE_TF_STATE_ERR:-}" ]] && { echo "$FAKE_TF_STATE_ERR" >&2; exit 1; }
-         [[ -e "$FAKE_TF_STATE" ]] && echo aws_vpc.lab; exit 0 ;;
+         [[ " $* " == *" rm "* ]] && exit 0
+         [[ -e "$FAKE_TF_STATE" ]] && { echo aws_vpc.lab; [[ -n "${FAKE_TF_STATE_EXTRA:-}" ]] && echo "$FAKE_TF_STATE_EXTRA"; }; exit 0 ;;
 esac
 [[ -e "$FAKE_TF_STATE" ]] || exit 1
 case "${@: -1}" in

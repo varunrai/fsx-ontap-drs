@@ -293,6 +293,14 @@ r=$(line_of 'lambda invoke.*lab_release_ladder'); t=$(line_of '^drs terminate-re
 reset "$(jq -c '.no_lambda=true' <<<"$FULL")"; run lab-down.sh --yes
 grep -q 'ladder may still be attached' "$T/out" && grep -q 'snapshot-policy none' "$T/out" \
   && ok "missing Lambda: says the ladder may still be attached and how to detach it" || bad "missing lambda note"
+# #186: an air-gapped backup vault cannot be deleted before its minimum retention; destroy must still succeed
+AG='module.backup[0].aws_backup_logically_air_gapped_vault.this[0]'
+reset "$FULL"; EXTRA_ENV="FAKE_TF_STATE_EXTRA=$AG" run lab-down.sh --yes
+r=$(line_of "state rm .*aws_backup_logically_air_gapped_vault"); d=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$r" && -n "$d" ]] && (( r < d )) && grep -q 'air-gapped' "$T/out" && grep -q 'minimum retention' "$T/out" \
+  && ok "air-gapped vault left out of destroy, named with why" || bad "air-gapped vault (rc=$RC r=$r d=$d)"
+reset "$FULL"; run lab-down.sh --yes
+! grep -q 'state rm' "$LOG" && ok "no air-gapped vault: no state rm" || bad "state rm without vault"
 reset "$FULL"; run lab-down.sh --dry-run
 grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
 exit $fail

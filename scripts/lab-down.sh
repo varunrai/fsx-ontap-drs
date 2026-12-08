@@ -90,7 +90,8 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
   echo "d) delete SSM parameters under <prefix>/host, <prefix>/disks and <prefix>/onboarding (every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
-  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more)"
+  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more); an air-gapped backup vault is"
+  echo "   left out of Terraform first (it cannot be deleted before its minimum retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs only if the region has no DRS source servers and no recovery instances"
   $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available only if the region has no DRS source servers and no recovery instances"
@@ -413,6 +414,16 @@ STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>"$err")" || trc=$?
 if [[ $trc -ne 0 ]] && ! grep -Eiq 'No state file' "$err"; then
   failed "terraform state list failed ($(tr '\n' ' ' <"$err")); not treating it as already destroyed" f
 elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
+  # #186: an air-gapped backup vault (opt-in backup_air_gapped) cannot be deleted while it holds recovery points
+  # younger than its minimum retention, so destroy would fail on it. Leave it out of Terraform and name it.
+  while IFS= read -r addr; do
+    [[ "$addr" == *aws_backup_logically_air_gapped_vault* ]] || continue
+    if terraform -chdir="$TF_DIR" state rm "$addr" >/dev/null 2>&1; then
+      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until their minimum retention ends; delete it then with aws backup delete-backup-vault"
+    else
+      failed "terraform state rm $addr failed; destroy may fail on the air-gapped vault" f
+    fi
+  done <<<"$STATE_LIST"
   if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy"
   elif [[ -n "$VPC" ]] && $CAN_AWS; then
     echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"

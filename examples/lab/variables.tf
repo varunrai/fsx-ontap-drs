@@ -180,3 +180,15 @@ variable "manage_drs_replication_template" {
   type        = bool
   default     = false
 }
+
+variable "enable_backup" {
+  description = "Deploy modules/backup (#180): an AWS Backup plan for the FSx volumes onboard.sh tags drs-fsxn:protect=true, into a standard vault that lab-down deletes with its recovery points."
+  type        = bool
+  default     = false
+}
+
+variable "backup_air_gapped" {
+  description = "Also copy into a logically air-gapped vault. It cannot be deleted before its minimum retention (7 days) and bills until then; lab-down leaves it in place and names it."
+  type        = bool
+  default     = false
+}
