@@ -23,7 +23,7 @@ reset "$FULL"; run lab-down.sh
 
 reset "$FULL"; run lab-down.sh --yes
 t=$(line_of '^drs terminate-recovery-instances'); d=$(line_of '^drs disconnect-source-server'); x=$(line_of '^drs delete-source-server')
-c=$(line_of '^lambda invoke'); s=$(line_of '^ssm delete-parameters'); g=$(line_of '^ec2 delete-security-group'); f=$(line_of '^terraform .*destroy'); l=$(line_of '^ec2 describe-volumes')
+c=$(line_of '^lambda invoke.*lab_cleanup'); s=$(line_of '^ssm delete-parameters'); g=$(line_of '^ec2 delete-security-group'); f=$(line_of '^terraform .*destroy'); l=$(line_of '^ec2 describe-volumes')
 if [[ $RC -eq 0 && -n "$t$d$x$c$s$g$f$l" ]] && (( t < d && d < x && x < c && c < s && s < g && g < f && f < l )); then
   ok "full teardown order a($t) b($d,$x) c($c) d($s) e($g) f($f) g($l)"
 else bad "full order (rc=$RC t=$t d=$d x=$x c=$c s=$s g=$g f=$f l=$l)"; fi
@@ -51,7 +51,8 @@ reset "$FULL"; EXTRA_ENV="CONFIRM=yes" run lab-down.sh
 reset "$(jq -c '.agent=false | .no_lambda=true | .recovery_instances=[] | .params={} | .sgs=[]' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q '^skipped: c)' "$T/out" && grep -q '^skipped: a)' "$T/out" && grep -q '^skipped: b)' "$T/out" \
   && ! grep -q '^lambda invoke' "$LOG" && grep -q '^terraform .*destroy' "$LOG" && ! grep -qE "$DELETES" "$LOG" \
-  && ok "partial lab: rc 0 with skipped lines, destroy still runs" || bad "partial lab (rc=$RC)"
+  && grep -q '^skipped: 0) lock check' "$T/out" \
+  && ok "partial lab: rc 0 with skipped lines (lock check too), destroy still runs" || bad "partial lab (rc=$RC)"
 
 # already-disconnected server is only deleted
 reset "$(jq -c '.server_disconnected=true' <<<"$FULL")"; run lab-down.sh --yes
@@ -239,4 +240,29 @@ reset "$FULL"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"A
 grep -q 'other lab sources: *(terraform output sources)' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run names the lab's other sources without calling terraform" || bad "dry-run lab sources"
 reset "$FULL"; run lab-down.sh --dry-run --extra-host "$X:cg_app02"
 grep -q "extra hosts: *$X" "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists the extra host" || bad "dry-run extra"
+# --- #180 step 0: snapshot locks must never leave the lab half deleted
+SOON="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%S+00:00)"; PAST=2000-01-01T00:00:00Z
+MUT='^drs terminate|^drs disconnect|^drs delete|^ssm delete|^ec2 delete|destroy|lab_cleanup'
+reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'locked until' "$T/out" && grep -q -- '--wait-locks' "$T/out" \
+  && ok "lock in the future: rc 3, nothing deleted, says when" || bad "locked refuse (rc=$RC)"
+reset "$(jq -c --arg l "$PAST" '.snap_locks=[$l]' <<<"$FULL")"; run lab-down.sh --yes
+z=$(line_of '^lambda invoke.*ontap_get'); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$z" && -n "$t" ]] && (( z < t )) && grep -q '^ok: 0) lock check' "$T/out" \
+  && ok "expired locks: step 0 before a, teardown runs" || bad "expired locks (rc=$RC z=$z t=$t)"
+reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
+[[ $RC -eq 0 ]] && grep -q '^terraform .*destroy' "$LOG" && grep -q 'waiting' "$T/out" \
+  && ok "--wait-locks waits for the lock, then tears down" || bad "--wait-locks (rc=$RC)"
+reset "$(jq -c '.snap_locks=["2099-01-01T00:00:00Z"]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'longer than' "$T/out" \
+  && ok "lock beyond lock_max_hours: rc 3 even with --wait-locks" || bad "beyond cap (rc=$RC)"
+reset "$(jq -c '.snap_locks=["garbage"]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && ok "unreadable lock: rc 3, nothing deleted" || bad "unreadable lock (rc=$RC)"
+reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q -- '--ignore-lock-check' "$T/out" \
+  && ok "lock check failed: rc 3, nothing deleted" || bad "check failed (rc=$RC)"
+reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes --ignore-lock-check
+[[ $RC -eq 0 ]] && grep -q '^terraform .*destroy' "$LOG" && ok "--ignore-lock-check proceeds" || bad "ignore (rc=$RC)"
+reset "$FULL"; run lab-down.sh --dry-run
+grep -q '^0) ' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run lists step 0" || bad "dry-run step 0"
 exit $fail

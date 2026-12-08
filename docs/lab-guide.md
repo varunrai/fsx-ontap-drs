@@ -127,7 +127,16 @@ and snapshots made for the adopted disks can stay behind: look for them before y
 ```bash
 scripts/lab-down.sh --dry-run        # print the plan and resolved names, call nothing
 scripts/lab-down.sh --yes            # destructive; without --yes it prints the plan and exits 2
+scripts/lab-down.sh --yes --wait-locks   # wait for running snapshot locks (at most lock_max_hours), then tear down
 ```
+
+**Snapshot locks first.** A locked snapshot cannot be deleted before its lock runs out, and neither can its volume
+or the file system. The lab keeps every lock short (`lock_max_hours = 3` in `examples/lab`), and `lab-down.sh`
+reads the locks on every lab volume before it deletes anything. A lock still running stops it with exit 3 and
+nothing changed, naming the time to rerun; `--wait-locks` waits instead. If the check itself cannot run (the
+Lambda answers with an error, or a lock time cannot be read) it also stops, unless you pass `--ignore-lock-check`.
+When the Lambda no longer exists (a destroy that already removed it), the check is skipped: if `terraform destroy`
+then fails on an FSx volume, wait out the lock (at most `lock_max_hours`) and rerun.
 
 `CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
 terminates the DRS recovery instances of the lab source,

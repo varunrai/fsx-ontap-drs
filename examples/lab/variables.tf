@@ -133,6 +133,12 @@ variable "drill_ttl_hours" {
   default     = 72
 }
 
+variable "lock_max_hours" {
+  description = "Longest snapshot lock in the lab (#180). A locked snapshot blocks deleting its volume and the file system; lab-down.sh waits for or reports any running lock."
+  type        = number
+  default     = 3
+}
+
 variable "drill_qos_max_iops" {
   description = "QoS IOPS ceiling applied to drill FlexClones (G-08)."
   type        = number
