@@ -320,6 +320,7 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 | [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate`, `settings`. |
 | [lab-down.sh](../scripts/lab-down.sh) | lab | destroys | Ordered, guarded teardown; plan only without `--yes`. |
 | [restore-lun.sh](../scripts/restore-lun.sh) | both | changes production LUNs | Restores a stopped host's LUNs in place from a snapshot (default `lastVerifiedGood`) after keeping the current state. `--dry-run` shows the plan; `--yes` restores; with neither it exits 2. |
+| [backup-restore-test.sh](../scripts/backup-restore-test.sh) | both | creates and deletes a scratch volume | Restores the newest AWS Backup recovery point of a protected volume to `drsfsxn_rt_<epoch>`, compares its LUNs with production, deletes it, and records the result in SSM `<prefix>/backup/<volume>`. Needs `--yes`. |
 | [check-no-ids.sh](../scripts/check-no-ids.sh) | CI | read only | Fails if real AWS identifiers appear in the repository. |
 
 ### Lambda actions by caller
