@@ -89,14 +89,21 @@ case "${1:-}" in
     for i in $(seq 1 40); do
       left="$(invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq '.drillVolumes | length')"
       if [[ "$left" == "0" ]]; then
-        # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal.
+        # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal: a failed
+        # disconnect or delete is logged and the script still ends with exit 0 (#221).
         for j in $(seq 1 20); do
           st="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" \
             --query 'items[0].ec2InstanceState' --output text 2>/dev/null || true)"
           if [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]]; then
-            aws drs disconnect-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1; sleep 5
-            aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 \
-              && log "recovery-instance record deleted"
+            aws drs disconnect-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 \
+              || log "could not disconnect the recovery-instance record $2 (continuing)"
+            sleep 5
+            if aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1; then
+              log "recovery-instance record deleted"
+            else
+              log "could not delete the recovery-instance record $2; delete it later:" \
+                "aws drs delete-recovery-instance --recovery-instance-id $2"
+            fi
             break
           fi
           [[ -z "$st" || "$st" == "None" ]] && break
