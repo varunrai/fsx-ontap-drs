@@ -306,7 +306,7 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 | [config.py](../src/orchestrator/drs_fsxn/config.py), [logic.py](../src/orchestrator/drs_fsxn/logic.py) | Environment settings; the pure rules (mode, naming, ownership guards) |
 | [ontap.py](../src/orchestrator/drs_fsxn/ontap.py), [aws.py](../src/orchestrator/drs_fsxn/aws.py), [preflight_facts.py](../src/orchestrator/drs_fsxn/preflight_facts.py) | The ONTAP REST client, the boto3 adapter, the read-only preflight facts |
 
-### Several file systems: backends ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125), phase 1)
+### Several file systems: backends ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125))
 
 One orchestrator Lambda can serve several FSx for ONTAP file systems ("backends"). The registry is one JSON object in
 the SSM parameter that `BACKENDS_PARAM` names:
@@ -339,9 +339,49 @@ Without `BACKENDS_PARAM` the Lambda has one backend, `default`, built from `ONTA
 - `inspect`, `ontap_get`, `preflight_facts` and the lab actions take an optional `backend` (default: the only backend,
   else the one named `default`).
 
-Phase 1 is the orchestrator code only. The Terraform input, the IAM allow-list of exactly the registry's secrets, the
-status page and `--backend` in the scripts follow in later phases. One Lambda that can read every backend's ONTAP
-secret has a wider blast radius than one deployment per file system; the owner chose that trade-off (#125).
+One Lambda that can read every backend's ONTAP secret has a wider blast radius than one deployment per file system;
+the owner chose that trade-off (#125).
+
+#### Terraform: `file_systems` (phase 2)
+
+The orchestrator module takes either the single form (`fsxn_management_ip`, `svm_name`, `ontap_secret_arn`,
+`fsxn_security_group_id`, and optionally `fsxn_file_system_id` and `status_ontap_*`) or `file_systems`, a map of
+file systems by registry name. Mixing both, or giving neither, fails the plan.
+
+```hcl
+file_systems = {
+  default = {                                   # the existing file system: keeps /<name_prefix> and its rules
+    management_ip           = "198.51.100.10"
+    svm_name                = "svm1"
+    ontap_secret_arn        = "arn:aws:secretsmanager:…"
+    security_group_id       = "sg-…"
+    file_system_id          = "fs-…"            # optional; the status page needs it
+    status_ontap_secret_arn = "arn:aws:secretsmanager:…"  # optional; read-only user for the status page
+  }
+  fs2 = { … }                                   # host records under /<name_prefix>-fs2
+}
+```
+
+- One SSM prefix per file system. `default`, or the only file system, keeps `/<name_prefix>`; every other one gets
+  `/<name_prefix>-<name>`. `param_prefix` overrides it (for example, an existing deployment's prefix). Two file
+  systems on one prefix, or on the same management IP and SVM, fail the plan.
+- The module writes the registry to `/<name_prefix>/backends` and sets `BACKENDS_PARAM` instead of `ONTAP_HOST`,
+  `ONTAP_SECRET_ARN` and `SVM_NAME`. `PARAM_PREFIX` stays the deployment prefix.
+- The Lambda role may read exactly the registry's secrets (no wildcard), host records and ladder samples under every
+  prefix, and the registry parameter. `modules/orchestrator/tests/registry.tftest.hcl` checks this with mock
+  providers (`terraform test`, in CI).
+- Every file system's security group gets the drill and recovery iSCSI rules and ONTAP REST from the Lambda; the
+  drill-iSCSI SG may reach each of them. The first file system (`default` first) keeps the single form's resource
+  addresses.
+- Disk reports stay under `/<name_prefix>/disks/` for every file system: the guest's DiskReport document knows only
+  the deployment prefix (`Config.deployment_prefix`).
+- The status page shows every file system (see [status-page.md](status-page.md)).
+- The module output `backends` lists each file system's `param_prefix`, `file_system_id` and `svm_name`.
+
+**Moving a single-form deployment to `file_systems`:** name the existing file system `default` and leave its
+`param_prefix` unset. Its host records, security-group rules and Lambda tags stay where they are; only the
+registry parameter and the new file systems' resources are added. The scripts (`onboard.sh`, `drs-test.sh`, the lab
+scripts) learn `--backend` in phase 3; until then they work with the `default` file system only.
 
 ### Host record `<prefix>/host/<HOST>`
 

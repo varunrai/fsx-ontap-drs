@@ -48,23 +48,42 @@ variable "create_recovery_iscsi_rules" {
 }
 
 variable "fsxn_security_group_id" {
-  description = "Existing security group of the FSxN file system."
+  description = "Existing security group of the FSxN file system (one file system; leave empty with file_systems)."
   type        = string
+  default     = ""
 }
 
 variable "fsxn_management_ip" {
-  description = "FSxN file system management endpoint IP (ONTAP REST)."
+  description = "FSxN file system management endpoint IP (ONTAP REST) (one file system; leave empty with file_systems)."
   type        = string
+  default     = ""
 }
 
 variable "svm_name" {
-  description = "Name of the SVM that serves the iSCSI LUNs."
+  description = "Name of the SVM that serves the iSCSI LUNs (one file system; leave empty with file_systems)."
   type        = string
+  default     = ""
 }
 
 variable "ontap_secret_arn" {
-  description = "ARN of the existing Secrets Manager secret with the JSON keys username and password."
+  description = "ARN of the existing Secrets Manager secret with the JSON keys username and password (one file system; leave empty with file_systems)."
   type        = string
+  default     = ""
+}
+
+variable "file_systems" {
+  description = "Several FSx for ONTAP file systems served by one orchestrator (#125), instead of the single-file-system variables. See the orchestrator module's file_systems and docs/architecture.md."
+  type = map(object({
+    management_ip           = string
+    svm_name                = string
+    ontap_secret_arn        = string
+    security_group_id       = string
+    file_system_id          = optional(string, "")
+    param_prefix            = optional(string)
+    status_ontap_secret_arn = optional(string, "")
+    status_ontap_host       = optional(string, "")
+  }))
+  default = {}
 }
 
 variable "ontap_verify_tls" {
