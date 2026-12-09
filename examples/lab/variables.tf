@@ -95,13 +95,13 @@ variable "additional_source_hostnames" {
 }
 
 variable "additional_file_systems" {
-  description = "More FSx for ONTAP file systems, each with its own lab sources: { <name> = [hostnames] }, e.g. { secondary = [\"APP03\"], third = [\"APP04\", \"APP05\"] }. Every hostname becomes a lab source on that file system (do not repeat it in additional_source_hostnames, which stay on the primary file system). Each file system gets its own SVM, ONTAP secret, security group and orchestrator deployment named name_prefix + its position in the sorted names (2, 3, ...), so the status page shows them as several file systems. Empty (default): one file system."
+  description = "More FSx for ONTAP file systems, each with its own lab sources: { <name> = [hostnames] }, e.g. { secondary = [\"APP03\"], third = [\"APP04\", \"APP05\"] }. Every hostname becomes a lab source on that file system (do not repeat it in additional_source_hostnames, which stay on the primary file system). Each file system gets its own SVM, ONTAP secret and security group; the one orchestrator serves them all (#125): the primary file system is registered as \"default\" (host records under /<name_prefix>), each name here under its own name (/<name_prefix>-<name>). Empty (default): one file system."
   type        = map(list(string))
   default     = {}
 
   validation {
-    condition     = alltrue([for k, v in var.additional_file_systems : can(regex("^[a-z][a-z0-9]{0,9}$", k)) && k != "primary" && length(v) > 0])
-    error_message = "additional_file_systems names must be 1-10 lowercase letters/digits starting with a letter, not \"primary\", and each needs at least one hostname."
+    condition     = alltrue([for k, v in var.additional_file_systems : can(regex("^[a-z][a-z0-9]{0,9}$", k)) && !contains(["primary", "default"], k) && length(v) > 0])
+    error_message = "additional_file_systems names must be 1-10 lowercase letters/digits starting with a letter, not \"primary\" or \"default\" (the primary file system's names), and each needs at least one hostname."
   }
 
   validation {
@@ -173,6 +173,20 @@ variable "status_ontap_secret_arn" {
   description = "ARN of a Secrets Manager secret (JSON keys username and password) for a READ-ONLY ONTAP user. Required when enable_status_page is true; do not reuse the lab admin secret."
   type        = string
   default     = ""
+}
+
+variable "additional_status_ontap" {
+  description = "Hosted status page only: the READ-ONLY ONTAP user of each additional file system, { <additional_file_systems name> = { secret_arn = \"arn:...\", host = \"\" } }. host is the management endpoint for that user (an SVM-scoped user needs the SVM management IP); empty means the file system's cluster management IP. With enable_status_page every file system needs one (status_ontap_secret_arn covers the primary)."
+  type = map(object({
+    secret_arn = string
+    host       = optional(string, "")
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.additional_status_ontap) : contains(keys(var.additional_file_systems), k)])
+    error_message = "additional_status_ontap keys must be names in additional_file_systems."
+  }
 }
 
 variable "manage_drs_replication_template" {

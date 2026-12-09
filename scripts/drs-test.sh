@@ -7,6 +7,13 @@
 #   drs-test.sh prod-check                 source still healthy: sessions, write+read marker
 #   drs-test.sh terminate <instance>       terminate recovery instance and wait for teardown
 #   drs-test.sh settings '<json>'          update host record settings, e.g. '{"allowFenceStop":true}'
+#   drs-test.sh --backend NAME <command>   the file system (registry name, #125) for inspect and settings; also
+#                                          DRS_FSXN_BACKEND. Needed when the deployment serves several file systems.
+if [[ "${1:-}" == --backend ]]; then
+  [[ "${2:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+    || { echo "$(basename "$0"): invalid --backend '${2:-}' (a registry name)" >&2; exit 2; }
+  export DRS_FSXN_BACKEND="$2"; shift 2
+fi
 . "$(dirname "$0")/common.sh"
 
 # DRS_FSXN_HOST/DRS_FSXN_SRC (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
@@ -59,8 +66,14 @@ case "${1:-}" in
     [[ "${CONFIRM:-}" == "yes" ]] || die "real recovery modifies production igroups; set CONFIRM=yes"
     start_launch --no-is-drill ;;
   inspect)
-    invoke_lambda "$(jq -cn --arg i "${2:-}" \
-      'if $i == "" then {action:"inspect"} else {action:"inspect",instanceId:$i} end')" | jq . ;;
+    # With an instance the Lambda finds its file system itself, and a name would override that (a stale
+    # DRS_FSXN_BACKEND would read another file system), so none is sent; without one it needs the file system's name.
+    if [[ -n "${2:-}" ]]; then
+      invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq .
+    else
+      resolve_backend
+      invoke_lambda "$(with_backend '{"action":"inspect"}')" | jq .
+    fi ;;
   verify)
     [[ -n "${2:-}" ]] || die "instance id required"
     log "security groups: $(aws ec2 describe-instances --instance-ids "$2" \
@@ -87,6 +100,7 @@ case "${1:-}" in
     aws drs terminate-recovery-instances --recovery-instance-ids "$2" >/dev/null
     log "terminating $2; waiting for teardown via EventBridge"
     for i in $(seq 1 40); do
+      # by instance, never with a name: the Lambda finds the drill's file system (see inspect above)
       left="$(invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq '.drillVolumes | length')"
       if [[ "$left" == "0" ]]; then
         # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal: a failed
@@ -116,8 +130,9 @@ case "${1:-}" in
     die "drill resources still present after 20 min" ;;
   settings)
     [[ -n "${2:-}" ]] || die "settings json required"
+    resolve_backend   # the host record lives under its file system's prefix
     rec="$(aws ssm get-parameter --name "$PREFIX/host/$(host_key "$HOST")" --query Parameter.Value --output text)"
-    invoke_lambda "$(jq -cn --arg h "$HOST" --argjson r "$rec" --argjson s "$2" \
-      '{action:"register_source",hostname:$h,instanceId:$r.instanceId,iqn:$r.iqn,settings:$s}')" | jq .host ;;
+    invoke_lambda "$(with_backend "$(jq -cn --arg h "$HOST" --argjson r "$rec" --argjson s "$2" \
+      '{action:"register_source",hostname:$h,instanceId:$r.instanceId,iqn:$r.iqn,settings:$s}')")" | jq .host ;;
   *) sed -n '2,11p' "$0"; exit 1 ;;
 esac

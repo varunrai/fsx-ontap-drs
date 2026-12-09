@@ -105,6 +105,58 @@ class BackendsConfigTest(unittest.TestCase):
         self.assertEqual(self.cfg("--discovery-prefix", "x")[0]["discoveryPrefix"], "x")
 
 
+class RegistryConfigTest(unittest.TestCase):
+    """#125 phase 3: one orchestrator with several file systems (Terraform output backends)."""
+    OUTS = {"orchestrator_function": "drs-fsxn-orchestrator", "param_prefix": "/drs-fsxn",
+            "fsx_file_system_id": "fs-0aaaaaaaaaaaaaaaa", "svm_name": "svm1", "automation_document": "doc",
+            "isolated_security_group_id": "sg-0aaaaaaaaaaaaaaaa", "recovery_instance_profile": "drs-fsxn-recovery",
+            "post_launch_document": "drs-fsxn-PostLaunchTrigger", "dr_subnet_id": "subnet-0aaaaaaaaaaaaaaaa",
+            "backends": {"secondary": {"param_prefix": "/drs-fsxn-secondary", "file_system_id": "fs-0bbbbbbbbbbbbbbbb",
+                                       "svm_name": "svm2"},
+                         "default": {"param_prefix": "/drs-fsxn", "file_system_id": "fs-0aaaaaaaaaaaaaaaa",
+                                     "svm_name": "svm1"}}}
+
+    def cfg(self, outs, *argv):
+        args = server.make_parser().parse_args(["--tf-dir", "/nonexistent", *argv])
+        orig = server.terraform_outputs
+        server.terraform_outputs = lambda d: outs
+        try:
+            return server.build_config(args)
+        finally:
+            server.terraform_outputs = orig
+
+    def test_build_config_from_registry_outputs(self):
+        cfg, missing = self.cfg(self.OUTS)
+        self.assertEqual(missing, [])
+        bs = cfg["backends"]
+        self.assertEqual([b["name"] for b in bs], ["default", "secondary"])
+        self.assertEqual([b["registryName"] for b in bs], ["default", "secondary"])
+        self.assertEqual({b["function"] for b in bs}, {"drs-fsxn-orchestrator"})
+        self.assertEqual([b["paramPrefix"] for b in bs], ["/drs-fsxn", "/drs-fsxn-secondary"])
+        self.assertEqual([b["fsxId"] for b in bs], ["fs-0aaaaaaaaaaaaaaaa", "fs-0bbbbbbbbbbbbbbbb"])
+        self.assertEqual([b["svm"] for b in bs], ["svm1", "svm2"])
+        self.assertEqual({b["diskPrefix"] for b in bs}, {"/drs-fsxn"})
+        self.assertEqual({(b["isolatedSg"], b["recoveryProfile"], b["postLaunchDoc"], b["drSubnetId"]) for b in bs},
+                         {("sg-0aaaaaaaaaaaaaaaa", "drs-fsxn-recovery", "drs-fsxn-PostLaunchTrigger",
+                           "subnet-0aaaaaaaaaaaaaaaa")})
+        self.assertEqual((cfg["function"], cfg["fsxId"], cfg["paramPrefix"]),
+                         ("drs-fsxn-orchestrator", "fs-0aaaaaaaaaaaaaaaa", "/drs-fsxn"))
+
+    def test_one_registry_entry_keeps_single_config(self):
+        outs = dict(self.OUTS, backends={"default": self.OUTS["backends"]["default"]})
+        cfg, missing = self.cfg(outs)
+        self.assertEqual(missing, [])
+        self.assertNotIn("backends", cfg)
+
+    def test_explicit_backend_flags_win_over_outputs(self):
+        cfg, _ = self.cfg(self.OUTS, "--backend", "name=a,function=fa,fsx-id=fs-0aaaaaaaaaaaaaaaa,svm=s,prefix=/a,doc=da")
+        self.assertEqual([b["name"] for b in cfg["backends"]], ["a"])
+
+    def test_backend_flag_registry_key(self):
+        cfg, _ = self.cfg({}, "--backend", "name=a,function=fa,fsx-id=fs-0aaaaaaaaaaaaaaaa,svm=s,prefix=/a,doc=da,registry=a")
+        self.assertEqual(cfg["backends"][0]["registryName"], "a")
+
+
 class CacheFleetTest(unittest.TestCase):
     def test_cache_produces_file_systems_for_two_backends(self):
         import collector
@@ -125,6 +177,30 @@ class CacheFleetTest(unittest.TestCase):
             status = server.Cache(cfg, 0).get()
         self.assertEqual(len(status["fileSystems"]), 2)
         self.assertEqual(sorted(seen), [("fa", "fs-0aaaaaaaaaaaaaaaa"), ("fb", "fs-0bbbbbbbbbbbbbbbb")])
+
+
+class CacheRegistryClientsTest(unittest.TestCase):
+    def cache(self):
+        cfg = {"region": "r", "function": "fa", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "s", "paramPrefix": "/a",
+               "automationDoc": "da", "discover": False}
+        return server.Cache(cfg, 0)
+
+    def test_cache_two_backends_same_function_get_own_clients(self):
+        import collector
+        c = self.cache()
+        a = c._cli_for({"name": "default", "registryName": "default", "function": "fa"})
+        b = c._cli_for({"name": "secondary", "registryName": "secondary", "function": "fa"})
+        self.assertIsInstance(a, collector.FunctionCli)
+        self.assertIsInstance(b, collector.FunctionCli)
+        self.assertEqual((a.function, a.registry, b.function, b.registry), ("fa", "default", "fa", "secondary"))
+
+    def test_discovered_backend_sends_no_backend(self):
+        import collector
+        c = self.cache()
+        other = c._cli_for({"name": "x", "function": "fb"})
+        self.assertIsInstance(other, collector.FunctionCli)
+        self.assertIsNone(other.registry)
+        self.assertIs(c._cli_for({"name": "y", "function": "fa"}), c.cli)
 
 
 class ClientGoneTest(unittest.TestCase):

@@ -370,6 +370,20 @@ file_systems = {
 - The Lambda role may read exactly the registry's secrets (no wildcard), host records and ladder samples under every
   prefix, and the registry parameter. `modules/orchestrator/tests/registry.tftest.hcl` checks this with mock
   providers (`terraform test`, in CI).
+
+#### Lab and scripts (phase 3)
+
+- `examples/lab` runs one orchestrator with `file_systems`: the primary file system is `default`, each
+  `additional_file_systems` name is registered under itself. `examples/lab/tests/registry.tftest.hcl` checks the
+  mapping (plan with mock providers, in CI).
+- The scripts keep two prefixes apart: the deployment prefix (`DRS_FSXN_PREFIX` / `param_prefix`: the registry, the
+  DiskReport association, disk reports) and the chosen file system's prefix (its host records, onboarding progress,
+  backup results). `common.sh` `resolve_backend` reads the registry; `with_backend` adds `"backend"` to
+  `register_source`, `inspect`, `preflight_facts`, `ontap_get` and the lab actions. No registry is the single form;
+  any other read error fails closed; several file systems and no name refuse
+  ([onboarding](./onboarding.md#several-file-systems-on-one-orchestrator)).
+- `lab-down.sh` runs each per-file-system step once per registry name on the one Lambda and reads both teardown
+  result shapes (`held`/`removed`, or `backends.<name>.held`/`.removed`).
 - Every file system's security group gets the drill and recovery iSCSI rules and ONTAP REST from the Lambda; the
   drill-iSCSI SG may reach each of them. The first file system (`default` first) keeps the single form's resource
   addresses; the others' rules are keyed by name, so adding a file system never replaces another one's rules. Entries

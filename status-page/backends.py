@@ -8,8 +8,10 @@ import json
 import threading
 import time
 
+# registryName: the backend's name in its orchestrator's backend registry (#125); its ONTAP reads send it as
+# "backend". Absent for a deployment that serves one file system.
 BACKEND_KEYS = ("name", "function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn",
-                "isolatedSg", "recoveryProfile", "postLaunchDoc", "drSubnetId", "diskPrefix")
+                "isolatedSg", "recoveryProfile", "postLaunchDoc", "drSubnetId", "diskPrefix", "registryName")
 TAG_PREFIX = "drs-fsxn:"
 _REQUIRED = (("fsxId", "fsx-id"), ("svm", "svm"), ("paramPrefix", "param-prefix"),
              ("automationDoc", "automation-doc"))

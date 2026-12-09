@@ -3,7 +3,7 @@
 # Gathers facts (AWS CLI, SSM, optional Lambda preflight_facts) and hands them to onboarding.preflight.
 usage() {
   cat <<USAGE
-Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <r>]
+Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <r>] [--backend <name>]
   <instance-id>   EC2 instance id of the existing server
   --fsx-id        FSx for ONTAP file system id (required)
   --cg            consistency group name; checked in ONTAP to exist and contain every host volume
@@ -12,6 +12,8 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
                   (default: the Terraform output svm_name when available, else the orchestrator's configured SVM)
   --iqn           host IQN (otherwise read from the instance over SSM)
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
+  --backend       the file system's name in the orchestrator's backend registry (#125; also DRS_FSXN_BACKEND);
+                  otherwise the registry entry whose FSx id is --fsx-id
 USAGE
 }
 bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
@@ -24,11 +26,13 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     # #216: check the value first; a `shift 2` with one argument left would fail and loop forever.
-    --fsx-id|--cg|--svm|--iqn|--region) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
+    --fsx-id|--cg|--svm|--iqn|--region|--backend) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) usage >&2; exit 2 ;;
   esac
   case "$1" in
     --fsx-id) FSX_ID="$2" ;; --cg) CG="$2" ;; --svm) SVM="$2" ;; --iqn) IQN="$2" ;; --region) REGION="$2" ;;
+    --backend) [[ "$2" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || bad "invalid --backend '$2' (a registry name)"
+               export DRS_FSXN_BACKEND="$2" ;;
   esac
   shift 2
 done
@@ -78,10 +82,11 @@ DRS=""
 LUNS=null VOLS=null CGN="${CG:-}" CGERR="" LIFS=null
 if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   log "ONTAP facts via Lambda preflight_facts"
+  resolve_backend   # #125: the file system's registry name (dies when several and none is named)
   err="$(mktemp)"; rc=0
-  resp="$(invoke_lambda "$(jq -cn --arg i "$IQN" --arg c "$CG" --arg s "$SVM" \
+  resp="$(invoke_lambda "$(with_backend "$(jq -cn --arg i "$IQN" --arg c "$CG" --arg s "$SVM" \
     '{action:"preflight_facts", iqn:$i} + (if $c == "" then {} else {consistencyGroup:$c} end)
-     + (if $s == "" then {} else {svm:$s} end)')" 2>"$err")" || rc=$?
+     + (if $s == "" then {} else {svm:$s} end)')")" 2>"$err")" || rc=$?
   # A failed call, or an answer that is an error or has no LUN list, leaves every ONTAP fact unknown.
   if [[ $rc -ne 0 ]] \
     || ! jq -e 'type == "object" and (has("error") | not) and (has("errorMessage") | not) and has("luns")' \

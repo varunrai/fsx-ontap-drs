@@ -20,6 +20,7 @@ case "${@: -1}" in
   region) printf us-east-1 ;; orchestrator_function) printf drs-fsxn-orchestrator ;; param_prefix) printf /drs-fsxn ;;
   vpc_id) printf vpc-0aaaaaaaaaaaaaaaa ;; source_instance_id) printf i-0123456789abcdef0 ;; source_hostname) printf APP01 ;;
   host_backends) [[ -n "${FAKE_TF_HOST_BACKENDS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_HOST_BACKENDS" ;;
+  backends) [[ -n "${FAKE_TF_BACKENDS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_BACKENDS" ;;
   sources) one='{"APP01":"i-0123456789abcdef0"}'; printf '%s' "${FAKE_TF_SOURCES:-$one}" ;;
   fsx_file_system_ids) fs='{"primary":"fs-0aaaaaaaaaaaaaaaa"}'; printf '%s' "${FAKE_TF_FSX_IDS:-$fs}" ;;
   fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;

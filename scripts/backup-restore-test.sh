@@ -5,7 +5,7 @@
 #   -> record <prefix>/backup/<volume name> = {recoveryPoint, restoredAt, seconds, result} for the status page.
 usage() {
   cat <<'EOF'
-Usage: backup-restore-test.sh --volume-id fsvol-... --yes [--vault NAME] [--role-arn ARN]
+Usage: backup-restore-test.sh --volume-id fsvol-... --yes [--vault NAME] [--role-arn ARN] [--backend NAME]
 
 Restores the newest completed recovery point of the volume to a new scratch volume drsfsxn_rt_<epoch> on the same
 storage virtual machine, checks that it has the same LUNs with the same sizes, deletes the scratch volume (only a
@@ -14,6 +14,8 @@ volume named drsfsxn_rt_*), and records the result in SSM <prefix>/backup/<volum
   --volume-id ID   protected FSx volume (fsvol-...)
   --vault NAME     backup vault (default: Terraform output backup_vault_name)
   --role-arn ARN   IAM role for the restore (default: Terraform output backup_restore_role_arn)
+  --backend NAME   the volume's file system in the orchestrator's backend registry (#125; default: the entry with
+                   the volume's FSx id); a name of another file system is refused
   --yes            run it (it creates and deletes a volume and takes as long as the restore, often 10-60 minutes)
 
 The same steps restore a recovery point for real: see the lab guide, "Restore from the AWS Backup copy".
@@ -29,11 +31,13 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --yes) YES=true; shift; continue ;;
-    --volume-id|--vault|--role-arn|--region) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
+    --volume-id|--vault|--role-arn|--region|--backend) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) bad "unknown argument '$1'" ;;
   esac
   case "$1" in
     --volume-id) VOL_ID="$2" ;; --vault) VAULT="$2" ;; --role-arn) ROLE="$2" ;; --region) REGION="$2" ;;
+    --backend) [[ "$2" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || bad "invalid --backend '$2' (a registry name)"
+               export DRS_FSXN_BACKEND="$2" ;;
   esac
   shift 2
 done
@@ -58,8 +62,8 @@ volume_json() {
   aws fsx describe-volumes --volume-ids "$1" --output json | jq -c --arg id "$1" '.Volumes[] | select(.VolumeId == $id)'
 }
 luns_of() { # luns_of <ONTAP volume uuid> -> sorted [[path inside the volume, size]]
-  invoke_lambda "$(jq -cn --arg u "$1" '{action: "ontap_get", path: "/storage/luns",
-    params: {"location.volume.uuid": $u, fields: "name,space.size"}}')" \
+  invoke_lambda "$(with_backend "$(jq -cn --arg u "$1" '{action: "ontap_get", path: "/storage/luns",
+    params: {"location.volume.uuid": $u, fields: "name,space.size"}}')")" \
     | jq -c '[.records[]? | [(.name | sub("^/vol/[^/]+"; "")), .space.size]] | sort'
 }
 
@@ -68,23 +72,18 @@ NAME="$(jq -r '.Name' <<<"$PROD")" ARN="$(jq -r '.ResourceARN' <<<"$PROD")"
 PROD_UUID="$(jq -r '.OntapConfiguration.UUID' <<<"$PROD")"
 [[ "$NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "unexpected volume name '$NAME'"
 
-# #222 M2: the LUNs are read, and the result recorded, through the orchestrator deployment of the volume's own file
-# system. A lab with several file systems lists them in the Terraform output host_backends.
+# #222 M2 / #125: the LUNs are read, and the result recorded, through the volume's own file system: the backend
+# registry entry with its FSx id (a --backend must agree), or in the single form the one file system it serves.
 VOL_FS="$(jq -r '.FileSystemId // ""' <<<"$PROD")"
-if [[ -n "$VOL_FS" && -z "${DRS_FSXN_FN:-}" ]]; then
-  backend="$( { [[ -d "$TF_DIR" ]] && tf_out_json host_backends 2>/dev/null; } || true)"
-  backend="$(jq -c --arg f "$VOL_FS" 'select(type == "object") | [.[] | select(.fsx_file_system_id == $f)] | first
-    // empty' <<<"${backend:-null}" 2>/dev/null || true)"
-  if [[ -n "$backend" ]]; then
-    FN="$(jq -r '.function' <<<"$backend")"
-    [[ -n "${DRS_FSXN_PREFIX:-}" ]] || PREFIX="$(jq -r '.param_prefix' <<<"$backend")"
-    log "$VOL_ID is on file system $VOL_FS (orchestrator $FN, prefix $PREFIX)"
-  else
-    primary="$(tf_out_opt fsx_file_system_id)"
-    [[ -z "$primary" || "$primary" == null || "$primary" == "$VOL_FS" ]] \
-      || die "$VOL_ID is on file system $VOL_FS, but orchestrator $FN manages $primary and no other deployment" \
-        "here manages $VOL_FS; set DRS_FSXN_FN and DRS_FSXN_PREFIX to that file system's deployment"
-  fi
+FSX_ID="$VOL_FS"
+resolve_backend
+if [[ -n "$BACKEND" ]]; then
+  log "$VOL_ID is on file system $VOL_FS (backend $BACKEND, prefix $PREFIX)"
+else
+  primary="$(tf_out_opt fsx_file_system_id)"
+  [[ -z "$VOL_FS" || -z "$primary" || "$primary" == null || "$primary" == "$VOL_FS" ]] \
+    || die "$VOL_ID is on file system $VOL_FS, but orchestrator $FN manages $primary and no other file system;" \
+      "set DRS_FSXN_FN and DRS_FSXN_PREFIX to the deployment that manages $VOL_FS"
 fi
 RP="" RESULT=fail REASON="" SECONDS_TAKEN=0 STARTED="$(date -u +%s)"
 

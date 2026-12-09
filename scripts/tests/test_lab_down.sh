@@ -251,13 +251,26 @@ reset "$FULL"; run lab-down.sh --yes --extra-host "$X:bad;cg"
 reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q "delete-source-server --source-server-id $XS" "$LOG" && grep -q 'lab_cleanup.*cg_app02' "$LOG" \
   && grep -q 'lab_cleanup.*cg_app01' "$LOG" && ok "lab sources output: second source and its consistency group torn down" || bad "lab sources (rc=$RC)"
-# lab with two file systems (host_backends): each consistency group is cleaned on its own file system's Lambda, and
-# the SSM parameters of both prefixes are deleted
-HB3='{"APP01":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn"},"APP02":{"function":"drs-fsxn2-orchestrator","param_prefix":"/drs-fsxn2"}}'
-reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB3" run lab-down.sh --yes
-[[ $RC -eq 0 ]] && grep -q 'lambda invoke.*drs-fsxn2-orchestrator' "$LOG" && grep -q 'lambda invoke.*drs-fsxn-orchestrator' "$LOG" \
-  && grep -q 'get-function --function-name drs-fsxn2-orchestrator' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn2/host' "$LOG" \
-  && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG" && ok "two file systems: cleanup on each file system's Lambda and prefix" || bad "two file systems (rc=$RC)"
+# #125: a lab with two file systems on one orchestrator (Terraform outputs host_backends and backends): every
+# per-file-system step runs once per registry name on the one Lambda (looked up once per lock check and once for
+# c: 3 times, as with one file system), and the SSM parameters of both prefixes go
+HB3='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"},"APP02":{"backend":"secondary","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn-secondary","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
+BK='{"default":{"param_prefix":"/drs-fsxn","file_system_id":"fs-0aaaaaaaaaaaaaaaa","svm_name":"svm1"},"secondary":{"param_prefix":"/drs-fsxn-secondary","file_system_id":"fs-0bbbbbbbbbbbbbbbb","svm_name":"svm2"}}'
+TWO_FS="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB3 FAKE_TF_BACKENDS=$BK FAKE_TF_FSX_IDS={\"primary\":\"fs-0aaaaaaaaaaaaaaaa\",\"secondary\":\"fs-0bbbbbbbbbbbbbbbb\"}"
+reset "$(EXTRA_STATE)"; EXTRA_ENV="$TWO_FS" run lab-down.sh --yes
+if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"lab_cleanup","consistencyGroup":"cg_app02","backend":"secondary"' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"lab_cleanup","consistencyGroup":"cg_app01","backend":"default"' "$LOG" \
+   && grep -q 'lambda invoke .*{"action":"lab_release_ladder","backend":"secondary"}' "$LOG" \
+   && grep -q 'lambda invoke .*{"action":"lab_release_ladder","backend":"default"}' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"ontap_get".*"backend":"secondary"' "$LOG" \
+   && ! grep -q 'lambda invoke --function-name drs-fsxn2' "$LOG" \
+   && [[ $(grep -c '^lambda get-function --function-name drs-fsxn-orchestrator' "$LOG") -eq 3 ]] \
+   && [[ $(grep -c '^events disable-rule --name drs-fsxn-ladder-check' "$LOG") -eq 1 ]] \
+   && grep -q 'get-parameters-by-path --path /drs-fsxn-secondary/host' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG"
+then ok "two file systems, one Lambda: lock check, ladder release and cleanup per registry name; both prefixes cleaned"
+else bad "two file systems (rc=$RC, get-function x$(grep -c '^lambda get-function' "$LOG"))"; fi
+reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "no registry names (single form): no backend in any request" || bad "single form backend (rc=$RC)"
 reset "$FULL"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --dry-run
 grep -q 'other lab sources: *(terraform output sources)' "$T/out" && [[ ! -s "$LOG" ]] && ok "dry-run names the lab's other sources without calling terraform" || bad "dry-run lab sources"
 reset "$FULL"; run lab-down.sh --dry-run --extra-host "$X:cg_app02"
@@ -433,14 +446,19 @@ reset "$(jq -c --arg i "$DI" '.teardown_fails=[$i]' <<<"$(DRILL)")"; run lab-dow
 reset "$(jq -c '.fsx_describe_err="AccessDenied"' <<<"$(DRILL)")"; run lab-down.sh --yes
 [[ $RC -eq 1 ]] && grep -q '^FAILED: a2) drill clones: fsx describe-volumes' "$T/out" && grep -q '^terraform .*destroy' "$LOG" \
   && ok "#145 FSx unreadable: a2 FAILED, destroy still attempted" || bad "#145 fsx unreadable (rc=$RC)"
-# two file systems: the drill is torn down on the Lambda of the file system that holds its clone
-HB4='{"APP01":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"},"APP02":{"function":"drs-fsxn2-orchestrator","param_prefix":"/drs-fsxn2","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
-reset "$(jq -c --arg v "$DV" '.vol_fs={($v):"fs-0bbbbbbbbbbbbbbbb"}' <<<"$(EXTRA_STATE | jq -c --arg v "$DV" --arg n "$DN" '.drill_clones=[[$v,$n,"vu-d"]]')")"
-EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB4 FAKE_TF_FSX_IDS={\"a\":\"fs-0aaaaaaaaaaaaaaaa\",\"b\":\"fs-0bbbbbbbbbbbbbbbb\"}" \
-  run lab-down.sh --yes
-[[ $RC -eq 0 ]] && grep -q 'lambda invoke --function-name drs-fsxn2-orchestrator .*"action":"teardown"' "$LOG" \
-  && ! grep -q 'lambda invoke --function-name drs-fsxn-orchestrator .*"action":"teardown"' "$LOG" \
-  && ok "#145 two file systems: teardown on the clone's own file system's Lambda" || bad "#145 two file systems (rc=$RC)"
+# #125: two file systems on one Lambda; the drill's clones on both are torn down by one teardown (the Lambda fans
+# out) and its answer is per backend
+DN2=drl_0eeeeeeeeeeeeeeee_app02_data DV2=fsvol-0ddddddddddddddd2
+DRILL2() { jq -c --arg v "$DV" --arg n "$DN" --arg v2 "$DV2" --arg n2 "$DN2" '.drill_clones=[[$v,$n,"vu-d"],[$v2,$n2,"vu-e"]]
+  | .vol_fs={($v2):"fs-0bbbbbbbbbbbbbbbb"} | .multi_backend=true | .clone_backend={($n2):"secondary"}' <<<"$(EXTRA_STATE)"; }
+reset "$(DRILL2)"; EXTRA_ENV="$TWO_FS LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && [[ $(grep -c '"action":"teardown"' "$LOG") -eq 1 ]] && grep -q "$TD" "$LOG" \
+  && grep -q "^ok: a2) teardown of the drill of $DI.*secondary: volume:$DN2" "$T/out" \
+  && ok "two file systems: one teardown for the drill, removed clones named per backend" || bad "two fs teardown (rc=$RC)"
+reset "$(jq -c --arg i "$DI" '.drill_held=[$i] | .held_backends=["secondary"]' <<<"$(DRILL2)")"; EXTRA_ENV="$TWO_FS LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q "^skipped: a2) teardown of the drill of $DI.*held by a snapshot lock (secondary: $DN2: a locked snapshot)" "$T/out" \
+  && ! grep -q '^terraform .*destroy' "$LOG" \
+  && ok "two file systems, clone held on secondary: drill kept, backend named, destroy not run" || bad "two fs held (rc=$RC)"
 # no drill: no teardown call, one ok line, the rest unchanged
 reset "$FULL"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q '"action":"teardown"' "$LOG" && grep -q '^ok: a2) no drill clones' "$T/out" \

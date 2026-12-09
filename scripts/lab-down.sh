@@ -16,7 +16,7 @@
 #   a2) (#145) drill clones drl_<instance>_* on the lab file systems: the orchestrator tears a drill down when its
 #      instance terminates, but that is event driven and asynchronous, and a clone still in the SVM makes the SVM
 #      delete in terraform destroy fail. For each drill whose instance is gone (terminated, shutting down or not
-#      found), invoke the orchestrator teardown on the Lambda of its file system, then wait (LAB_DOWN_POLLS x
+#      found), invoke the orchestrator teardown once (it tears the drill down on every file system), then wait (LAB_DOWN_POLLS x
 #      LAB_DOWN_SLEEP) until FSx no longer lists the clones. Clones still listed stop step f (terraform destroy is not
 #      run) and are named. Nothing is deleted here directly: teardown checks the drill marker before it deletes.
 #   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue,
@@ -102,7 +102,7 @@ print_plan() {
     "cg_<host> (none in the one-volume layout, #196)"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]}" \
     "(same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
-  echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda);" \
+  echo "0) check snapshot locks on the lab volumes (each lab file system, through the orchestrator Lambda);" \
     "a running lock stops here unless --wait-locks;"
   echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
   echo "   lab-down waits out the remaining locks"
@@ -112,11 +112,11 @@ print_plan() {
   echo "a2) drill clones drl_* on the lab file systems: orchestrator teardown for each drill whose instance is gone,"
   echo "    then wait until FSx no longer lists them; clones still listed stop step f (terraform destroy)"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists;" \
-    "a source on a second file system uses that file system's Lambda)"
+    "a source on a second file system names that file system, Terraform output host_backends)"
   echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems" \
     "(Terraform output fsx_file_system_ids)"
   echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup" \
-    "(every file system's prefix, Terraform output host_backends)"
+    "(every file system's prefix, Terraform outputs backends and host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
   echo "f) name the non-root volumes left in the lab file systems, then terraform destroy (if it fails, retry step e"
   echo "   once, or wait for the drill clones when the SVM still has non-root volumes, then destroy once more);"
@@ -196,17 +196,27 @@ VPC="$(tf_out_opt vpc_id)"
 LAB_HOST="$(tf_out_opt source_hostname)"
 [[ -n "$LAB_HOST" ]] && CG="$(cg_name_of "$LAB_HOST")"
 LAB_SOURCES="$( { [[ -d "$TF_DIR" ]] && tf_out_json sources 2>/dev/null; } || true)"
-# A lab with several file systems has one orchestrator Lambda and SSM prefix per file system (Terraform output
-# host_backends). CG_FN maps each consistency group to the Lambda that owns its file system; PREFIXES lists every
-# prefix to clean. Without that output there is one of each (FN, PREFIX).
-declare -A CG_FN=() FS_FN=()   # FS_FN: file system id -> the Lambda that manages it (#145, drill teardown)
+# #125: one orchestrator Lambda serves every lab file system; each has a registry name (Terraform outputs
+# backends, host_backends .backend) and an SSM prefix. A *target* is "<function>|<registry name>" (the name is
+# empty in the single form): invoke_target sends the request to the function with "backend" set. CG_TGT maps each
+# consistency group to the target of its file system, FS_TGT each file system id; PREFIXES lists every prefix to
+# clean. Without those outputs there is one target (FN|) and one prefix.
+declare -A CG_TGT=() FS_TGT=()
 PREFIXES=("${PREFIX%/}")
+LAB_BACKENDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json backends 2>/dev/null; } || true)"
+jq -e 'type == "object"' <<<"$LAB_BACKENDS" >/dev/null 2>&1 || LAB_BACKENDS='{}'
+while IFS=$'\t' read -r _n _pf _fs; do
+  [[ -n "$_n" ]] || continue
+  _pf="${_pf%/}"; [[ -z "$_pf" || " ${PREFIXES[*]} " == *" $_pf "* ]] || PREFIXES+=("$_pf")
+  [[ -z "$_fs" ]] || FS_TGT["$_fs"]="$FN|$_n"
+done < <(jq -r 'to_entries[] | [.key, (.value.param_prefix // ""), (.value.file_system_id // "")] | @tsv' <<<"$LAB_BACKENDS")
+unset _n _pf _fs
 register_host_backend() { # <host> <consistency-group>
-  local hb fn pf fs; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
+  local hb fn pf fs be; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
   fn="$(jq -r '.function' <<<"$hb")"; pf="$(jq -r '.param_prefix' <<<"$hb")"; pf="${pf%/}"
-  fs="$(jq -r '.fsx_file_system_id // empty' <<<"$hb")"
-  CG_FN["$2"]="$fn"
-  [[ -z "$fs" ]] || FS_FN["$fs"]="$fn"
+  fs="$(jq -r '.fsx_file_system_id // empty' <<<"$hb")"; be="$(jq -r '.backend // empty' <<<"$hb")"
+  CG_TGT["$2"]="$fn|$be"
+  [[ -z "$fs" ]] || FS_TGT["$fs"]="$fn|$be"
   [[ " ${PREFIXES[*]} " == *" $pf "* ]] || PREFIXES+=("$pf")
 }
 [[ -n "$LAB_HOST" ]] && register_host_backend "$LAB_HOST" "$CG"
@@ -218,14 +228,21 @@ if jq -e 'type == "object"' <<<"$LAB_SOURCES" >/dev/null 2>&1; then
     EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("$(cg_name_of "$xh")")
   done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$LAB_SOURCES")
 fi
-# lambda_functions: LAMBDA_FNS = every orchestrator Lambda of the lab (FN first, then each CG_FN value), once each.
-lambda_functions() {
-  local f
-  LAMBDA_FNS=("$FN")
-  for f in ${CG_FN[@]+"${CG_FN[@]}"}; do
-    [[ " ${LAMBDA_FNS[*]} " == *" $f "* ]] || LAMBDA_FNS+=("$f")
+# lab_targets: TARGETS = every target of the lab, once each: FN with each registry name of the backends output
+# (FN| without one), then each CG_TGT value.
+lab_targets() {
+  local t n
+  TARGETS=()
+  while read -r n; do [[ -n "$n" ]] && TARGETS+=("$FN|$n"); done < <(jq -r 'keys[]' <<<"$LAB_BACKENDS")
+  ((${#TARGETS[@]})) || TARGETS=("$FN|")
+  for t in ${CG_TGT[@]+"${CG_TGT[@]}"}; do
+    [[ " ${TARGETS[*]} " == *" $t "* ]] || TARGETS+=("$t")
   done
 }
+# target_label <target>: "function" or "function (registry name)" for messages
+target_label() { local f="${1%%|*}" b="${1#*|}"; printf '%s' "$f${b:+ ($b)}"; }
+# invoke_target <target> '<json>': invoke_lambda on the target's function, with "backend" when it has a name
+invoke_target() { ( FN="${1%%|*}"; BACKEND="${1#*|}"; invoke_lambda "$(with_backend "$2")" ); }
 CAN_AWS=true
 if [[ -z "$REGION" ]]; then
   CAN_AWS=false
@@ -265,12 +282,12 @@ lock_stop() {
   fi
   exit 3
 }
-# latest_lock <function> <error-file>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file
+# latest_lock <target> <error-file>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file
 # system; returns 1 when the check failed (the reason is in <error-file>) and 2 when a lock could not be read.
 latest_lock() {
-  local fn="$1" ef="$2" vols reqs snaps n
+  local tgt="$1" ef="$2" vols reqs snaps n
   local list_volumes='{"action":"ontap_get","requests":[{"path":"/storage/volumes","params":{"fields":"uuid,name"}}]}'
-  vols="$( ( FN="$fn"; invoke_lambda "$list_volumes" ) 2>"$ef")" || return 1
+  vols="$(invoke_target "$tgt" "$list_volumes" 2>"$ef")" || return 1
   jq -e 'type == "array" and (.[0] | type == "object" and has("records"))' <<<"$vols" >/dev/null 2>&1 \
     || { echo "unexpected volume list: ${vols:0:200}" >"$ef"; return 1; }
   # One ontap_get with a snapshot-list request per volume.
@@ -279,7 +296,7 @@ latest_lock() {
     <<<"$vols")"
   n="$(jq '.requests | length' <<<"$reqs")"
   [[ "$n" -gt 0 ]] || { echo 0; return 0; }
-  snaps="$( ( FN="$fn"; invoke_lambda "$reqs" ) 2>"$ef")" || return 1
+  snaps="$(invoke_target "$tgt" "$reqs" 2>"$ef")" || return 1
   jq -e --argjson n "$n" 'type == "array" and length == $n and all(.[]; type == "object" and has("records"))' \
     <<<"$snaps" >/dev/null 2>&1 || { echo "unexpected snapshot lists: ${snaps:0:200}" >"$ef"; return 1; }
   # The latest expiry; an unreadable one (-1) makes the whole answer "bad" (return 2).
@@ -288,13 +305,17 @@ latest_lock() {
     | { read -r v; [[ "$v" == bad ]] && return 2; echo "$v"; }
 }
 # lock_check: sets LOCK_UNTIL (epoch, 0 = none), LOCK_UNVERIFIED and LOCK_NO_FN (Lambdas that do not exist);
-# exits 3 on a failed check unless --ignore-lock-check.
+# exits 3 on a failed check unless --ignore-lock-check. Each Lambda is looked up once, each file system checked.
 lock_check() {
-  local f v rc ef err
-  lambda_functions
+  local t f lf v rc ef err
+  local -A fn_ok=()
+  lab_targets
   LOCK_UNTIL=0 LOCK_UNVERIFIED=() LOCK_NO_FN=()
-  for f in "${LAMBDA_FNS[@]}"; do
+  for t in "${TARGETS[@]}"; do
+    f="${t%%|*}"; lf="$(target_label "$t")"
     [[ -n "$f" ]] || continue
+    [[ " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " == *" $f "* ]] && { LOCK_UNVERIFIED+=("$lf"); continue; }
+    [[ -n "${fn_ok[$f]:-}" ]] || {
     aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
     if [[ $ARC -ne 0 ]]; then
       if is_notfound; then
@@ -302,34 +323,40 @@ lock_check() {
           "locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP" \
           "CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any" \
           "consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
-        LOCK_UNVERIFIED+=("$f") LOCK_NO_FN+=("$f")
+        LOCK_UNVERIFIED+=("$lf") LOCK_NO_FN+=("$f")
         continue
       fi
       if $IGNORE_LOCKS; then
         skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"
-        LOCK_UNVERIFIED+=("$f")
+        LOCK_UNVERIFIED+=("$lf")
         continue
       fi
       lock_stop "lock check on $f failed ($AERR); pass --ignore-lock-check to go on anyway"
     fi
-    ef="$(mktemp)"; rc=0; v="$(latest_lock "$f" "$ef")" || rc=$?
+    fn_ok["$f"]=1
+    }
+    ef="$(mktemp)"; rc=0; v="$(latest_lock "$t" "$ef")" || rc=$?
     err="$(tr '\n' ' ' <"$ef" | cut -c1-300)"; rm -f "$ef"
     if [[ $rc -ne 0 ]]; then
       local why="the ONTAP read failed${err:+: $err}"; [[ $rc -eq 2 ]] && why="a snapshot lock could not be read"
-      $IGNORE_LOCKS && { skipped "0) lock check on $f: $why; --ignore-lock-check"; LOCK_UNVERIFIED+=("$f"); continue; }
-      lock_stop "lock check on $f: $why; pass --ignore-lock-check to go on anyway"
+      $IGNORE_LOCKS && { skipped "0) lock check on $lf: $why; --ignore-lock-check"; LOCK_UNVERIFIED+=("$lf"); continue; }
+      lock_stop "lock check on $lf: $why; pass --ignore-lock-check to go on anyway"
     fi
     if (( v > LOCK_UNTIL )); then LOCK_UNTIL=$v; fi
   done
   return 0
 }
-# release_ladder: lab_release_ladder on every orchestrator Lambda that exists (even if its lock check failed);
-# exits 3 on failure unless --ignore-lock-check.
+# release_ladder: lab_release_ladder on every file system whose Lambda exists (even if its lock check failed);
+# exits 3 on failure unless --ignore-lock-check. The ladder-check rule is disabled once per Lambda.
 release_ladder() {
-  local f err
-  lambda_functions
-  for f in "${LAMBDA_FNS[@]}"; do
+  local t f lf err
+  local -A rule_done=()
+  lab_targets
+  for t in "${TARGETS[@]}"; do
+    f="${t%%|*}"; lf="$(target_label "$t")"
     [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
+    if [[ -z "${rule_done[$f]:-}" ]]; then
+    rule_done["$f"]=1
     # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
     # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
     local rule="${f%-orchestrator}-ladder-check"
@@ -344,12 +371,13 @@ release_ladder() {
         "an anomaly could extend a lock by up to lock_max_hours, and once the ladder is detached each hourly" \
         "ladder_check sends a LADDER DRIFT alert for every lab host until terraform destroy removes the Lambda"
     fi
-    if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
-      ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
-      STEP0_CHANGED+=("snapshot ladder detached by $f")
+    fi
+    if err="$(invoke_target "$t" '{"action":"lab_release_ladder"}' 2>&1 >/dev/null)"; then
+      ok "0) lab_release_ladder on $lf: snapshot ladder detached (no new locked snapshots)"
+      STEP0_CHANGED+=("snapshot ladder detached by $lf")
     else
-      $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $f failed; --ignore-lock-check"; continue; }
-      lock_stop "lab_release_ladder on $f failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300));" \
+      $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $lf failed; --ignore-lock-check"; continue; }
+      lock_stop "lab_release_ladder on $lf failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300));" \
         "the ladder would keep locking new snapshots. Pass --ignore-lock-check to go on anyway"
     fi
   done
@@ -497,6 +525,7 @@ drill_clones() {
   return 0
 }
 declare -A DRILL_KEPT=()   # instance id -> why its clones stay (they are not waited for)
+declare -A TORN=()         # "<function>|<instance id>" already torn down (#125: one teardown per instance and Lambda)
 # drill_waiting: true while a listed clone belongs to a drill that was torn down (it is going away)
 drill_waiting() {
   local iid
@@ -548,7 +577,10 @@ else
          skipped "a2) drill of $iid: its instance is $state, so its clones stay; terminate it and rerun"
          continue ;;
     esac
-    dfn="${FS_FN[$dfs]:-$FN}"
+    dfn="${FS_TGT[$dfs]:-$FN|}"; dfn="${dfn%%|*}"
+    # #125: one teardown per instance and Lambda: the Lambda tears the drill down on every file system it serves
+    [[ -z "${TORN[$dfn|$iid]:-}" ]] || continue
+    TORN["$dfn|$iid"]=1
     if [[ -z "$dfn" ]]; then
       DRILL_KEPT["$iid"]="no orchestrator Lambda known"
       failed "a2) drill of $iid on $dfs: no orchestrator Lambda known to tear it down" a2
@@ -557,13 +589,18 @@ else
     req="$(jq -cn --arg i "$iid" '{action: "teardown", instanceId: $i}')"
     ef="$(mktemp)"
     if res="$( ( FN="$dfn"; invoke_lambda "$req" ) 2>"$ef")"; then
-      held="$(jq -r '(.held // {}) | to_entries | map("\(.key): \(.value)") | join("; ")' <<<"$res" 2>/dev/null || true)"
+      # one backend: top-level held/removed; several (#125): backends.<name>.held/.removed, named per backend
+      held="$(jq -r '[((.held // {}) | to_entries[] | "\(.key): \(.value)"),
+        ((.backends // {}) | to_entries[] | .key as $b | (.value.held // {}) | to_entries[] | "\($b): \(.key): \(.value)")]
+        | join("; ")' <<<"$res" 2>/dev/null || true)"
       if [[ -n "$held" ]]; then
         # #201: a clone with a running snapshot lock cannot be deleted until the lock runs out
         DRILL_KEPT["$iid"]="held by a snapshot lock"
         skipped "a2) teardown of the drill of $iid on $dfn: held by a snapshot lock ($held); rerun once it runs out"
       else
-        ok "a2) teardown of the drill of $iid on $dfn: removed $(jq -c '.removed // []' <<<"$res" 2>/dev/null)"
+        ok "a2) teardown of the drill of $iid on $dfn: removed $(jq -r '[(.removed // [])[],
+          ((.backends // {}) | to_entries[] | .key as $b | (.value.removed // [])[] | "\($b): \(.)")] | join(", ")
+          | if . == "" then "nothing" else . end' <<<"$res" 2>/dev/null)"
       fi
     else
       DRILL_KEPT["$iid"]="teardown failed"
@@ -580,11 +617,11 @@ else
   fi
 fi
 
-# c) lab_cleanup, on the Lambda of the file system that holds each consistency group
+# c) lab_cleanup, on the file system that holds each consistency group (its target)
 ALL_CGS=("$CG" "${EXTRA_CGS[@]+"${EXTRA_CGS[@]}"}")
 CLEAN_FNS=("$FN")
 for cgn in "${ALL_CGS[@]}"; do
-  cf="${CG_FN[$cgn]:-$FN}"; [[ " ${CLEAN_FNS[*]} " == *" $cf "* ]] || CLEAN_FNS+=("$cf")
+  cf="${CG_TGT[$cgn]:-$FN|}"; cf="${cf%%|*}"; [[ " ${CLEAN_FNS[*]} " == *" $cf "* ]] || CLEAN_FNS+=("$cf")
 done
 if [[ -z "$FN" ]] || ! $CAN_AWS; then
   skipped "c) lab_cleanup: no orchestrator function known"
@@ -598,12 +635,13 @@ else
       continue
     fi
     for cgn in "${ALL_CGS[@]}"; do
-      [[ "${CG_FN[$cgn]:-$FN}" == "$cfn" ]] || continue
+      ctgt="${CG_TGT[$cgn]:-$FN|}"
+      [[ "${ctgt%%|*}" == "$cfn" ]] || continue
       cleanup_req="$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')"
-      ARC=0; AERR="$( ( FN="$cfn"; invoke_lambda "$cleanup_req" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
+      ARC=0; AERR="$(invoke_target "$ctgt" "$cleanup_req" 2>&1 >/dev/null | tr '\n' ' ')" || true
       # invoke_lambda dies with ERROR: on failure; success leaves only log noise
       if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
-      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn ($CLEANUP_WHY)" || true
+      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $(target_label "$ctgt") ($CLEANUP_WHY)" || true
     done
   done
 fi

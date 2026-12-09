@@ -18,10 +18,11 @@ refused() { # refused <label> <expected text> args...
   if [[ $RC -eq 2 ]] && grep -q -- "$want" <<<"$OUT" && [[ ! -s "$T/aws.log" ]]; then echo "PASS $label"
   else echo "FAIL $label (rc=$RC)"; sed 's/^/    | /' <<<"$OUT" | head -5; fail=1; fi
 }
-for opt in --fsx-id --cg --svm --iqn --region; do
+for opt in --fsx-id --cg --svm --iqn --region --backend; do
   refused "$opt as the last argument, without a value: refused" "$opt needs a value" "$INST" --fsx-id "$FSX" "$opt"
 done
 refused "--fsx-id with an empty value: refused" "--fsx-id needs a value" "$INST" --fsx-id ""
 refused "no --fsx-id: refused" "Usage:" "$INST"
+refused "--backend with an invalid name: refused" "invalid --backend" "$INST" --fsx-id "$FSX" --backend "Bad Name"
 refused "unknown argument: refused" "Usage:" "$INST" --fsx-id "$FSX" --bogus x
 exit $fail

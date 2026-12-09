@@ -391,6 +391,62 @@ reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"] | .reco
 [[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" \
   && ok "multi-volume host whose stored record has the CG and latest: onboards with --no-ladder" || bad "stored CG and latest (rc=$RC)"
 
+# #125 phase 3: several file systems in the registry (<deployment prefix>/backends); the script names one
+REG='{"default":{"ontapHost":"198.51.100.10","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:a","svm":"svm1","paramPrefix":"/drs-fsxn","fsxId":"fs-0aaaaaaaaaaaaaaaa"},"secondary":{"ontapHost":"198.51.100.20","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:b","svm":"svm2","paramPrefix":"/drs-fsxn-secondary","fsxId":"fs-0bbbbbbbbbbbbbbbb"}}'
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}" --backend secondary
+if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"preflight_facts".*"backend":"secondary"' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+   && grep -q '^ssm get-parameter --name /drs-fsxn-secondary/host/APP01' "$LOG" \
+   && grep -q '^ssm put-parameter --name /drs-fsxn-secondary/onboarding/APP01' "$LOG" \
+   && ! grep -q '^ssm put-parameter --name /drs-fsxn/onboarding/' "$LOG" \
+   && grep -q "^ssm list-associations .*drs-fsxn-DiskReport" "$LOG"
+then ok "--backend secondary: requests name it, records under its prefix, DiskReport of the deployment"
+else bad "--backend secondary (rc=$RC)"; fi
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 1 ]] && grep -q 'default, secondary' "$T/out" && grep -q -- '--backend' "$T/out" && no_mutations \
+  && ! grep -q 'put-parameter' "$LOG" \
+  && ok "several file systems, none named (Terraform fsx id is not a choice): refused before any change" \
+  || bad "onboard refuses (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}" --fsx-id fs-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+  && ok "--fsx-id selects the file system's backend" || bad "--fsx-id selects (rc=$RC)"
+reset "$(jq -c '.registry_error = "An error occurred (AccessDeniedException) when calling the GetParameter operation"' <<<"$FRESH")"
+run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 1 ]] && grep -q 'ssm:GetParameter' "$T/out" && no_mutations && ! grep -q 'put-parameter' "$LOG" \
+  && ok "registry unreadable: refused before any change" || bad "registry unreadable (rc=$RC)"
+check_usage "--backend with an invalid name" "${ARGS[@]}" --backend 'Bad Name'
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "single form: no backend in any request" || bad "single form backend (rc=$RC)"
+
+# #125 phase 3: drs-test.sh names the file system where the Lambda cannot route by instance
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend secondary inspect
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","backend":"secondary"}' "$LOG" \
+  && ok "drs-test.sh --backend secondary inspect names it" || bad "drs-test --backend inspect (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh inspect
+[[ $RC -eq 1 ]] && grep -q 'default, secondary' "$T/out" && ! grep -q '^lambda invoke' "$LOG" \
+  && ok "drs-test.sh inspect, several file systems and none named: refused" || bad "drs-test inspect refuses (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh inspect i-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"}' "$LOG" \
+  && ! grep -q 'get-parameter --name /drs-fsxn/backends' "$LOG" \
+  && ok "drs-test.sh inspect <instance>: the Lambda routes by instance, no name needed" || bad "drs-test inspect instance (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend secondary settings '{"allowFenceStop":true}'
+[[ $RC -eq 0 ]] && grep -q '^ssm get-parameter --name /drs-fsxn-secondary/host/APP01 ' "$LOG" \
+  && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+  && ok "drs-test.sh --backend secondary settings: its prefix and name" || bad "drs-test settings backend (rc=$RC)"
+# review #125 phase 3: a name left in the environment must never override the Lambda's routing by instance (a wrong
+# name would make terminate's inspect read another file system, see no clones and report success)
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_FSXN_BACKEND=secondary" run drs-test.sh inspect i-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"}' "$LOG" && ! grep -q '"backend"' "$LOG" \
+  && ok "drs-test.sh inspect <instance> with DRS_FSXN_BACKEND set: no backend sent" || bad "inspect instance with env backend (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_FSXN_BACKEND=secondary" run drs-test.sh terminate i-0bbbbbbbbbbbbbbbb
+grep -q 'lambda invoke .*"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"' "$LOG" && ! grep -q '"backend"' "$LOG" \
+  && ok "drs-test.sh terminate with DRS_FSXN_BACKEND set: its inspect sends no backend" || bad "terminate with env backend (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend 'Bad Name' inspect
+[[ $RC -ne 0 ]] && ! grep -q '^lambda invoke' "$LOG" && ok "drs-test.sh invalid --backend: refused" || bad "drs-test bad backend (rc=$RC)"
+
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi

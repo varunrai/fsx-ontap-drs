@@ -49,15 +49,16 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   recovery instance, a drive that did not come back shows as a dashed gap and the count reads "20 of 22 drives".
 - **The post-launch pipeline** step by step, an **FSxN panel** (SSD capacity, the capacity pool with the share of data
   that has tiered out, throughput, IOPS, latency, endpoints, clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
-- **Several file systems:** one orchestrator deployment per file system, shown together and grouped ([below](#several-file-systems)).
+- **Several file systems:** one orchestrator serving several file systems, or one deployment per file system, shown together and grouped ([below](#several-file-systems)).
 - **Onboarding & readiness** (second tab, `#readiness`): live `onboard.sh` progress and a standing check that every
   onboarded host is still set up the way onboarding left it ([below](#onboarding-and-readiness)).
 
 ## Several file systems
 
-One orchestrator deployment (`modules/orchestrator`) manages one FSx for ONTAP file system, so a **backend** is one
-deployment and several file systems are several deployments (each with its own `name_prefix`, so its own parameter
-prefix, Lambda and SSM document). The page shows all of them at once:
+A **backend** is one FSx for ONTAP file system the page reads: either a file system of one orchestrator's backend
+registry (`file_systems`, [#125](https://github.com/varunrai/fsx-ontap-drs/issues/125); the lab works this way), or a
+separate orchestrator deployment with its own `name_prefix`, parameter prefix, Lambda and SSM document. The page shows
+all of them at once:
 
 - **File-system filter** (top of the Protected hosts panel, DR status tab): a heat strip with one cell per file system
   (colour = health, fill = capacity used, hatched = no data; hover for name, % and hosts) and a checklist worst first
@@ -104,6 +105,10 @@ prefix, Lambda and SSM document). The page shows all of them at once:
    `discover: false`. Disk reports of all of them are read from `diskPrefix`, the deployment's own prefix, because
    the guest knows only that one. The first file system is the primary (the Lambda's `ONTAP_HOST` and
    `STATUS_ONTAP_SECRET_ARN`). The page never reads the backend registry: it names the admin secrets.
+   The **local** server gets the same list from the Terraform output `backends` (the lab has it; no flag needed):
+   one backend per file system, all on the one orchestrator function, and each ONTAP read (`ontap_get`) carries the
+   file system's registry name as `backend`. In an explicit list that name is `registry=<name>` (`--backend`) or
+   `registryName` (`--backends-file`); a backend without one sends none.
 
 The existing single-backend flags and config keys keep working and are read as one backend.
 
@@ -131,7 +136,9 @@ its parameters read by the page; the page only reads.
 - Cost: N file systems cost N times the per-deployment reads (one CloudWatch call, one ONTAP bundle, one
   launch-settings sweep each), all cached and run in parallel. The DRS reads are shared. If it ever matters,
   the fallback is to poll only the open panels.
-- Validated live with the lab's second file system (`additional_file_systems`, [lab-guide.md](./lab-guide.md)); see the lab guide for the setup.
+- Validated live with the lab's second file system (`additional_file_systems`, [lab-guide.md](./lab-guide.md)) when
+  the lab still ran one deployment per file system; the lab now runs one orchestrator with a registry (#125), which
+  has not had a lab run yet.
 
 ## Onboarding and readiness
 

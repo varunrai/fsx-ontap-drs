@@ -218,6 +218,16 @@ def main(argv):
             out("True")
         else:
             out("")
+    elif (svc, op) == ("ssm", "get-parameter") and (opt(a, "--name") or "").endswith("/backends"):
+        # #125: the backend registry parameter; absent (single form) unless the state sets "registry"
+        if st.get("registry_error"):
+            print(st["registry_error"], file=sys.stderr)
+            rc = 254
+        elif st.get("registry") is None:
+            print("An error occurred (ParameterNotFound) when calling the GetParameter operation", file=sys.stderr)
+            rc = 254
+        else:
+            out(json.dumps(st["registry"]))
     elif (svc, op) == ("ssm", "get-parameter"):
         if st["record"] is None:
             print("An error occurred (ParameterNotFound)", file=sys.stderr)
@@ -447,12 +457,24 @@ def main(argv):
             # #145: the drill's clones (drl_<instance hex>_*) go away; a "drill_held" instance keeps them (#201)
             tag = "drl_" + p["instanceId"][2:]
             mine = [c[1] for c in st.get("drill_clones", []) if c[1].startswith(tag + "_")]
-            if p["instanceId"] in st.get("drill_held", []):
-                r = {"instanceId": p["instanceId"], "removed": [], "held": {n: "a locked snapshot" for n in mine}}
-            else:
-                for n in mine:
+            held_iid = p["instanceId"] in st.get("drill_held", [])
+            held_be = st.get("held_backends")  # #125: only clones on these backends are held (default: every one)
+
+            def one(names, backend=None):
+                held = held_iid and (held_be is None or backend in held_be)
+                if held:
+                    return {"removed": [], "held": {n: "a locked snapshot" for n in names}}
+                for n in names:
                     st.setdefault("drill_gone_after", {}).setdefault(n, st.get("drill_lag", 0))
-                r = {"instanceId": p["instanceId"], "removed": [f"volume:{n}" for n in mine]}
+                return {"removed": [f"volume:{n}" for n in names]}
+            if st.get("multi_backend"):
+                # #125: a Lambda with several backends answers per backend (Router.teardown)
+                where = st.get("clone_backend", {})
+                names = sorted({"default", "secondary"} | set(where.values()))
+                r = {"instanceId": p["instanceId"],
+                     "backends": {b: one([n for n in mine if where.get(n, "default") == b], b) for b in names}}
+            else:
+                r = {"instanceId": p["instanceId"], **one(mine)}
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:

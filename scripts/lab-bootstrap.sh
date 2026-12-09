@@ -21,12 +21,13 @@ SRC="$(jq -r --arg h "$HOST" '.[$h] // empty' <<<"$SOURCES" 2>/dev/null || true)
 LC="$(tr '[:upper:]' '[:lower:]' <<<"$HOST")" NM="$(tr '[:upper:]-' '[:lower:]_' <<<"$HOST")"
 IQN="iqn.1991-05.com.microsoft:$LC"
 TARGETS="$(tf_out_json iscsi_ips | jq -r 'join(",")')"
-# A source on another file system: its own orchestrator Lambda (lab_setup) and iSCSI endpoints.
+# The source's file system (#125): its registry name for lab_setup, and its iSCSI endpoints.
 HB="$(host_backend "$HOST")"
 if [[ -n "$HB" ]]; then
   FN="$(jq -r '.function' <<<"$HB")"
+  BACKEND="$(jq -r '.backend // empty' <<<"$HB")"
   TARGETS="$(jq -r '.iscsi_ips | join(",")' <<<"$HB")"
-  log "$HOST is on file system $(jq -r '.fsx_file_system_id' <<<"$HB") (orchestrator $FN)"
+  log "$HOST is on file system $(jq -r '.fsx_file_system_id' <<<"$HB") (backend ${BACKEND:-none}, orchestrator $FN)"
 fi
 DOC="$(tf_out lab_setup_document)"
 
@@ -59,9 +60,9 @@ actual_iqn="$(run_ps "$SRC" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').
 # #196: both LUNs in one volume and no consistency group: a volume snapshot is consistent across its LUNs, and
 # ONTAP cannot lock snapshots on consistency-group members.
 log "lab_setup: LUNs (one volume), prod igroup"
-invoke_lambda "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),
+invoke_lambda "$(with_backend "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),
   luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},
-        {volume:($n + "_data"),name:"lun1",sizeGb:20,lunId:1}]}')" | jq .
+        {volume:($n + "_data"),name:"lun1",sizeGb:20,lunId:1}]}')")" | jq .
 
 log "iSCSI login + lab disks"
 run_doc "$SRC" "$DOC" "$(jq -cn --arg t "$TARGETS" '{IscsiTargets:[$t],Step:["connect"]}')"

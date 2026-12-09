@@ -42,12 +42,17 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
   `{ <name> = [hostnames] }`. The default (empty) is one file system with one source. For example
   `additional_source_hostnames = ["APP02"]` and `additional_file_systems = { secondary = ["APP03"] }`: APP01 and APP02
   share the first file system, APP03 has its own. Add more entries for more file systems. Each file system gets its
-  own SVM, ONTAP secret, security group and orchestrator deployment (`<name_prefix>2`, `<name_prefix>3`, ... in the
-  order of the sorted names), so the status page shows them as several file systems
-  ([status-page.md](./status-page.md#several-file-systems)). The Terraform output `host_backends` maps each source to
-  its deployment and the lab scripts use it: `lab-bootstrap.sh`, `lab-up.sh` (onboarding) and `lab-down.sh` act on each
-  host's own file system, and `drs-test.sh` for another host: `DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill`. Each
-  file system adds its FSxN cost; they are created in parallel. Keep the names once chosen: renaming one recreates it.
+  own SVM, ONTAP secret and security group; **one orchestrator serves them all** with a backend registry
+  ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125), [architecture](./architecture.md#several-file-systems-backends-125)).
+  The primary file system is registered as `default` (host records under `/<name_prefix>`, `/drs-fsxn` by default),
+  every other one under its own name (`/<name_prefix>-<name>`, for example `/drs-fsxn-secondary`); the names
+  `primary` and `default` are reserved. The Terraform output `host_backends` gives each source its file system's
+  registry name and the lab scripts use it: `lab-bootstrap.sh`, `lab-up.sh` (it onboards with `--backend <name>`) and
+  `lab-down.sh` act on each host's own file system, and `drs-test.sh` for another host:
+  `DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill`. The output `backends` lists the registry. With the hosted status
+  page, give each extra file system a read-only ONTAP user in `additional_status_ontap`
+  (`{ secondary = { secret_arn = "…", host = "" } }`). Each file system adds its FSxN cost; they are created in
+  parallel. Keep the names once chosen: renaming one recreates it and moves its host records.
 - Optional: `alert_email`, `admin_cidr` (RDP; empty disables it and you use SSM Fleet Manager),
   `source_instance_type` (default `t3.large`), `source_root_volume_gb` (default 35),
   `manage_drs_replication_template`.

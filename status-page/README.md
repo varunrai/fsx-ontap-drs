@@ -118,6 +118,10 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 are new and the rest is unchanged, so a single-file-system deployment gets the same data plus those fields. Several
 file systems, backend discovery and the hosted requirements are described in [../docs/status-page.md](../docs/status-page.md#several-file-systems).
 
+One orchestrator that serves several file systems (#125: the lab, or `file_systems` in the module) needs no flags: the
+local server reads the Terraform output `backends` and shows each file system, sending its registry name as `backend`
+with every ONTAP read. A `--backend` entry takes the same name as `registry=<name>`.
+
 ```text
 { generatedAt, source: "live"|"demo", region, errors[],
   fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment

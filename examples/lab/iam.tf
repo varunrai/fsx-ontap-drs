@@ -30,12 +30,11 @@ resource "aws_iam_role_policy_attachment" "source" {
   policy_arn = each.value
 }
 
-# Every source runs the DiskReport association of every deployment (it targets every tagged host).
+# Every source runs the orchestrator's DiskReport association (it targets every tagged host).
 resource "aws_iam_role_policy" "source_disk_report" {
-  for_each = local.file_systems
-  name     = "fsxn-dr-disk-report-${each.key}"
-  role     = aws_iam_role.source.id
-  policy   = module.orchestrator[each.key].disk_report_policy_json
+  name   = "fsxn-dr-disk-report"
+  role   = aws_iam_role.source.id
+  policy = module.orchestrator.disk_report_policy_json
 }
 
 resource "aws_iam_instance_profile" "source" {
