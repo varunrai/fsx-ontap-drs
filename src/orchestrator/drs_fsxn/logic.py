@@ -33,6 +33,14 @@ ONE_VOLUME = ("locked restore points need all of the host's LUNs in one volume: 
 
 RECOVERY_INITIATORS = {"START_RECOVERY", "FAILBACK"}
 
+# #125: the backend (file system) a host record without a "backend" key belongs to.
+DEFAULT_BACKEND = "default"
+
+
+def record_backend(record):
+    """#125: the backend a host record belongs to."""
+    return (record or {}).get("backend") or DEFAULT_BACKEND
+
 # EC2 instance states, as the orchestrator groups them.
 GONE_STATES = ("terminated", "not-found")
 STOPPED_STATES = ("stopped", "shutting-down", "terminated", "not-found")  # cannot carry I/O any more

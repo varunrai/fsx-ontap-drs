@@ -55,7 +55,25 @@ class OrchestratorBase:
         rec = self.aws.get_json_param(self.cfg.host_param(host))
         if not rec or not rec.get("iqn"):
             raise FailClosed(f"host {host} is not registered ({self.cfg.host_param(host)})")
+        self._assert_own_record(host, rec)
         return host, rec, hints
+
+    def _assert_own_record(self, host, record):
+        """#125: a host record of another backend (file system) is never acted on by this one."""
+        if self._own_record(record):
+            return
+        named = (record or {}).get("backend")
+        if named:
+            raise FailClosed(f"host {host} belongs to backend {named!r}, not to this orchestrator's backend "
+                             f"{self.cfg.backend!r}")
+        raise FailClosed(f"host {host}: its record names no backend, and backend {self.cfg.backend!r} shares its "
+                         f"prefix with other backends; set \"backend\" on the record")
+
+    def _own_record(self, record):
+        """#125: True when a host record belongs to this backend (walks over every host record skip the others).
+        A record naming no backend is this backend's when it claims unnamed records (Config.claims_unnamed)."""
+        named = (record or {}).get("backend")
+        return named == self.cfg.backend if named else self.cfg.claims_unnamed
 
     def _expected_iqn(self, mode, host, instance_id):
         return logic.drill_iqn(instance_id) if mode == DRILL else logic.recovery_iqn(host, instance_id)

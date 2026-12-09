@@ -26,6 +26,11 @@ Actions (event["action"]):
 
 EventBridge "EC2 Instance State-change Notification" events: `running` maps to early_trigger (#150: start the attach
 for a DRS launch without waiting for DRS's post-launch action), every other state to teardown.
+
+#125: the Lambda serves every backend (FSx for ONTAP file system) of the registry (backends.py; without BACKENDS_PARAM
+the one backend "default" from ONTAP_HOST / ONTAP_SECRET_ARN / SVM_NAME / PARAM_PREFIX). router.py sends each action to
+the backend of its host; register_source, inspect, ontap_get, preflight_facts and the lab actions take an optional
+"backend" (default: the only backend, else "default").
 """
 
 import json
@@ -33,24 +38,28 @@ import os
 import traceback
 
 from .aws import AwsAdapter
+from .backends import load_registry
 from .logic import FailClosed, SafetyError
 from .ontap import OntapClient
 from .preflight_facts import gather as gather_preflight_facts, parse_request as parse_preflight_request
-from .workflows import Config, Orchestrator
+from .router import Router
+from .workflows import Config
 
 
 LAB_ACTIONS = frozenset({"lab_setup", "lab_cleanup", "lab_release_ladder"})
 
 
 def _build():
+    """The Router over the backend registry. A backend's secret is read, and its ONTAP client built, on first use."""
     cfg = Config.from_env()
     aws = AwsAdapter()
-    secret = aws.secret_json(os.environ["ONTAP_SECRET_ARN"])
-    ontap = OntapClient(
-        os.environ["ONTAP_HOST"], secret["username"], secret["password"],
-        verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() == "true",
-    )
-    return Orchestrator(cfg, ontap, aws)
+    verify_tls = os.environ.get("ONTAP_VERIFY_TLS", "false").lower() == "true"
+
+    def make_ontap(backend):
+        secret = aws.secret_json(backend.secret_arn)
+        return OntapClient(backend.ontap_host, secret["username"], secret["password"], verify_tls=verify_tls)
+
+    return Router(cfg, load_registry(os.environ, aws), aws, make_ontap)
 
 
 def _require_lab_actions(action):
@@ -65,15 +74,17 @@ def _from_state_change(event):
     return {"action": action, "instanceId": detail["instance-id"]}
 
 
-def _ontap_get(orch, event):
+def _ontap_get(router, event):
     """Read-only diagnostics (GET only), e.g. {"path": "/storage/volumes", "params": {...}}, or a batch:
     {"requests": [{"path": ..., "params": {...}}, ...]} -> list of responses (status page)."""
+    orch = router.backend(event.get("backend"))
     if "requests" in event:
         return [orch.ontap.get(r["path"], **r.get("params", {})) for r in event["requests"]]
     return orch.ontap.get(event["path"], **event.get("params", {}))
 
 
-def _preflight_facts(orch, event):
+def _preflight_facts(router, event):
+    orch = router.backend(event.get("backend"))
     svm, iqn, consistency_group = parse_preflight_request(event)
     svm = svm or orch.cfg.svm
     # "svm": which SVM the facts are from; onboard.sh tags only that SVM's volumes for AWS Backup (#222).
@@ -81,7 +92,8 @@ def _preflight_facts(orch, event):
 
 
 def _actions(orch):
-    """action name -> function(event). Built per call because the orchestrator is."""
+    """action name -> function(event). Built per call because the router is. `orch` is the Router (router.py)."""
+    lab = lambda event: orch.backend(event.get("backend")).lab  # noqa: E731
     mode = lambda event: event.get("modeOverride", "auto")  # noqa: E731
     return {
         "prepare": lambda e: orch.prepare(e["instanceId"], mode_override=mode(e),
@@ -95,11 +107,11 @@ def _actions(orch):
         "early_trigger": lambda e: orch.early_trigger(e["instanceId"]),
         "sweep": lambda e: orch.sweep(),
         "register_source": lambda e: orch.register_source(e["hostname"], e["instanceId"], e.get("iqn"),
-                                                          e.get("settings")),
-        "lab_setup": lambda e: orch.lab.lab_setup(e["iqn"], e["igroup"], e["luns"], e.get("consistencyGroup")),
-        "lab_cleanup": lambda e: orch.lab.lab_cleanup(e["consistencyGroup"]),
-        "lab_release_ladder": lambda e: orch.lab.lab_release_ladder(),
-        "inspect": lambda e: orch.inspect(e.get("instanceId")),
+                                                          e.get("settings"), backend=e.get("backend")),
+        "lab_setup": lambda e: lab(e).lab_setup(e["iqn"], e["igroup"], e["luns"], e.get("consistencyGroup")),
+        "lab_cleanup": lambda e: lab(e).lab_cleanup(e["consistencyGroup"]),
+        "lab_release_ladder": lambda e: lab(e).lab_release_ladder(),
+        "inspect": lambda e: orch.inspect(e.get("instanceId"), backend=e.get("backend")),
         "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
         "restore_luns": lambda e: orch.restore_luns(e["hostname"], e.get("snapshot"), e.get("confirmHostname", ""),
                                                     _strict_bool(e, "dryRun")),

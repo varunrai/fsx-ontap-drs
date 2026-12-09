@@ -1,7 +1,9 @@
 """Orchestrator configuration (environment) and host-name normalisation."""
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from .logic import DEFAULT_BACKEND
 
 
 def _ids(value):
@@ -35,6 +37,11 @@ class Config:
     # #180: sweep warns when a verified-good restore point's lock ends within this many hours.
     verified_warn_hours: int = 48
     anomaly_growth_pct: int = 20  # ladder_check: snapshot growth, percent of the volume per hour (#180)
+    # #125: the backend (file system) this orchestrator acts on; host records of other backends are not its own.
+    backend: str = DEFAULT_BACKEND
+    # #125: whether host records that name no backend are this backend's: true for the only backend on its prefix
+    # and for "default"; false for a backend sharing its prefix with others (its records must name it).
+    claims_unnamed: bool = True
 
     @classmethod
     def from_env(cls, env=None):
@@ -63,11 +70,19 @@ class Config:
             anomaly_growth_pct=number("ANOMALY_GROWTH_PCT", 20),
         )
 
+    def for_backend(self, backend, claims_unnamed=True):
+        """#125: this configuration for one backend of the registry (its SVM, SSM prefix and name)."""
+        return replace(self, svm=backend.svm, param_prefix=backend.param_prefix, backend=backend.name,
+                       claims_unnamed=claims_unnamed)
+
     def host_param(self, host):
         return f"{self.param_prefix}/host/{host}"
 
     def ladder_param(self, volume):
-        """ladder_check's last snapshot-space sample of a volume (#180)."""
+        """ladder_check's last snapshot-space sample of a volume (#180). #125: backends may share a prefix and volume
+        names repeat across SVMs, so a backend other than "default" keeps its samples under its own name."""
+        if self.backend != DEFAULT_BACKEND:
+            return f"{self.param_prefix}/ladder/{self.backend}/{volume}"
         return f"{self.param_prefix}/ladder/{volume}"
 
     def disk_report_param(self, instance_id):

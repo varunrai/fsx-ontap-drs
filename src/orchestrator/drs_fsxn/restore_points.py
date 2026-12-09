@@ -38,6 +38,7 @@ class RestorePointsMixin:
         record = self.aws.get_json_param(self.cfg.host_param(host))
         if not record or not record.get("iqn"):
             raise FailClosed(f"host {host} is not registered ({self.cfg.host_param(host)})")
+        self._assert_own_record(host, record)
         return host, record
 
     def _host_volumes(self, record):
@@ -507,6 +508,8 @@ class RestorePointsMixin:
             host = param_name[len(prefix) + 1:]
             try:
                 record = self.aws.get_json_param(self.cfg.host_param(host))
+                if isinstance(record, dict) and not self._own_record(record):
+                    continue  # #125: another backend's host (backends may share a prefix)
                 if not isinstance(record, dict) or not record.get("iqn"):
                     raise FailClosed("host record unreadable or without an iqn")
                 if record.get("snapshotSelection") != "latest":
