@@ -56,14 +56,17 @@ reset "$FULL"; EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[
 [[ "$(jq -r .recoveryPoint <<<"$(param)")" == *rp-new ]] && ok "a newer point of another volume is skipped" \
   || bad "other volume's point $(param)"
 
-# #222 M2: a volume on another lab file system uses that file system's Lambda and prefix
-HB='{"APP02":{"function":"drs-fsxn-b-orchestrator","param_prefix":"/drs-fsxn-b","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
-reset "$(jq -c '.vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0bbbbbbbbbbbbbbbb"}' <<<"$FULL")"
-EXTRA_ENV="BACKUP_RT_SLEEP=0 FAKE_TF_HOST_BACKENDS=$HB" run backup-restore-test.sh "${ARGS[@]}" --yes
-[[ $RC -eq 0 ]] && grep -q '^lambda invoke --function-name drs-fsxn-b-orchestrator' "$LOG" \
-  && ! grep -q '^lambda invoke --function-name drs-fsxn-orchestrator ' "$LOG" \
-  && grep -q '^ssm put-parameter --name /drs-fsxn-b/backup/app01_data' "$LOG" \
-  && ok "second file system: its own Lambda and prefix (M2)" || bad "second fs backend (rc=$RC)"
+# #125 phase 3: a volume on another file system of the registry: that backend's name and prefix (one Lambda)
+REG='{"default":{"paramPrefix":"/drs-fsxn","fsxId":"fs-0aaaaaaaaaaaaaaaa"},"secondary":{"paramPrefix":"/drs-fsxn-secondary","fsxId":"fs-0bbbbbbbbbbbbbbbb"}}'
+reset "$(jq -c --argjson r "$REG" '.registry = $r | .vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0bbbbbbbbbbbbbbbb"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 0 ]] && grep -q '^lambda invoke --function-name drs-fsxn-orchestrator .*"action":"ontap_get".*"backend":"secondary"' "$LOG" \
+  && grep -q '^ssm put-parameter --name /drs-fsxn-secondary/backup/app01_data' "$LOG" \
+  && ok "second file system: the volume's own file system selects the backend and prefix" || bad "second fs backend (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r | .vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0bbbbbbbbbbbbbbbb"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes --backend default
+[[ $RC -eq 1 ]] && ! grep -q 'start-restore-job' "$LOG" && grep -q 'fs-0bbbbbbbbbbbbbbbb' "$T/out" \
+  && ok "--backend of another file system than the volume's: refused before any restore" || bad "backend conflict (rc=$RC)"
 reset "$(jq -c '.vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0cccccccccccccccc"}' <<<"$FULL")"
 EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
 [[ $RC -eq 1 ]] && ! grep -q 'start-restore-job' "$LOG" && grep -q 'fs-0cccccccccccccccc' "$T/out" \

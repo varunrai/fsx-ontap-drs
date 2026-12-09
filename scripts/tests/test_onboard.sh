@@ -418,6 +418,25 @@ check_usage "--backend with an invalid name" "${ARGS[@]}" --backend 'Bad Name'
 reset "$FRESH"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "single form: no backend in any request" || bad "single form backend (rc=$RC)"
 
+# #125 phase 3: drs-test.sh names the file system where the Lambda cannot route by instance
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend secondary inspect
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","backend":"secondary"}' "$LOG" \
+  && ok "drs-test.sh --backend secondary inspect names it" || bad "drs-test --backend inspect (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh inspect
+[[ $RC -eq 1 ]] && grep -q 'default, secondary' "$T/out" && ! grep -q '^lambda invoke' "$LOG" \
+  && ok "drs-test.sh inspect, several file systems and none named: refused" || bad "drs-test inspect refuses (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh inspect i-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"}' "$LOG" \
+  && ! grep -q 'get-parameter --name /drs-fsxn/backends' "$LOG" \
+  && ok "drs-test.sh inspect <instance>: the Lambda routes by instance, no name needed" || bad "drs-test inspect instance (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend secondary settings '{"allowFenceStop":true}'
+[[ $RC -eq 0 ]] && grep -q '^ssm get-parameter --name /drs-fsxn-secondary/host/APP01 ' "$LOG" \
+  && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+  && ok "drs-test.sh --backend secondary settings: its prefix and name" || bad "drs-test settings backend (rc=$RC)"
+reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend 'Bad Name' inspect
+[[ $RC -ne 0 ]] && ! grep -q '^lambda invoke' "$LOG" && ok "drs-test.sh invalid --backend: refused" || bad "drs-test bad backend (rc=$RC)"
+
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi
