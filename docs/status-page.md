@@ -97,6 +97,13 @@ prefix, Lambda and SSM document). The page shows all of them at once:
    system) or `--backends-file backends.json` (a JSON list with `name`, `function`, `fsxId`, `svm`, `paramPrefix`,
    `automationDoc`). An explicit list wins over discovery. Hosted: the single-backend keys of `STATUS_CONFIG` are
    the primary backend; `discover: false` turns discovery off.
+3. **One orchestrator, several file systems ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125)).** When the
+   module gets `file_systems`, it renders `STATUS_CONFIG.backends`: every file system of the registry, `default`
+   first, each with its own `paramPrefix`, `ontapHost` (`status_ontap_host`, default `management_ip`) and read-only
+   `secretArn` (`status_ontap_secret_arn`, required on every file system with the status page). It also sets
+   `discover: false`. Disk reports of all of them are read from `diskPrefix`, the deployment's own prefix, because
+   the guest knows only that one. The first file system is the primary (the Lambda's `ONTAP_HOST` and
+   `STATUS_ONTAP_SECRET_ARN`). The page never reads the backend registry: it names the admin secrets.
 
 The existing single-backend flags and config keys keep working and are read as one backend.
 
@@ -110,7 +117,8 @@ The hosted Lambda reads ONTAP itself (it does not invoke an orchestrator), so ea
   not trusted to grant secret access, so the operator lists them. The role's `secretsmanager:GetSecretValue` is the
   own secret plus that list, nothing else;
 - network reach: the other file system's security group must allow 443 from the status Lambda's security group.
-  Not managed by this module.
+  Not managed by this module. (The file systems of one deployment's `file_systems` already allow it: the status
+  Lambda shares the orchestrator's security group.)
 
 The status role also gets `tag:GetResources` and `ssm:GetParametersByPath` under `/<status_discovery_name_prefix>*`.
 It still has no `lambda:Invoke*`. Risk accepted: anyone who can create a Lambda named `<prefix>*` with the tags gets
@@ -339,7 +347,8 @@ The status role is read-only, and `scripts/tests/test_status_page_iam.sh` guards
 calls, `ssm:GetParametersByPath` (under the parameter prefix and `/<status_discovery_name_prefix>*`), SSM Automation describe and get calls, EC2
 describe calls for instances, volumes and subnets, the readiness reads `drs:GetLaunchConfiguration`,
 `drs:GetReplicationConfiguration`, `drs:ListLaunchActions` and `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`,
-`tag:GetResources` (discovery of other deployments) and `secretsmanager:GetSecretValue` on the status secret plus
+`tag:GetResources` (discovery of other deployments) and `secretsmanager:GetSecretValue` on the status secret (with
+`file_systems`: each file system's status secret) plus
 `status_discovery_secret_arns` only. It also carries the AWS-managed
 `AWSLambdaVPCAccessExecutionRole`. It has no `lambda:Invoke*`, so the hosted page cannot run any orchestrator action.
 

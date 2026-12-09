@@ -41,6 +41,7 @@ module "orchestrator" {
   svm_name               = var.svm_name
   ontap_secret_arn       = var.ontap_secret_arn
   ontap_verify_tls       = var.ontap_verify_tls
+  file_systems           = var.file_systems # #125: instead of the four lines above
 
   drill_ttl_hours    = var.drill_ttl_hours
   drill_qos_max_iops = var.drill_qos_max_iops

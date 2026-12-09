@@ -494,6 +494,16 @@ class FetchRawTest(unittest.TestCase):
         self.assertEqual(raw["lunMaps"], [{"n": 5}])
 
 
+    def test_disks_read_from_disk_prefix(self):
+        # #125 phase 2: a backend's host records are under its prefix, disk reports under the deployment's
+        cli = RecordingCli()
+        collector.fetch_raw(cli, dict(CFG, paramPrefix="/p-b", diskPrefix="/p"), NOW)
+        paths = [a[1] for s, op, a in cli.calls if op == "get-parameters-by-path"]
+        self.assertIn("/p/disks", paths)
+        self.assertIn("/p-b/host", paths)
+        self.assertNotIn("/p-b/disks", paths)
+
+
 class RestorePointReadsTest(unittest.TestCase):
     """#180/#186: snapshots of the host's production volumes and <prefix>/backup records feed four readiness checks."""
 

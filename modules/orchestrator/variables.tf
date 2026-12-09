@@ -59,23 +59,63 @@ variable "create_recovery_iscsi_rules" {
 }
 
 variable "fsxn_security_group_id" {
-  description = "Existing security group of the FSxN file system. The module adds ingress rules to it: TCP 3260 (iSCSI) from the drill-iSCSI SG, TCP 3260 from each recovery SG (only when create_recovery_iscsi_rules is true), and TCP 443 (ONTAP REST) from the Lambda SG."
+  description = "Single form (one file system; leave empty with file_systems). Existing security group of the FSxN file system. The module adds ingress rules to it: TCP 3260 (iSCSI) from the drill-iSCSI SG, TCP 3260 from each recovery SG (only when create_recovery_iscsi_rules is true), and TCP 443 (ONTAP REST) from the Lambda SG."
   type        = string
+  default     = ""
 }
 
 variable "fsxn_management_ip" {
-  description = "FSxN file system management endpoint IP (ONTAP REST)."
+  description = "Single form (leave empty with file_systems). FSxN file system management endpoint IP (ONTAP REST)."
   type        = string
+  default     = ""
 }
 
 variable "svm_name" {
-  description = "Name of the SVM that serves the iSCSI LUNs."
+  description = "Single form (leave empty with file_systems). Name of the SVM that serves the iSCSI LUNs."
   type        = string
+  default     = ""
 }
 
 variable "ontap_secret_arn" {
-  description = "ARN of the existing Secrets Manager secret ({\"username\", \"password\"}) the Lambda uses for ONTAP. The module never creates a secret."
+  description = "Single form (leave empty with file_systems). ARN of the existing Secrets Manager secret ({\"username\", \"password\"}) the Lambda uses for ONTAP. The module never creates a secret."
   type        = string
+  default     = ""
+}
+
+variable "file_systems" {
+  description = <<-EOT
+    Registry form (#125): the FSx for ONTAP file systems (one SVM each) this one orchestrator serves, by name. Use it
+    instead of fsxn_management_ip / svm_name / ontap_secret_arn / fsxn_security_group_id / fsxn_file_system_id /
+    status_ontap_*, which must then stay empty. Names match ^[a-z0-9][a-z0-9_-]{0,31}$. Host records live under
+    param_prefix: by default /<name_prefix> for the file system named "default" and /<name_prefix>-<name> for
+    every other one (also when it is the only one); prefixes must differ. Entries sharing a security group: set
+    manage_security_group_rules = false on all but one. To move a single-form deployment here without moving
+    its records or rules, name its file system "default".
+  EOT
+  type = map(object({
+    management_ip           = string
+    svm_name                = string
+    ontap_secret_arn        = string
+    security_group_id       = string
+    file_system_id          = optional(string, "")
+    param_prefix            = optional(string)
+    status_ontap_secret_arn = optional(string, "") # read-only ONTAP user for the status page
+    status_ontap_host       = optional(string, "") # default: management_ip
+    # false: this entry's security group already gets the rules from another entry (two SVMs of one file system,
+    # or file systems sharing a security group); AWS refuses a duplicate rule. The first file system must keep true.
+    manage_security_group_rules = optional(bool, true)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k in keys(var.file_systems) : can(regex("^[a-z0-9][a-z0-9_-]{0,31}$", k))])
+    error_message = "file_systems names must match ^[a-z0-9][a-z0-9_-]{0,31}$."
+  }
+  validation {
+    condition = alltrue([for fs in values(var.file_systems) :
+    fs.param_prefix == null || can(regex("^/[A-Za-z0-9_./-]+$", fs.param_prefix))])
+    error_message = "file_systems param_prefix must be an SSM path matching ^/[A-Za-z0-9_./-]+$."
+  }
 }
 
 variable "ontap_verify_tls" {

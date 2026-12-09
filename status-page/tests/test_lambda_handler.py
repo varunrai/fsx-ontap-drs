@@ -308,6 +308,17 @@ class LambdaEntryTest(unittest.TestCase):
         self.assertEqual(status["fileSystems"][0]["backend"], "drs-fsxn-main")
         self.assertEqual(status["hosts"], [])
 
+    def test_explicit_backends_list_from_the_config(self):
+        # #125 phase 2: the module renders every file system of the registry; the first is the primary (env secret)
+        cfg = dict(json.loads(self.ENV["STATUS_CONFIG"]), discover=False, backends=[
+            {"name": "default", "fsxId": "fs-0aaaaaaaaaaaaaaaa", "svm": "svm1", "paramPrefix": "/p",
+             "diskPrefix": "/p", "automationDoc": "doc", "ontapHost": "10.0.0.1", "secretArn": "arn:fake"},
+            {"name": "fs2", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "svm2", "paramPrefix": "/p-fs2",
+             "diskPrefix": "/p", "automationDoc": "doc", "ontapHost": "10.0.0.2", "secretArn": "arn:fake-b"}])
+        status, seen = self._produce(dict(self.ENV, STATUS_CONFIG=json.dumps(cfg)), ([], []))
+        self.assertEqual([f["backend"] for f in status["fileSystems"]], ["default", "fs2"])
+        self.assertEqual(seen, [("10.0.0.2", "arn:fake-b")])
+
     def test_discovered_backend_without_host_or_secret_is_an_error_and_skipped(self):
         extra = {"name": "drs-fsxn-b", "function": "drs-fsxn-b", "fsxId": "fs-0bbbbbbbbbbbbbbbb", "svm": "s",
                  "paramPrefix": "/b", "automationDoc": "d"}

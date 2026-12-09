@@ -17,6 +17,26 @@ ontap_secret_arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:o
 ontap_verify_tls       = true
 fsx_file_system_id     = ""
 
+# Several file systems, one orchestrator (#125): instead of the five fsxn_*/svm_name/ontap_secret_arn/
+# fsx_file_system_id lines above (and status_ontap_* below), list every file system. Name the existing one
+# "default" to keep its host records (/<name_prefix>) and security-group rules. The others get /<name_prefix>-<name>.
+# file_systems = {
+#   default = {
+#     management_ip           = "10.0.0.10"
+#     svm_name                = "svm1"
+#     ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-creds-AbCdEf"
+#     security_group_id       = "sg-0bbbbbbbbbbbbbbbb"
+#     file_system_id          = "fs-0123456789abcdef0"
+#     status_ontap_secret_arn = "" # read-only ONTAP user, required on every file system with the status page
+#   }
+#   fs2 = {
+#     management_ip     = "10.0.1.10"
+#     svm_name          = "svm2"
+#     ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-creds-fs2"
+#     security_group_id = "sg-0cccccccccccccccc"
+#   }
+# }
+
 drill_ttl_hours    = 72
 drill_qos_max_iops = 5000
 drill_qos_max_mbps = 50

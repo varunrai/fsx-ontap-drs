@@ -2586,5 +2586,24 @@ class BackendOwnershipTests(unittest.TestCase):
         self.assertEqual((cfg.svm, cfg.backend), ("svm1", "default"))
 
 
+class DeploymentPrefixTests(unittest.TestCase):
+    """#125 phase 2: disk reports stay under the deployment prefix (the guest knows only that one)."""
+
+    def test_disk_reports_stay_under_the_deployment_prefix(self):
+        from drs_fsxn.backends import Backend
+        cfg = Config(svm="s", param_prefix="/p", deployment_prefix="/p")
+        backend = cfg.for_backend(Backend("b", "198.51.100.6", "arn:s", "s2", "", "/p-b"))
+        self.assertEqual(backend.disk_report_param("i-1"), "/p/disks/i-1")
+        self.assertEqual(backend.host_param("APP01"), "/p-b/host/APP01")
+
+    def test_from_env_sets_the_deployment_prefix(self):
+        cfg = Config.from_env({"SVM_NAME": "s", "PARAM_PREFIX": "/p/"})
+        self.assertEqual((cfg.param_prefix, cfg.deployment_prefix), ("/p", "/p"))
+        self.assertEqual(cfg.disk_report_param("i-1"), "/p/disks/i-1")
+
+    def test_from_env_without_svm(self):
+        self.assertEqual(Config.from_env({"PARAM_PREFIX": "/p"}).svm, "")
+
+
 if __name__ == "__main__":
     unittest.main()

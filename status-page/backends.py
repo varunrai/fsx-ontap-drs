@@ -9,7 +9,7 @@ import threading
 import time
 
 BACKEND_KEYS = ("name", "function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn",
-                "isolatedSg", "recoveryProfile", "postLaunchDoc", "drSubnetId")
+                "isolatedSg", "recoveryProfile", "postLaunchDoc", "drSubnetId", "diskPrefix")
 TAG_PREFIX = "drs-fsxn:"
 _REQUIRED = (("fsxId", "fsx-id"), ("svm", "svm"), ("paramPrefix", "param-prefix"),
              ("automationDoc", "automation-doc"))
@@ -72,7 +72,10 @@ def resolve_backends(cfg, discovered):
 def backend_cfg(base, backend):
     """The collector cfg for one backend: base overlaid with the backend's own values."""
     out = dict(base)
-    for key in ("function", "fsxId", "svm", "paramPrefix", "automationDoc", "ontapHost", "secretArn"):
+    # #125: disk reports live under the deployment's prefix, which a backend of a registry names (diskPrefix); any
+    # other backend's disk reports are under its own paramPrefix
+    out.pop("diskPrefix", None)
+    for key in ("function", "fsxId", "svm", "paramPrefix", "diskPrefix", "automationDoc", "ontapHost", "secretArn"):
         if backend.get(key):
             out[key] = backend[key]
     # what this deployment's hosts are expected to be launched with (readiness checks)

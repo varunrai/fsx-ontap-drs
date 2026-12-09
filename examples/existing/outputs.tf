@@ -86,3 +86,8 @@ output "status_page_url" {
   description = "Hosted status page URL (phase 1: unauthenticated, data always redacted). null unless enable_status_page is true."
   value       = module.orchestrator.status_page_url
 }
+
+output "backends" {
+  description = "The file systems the orchestrator serves (#125): SSM prefix, file system id and SVM, by registry name."
+  value       = module.orchestrator.backends
+}
