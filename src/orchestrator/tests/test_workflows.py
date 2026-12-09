@@ -165,6 +165,86 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
         self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_warn_hours, 48)
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_WARN_HOURS": "1"}).verified_warn_hours, 1)
 
+class LadderDriftLogicTests(unittest.TestCase):
+    """#202: what counts as a weakened, detached or stalled ladder."""
+    NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+
+    def _policy(self, **copy):
+        c = {"schedule": {"name": "hourly"}, "count": 24, "retention_period": "PT24H", **copy}
+        return {"name": logic.LADDER_POLICY, "enabled": True, "copies": [c]}
+
+    def _vol(self, **kw):
+        return {"name": "app01_data", "snapshot_policy": {"name": logic.LADDER_POLICY},
+                "snapshot_locking_enabled": True, **kw}
+
+    def _snaps(self, age_hours=0.5):
+        created = self.NOW - logic.timedelta(hours=age_hours)
+        return [{"name": "drsfsxn_hourly.x", "create_time": logic.iso_utc(created),
+                 "snaplock_expiry_time": logic.iso_utc(created + logic.timedelta(hours=24))}]
+
+    def _problems(self, policy=None, baseline=None, vol=None, snaps=None, cap=840):
+        return logic.ladder_drift_problems(self._policy() if policy is None else policy,
+                                           self.HOURLY if baseline is None else baseline,
+                                           vol or self._vol(), self._snaps() if snaps is None else snaps,
+                                           self.NOW, cap)
+
+    def _one(self, fragment, **kw):
+        problems = self._problems(**kw)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(fragment, problems[0])
+
+    def test_healthy_ladder_has_no_problem(self):
+        self.assertEqual(self._problems(), [])
+
+    def test_missing_policy(self):
+        problems = logic.ladder_drift_problems(None, self.HOURLY, self._vol(), self._snaps(), self.NOW, 840)
+        self.assertTrue(any("missing" in p for p in problems), problems)
+
+    def test_disabled_policy(self):
+        self._one("disabled", policy={**self._policy(), "enabled": False})
+
+    def test_baseline_schedule_missing(self):
+        self._one("hourly: missing", policy=self._policy(schedule={"name": "daily"}),
+                  baseline=self.HOURLY)
+
+    def test_lowered_count(self):
+        self._one("count 12", policy=self._policy(count=12))
+
+    def test_shortened_retention(self):
+        self._one("retention 1 h", policy=self._policy(retention_period="PT1H"))
+
+    def test_unreadable_retention(self):
+        self._one("unreadable", policy=self._policy(retention_period="P1Y"))
+
+    def test_retention_over_the_cap(self):
+        self._one("longer than", policy=self._policy(retention_period="PT48H"), cap=30)
+
+    def test_volume_detached_from_the_policy(self):
+        self._one("not on", vol=self._vol(snapshot_policy={"name": "none"}))
+
+    def test_locking_off(self):
+        self._one("locking off", vol=self._vol(snapshot_locking_enabled=False))
+
+    def test_stalled_ladder(self):
+        self._one("newest locked", snaps=self._snaps(age_hours=3))
+
+    def test_no_locked_snapshot_is_a_stall(self):
+        self._one("newest locked", snaps=[])
+
+    def test_five_minute_ladder_has_a_one_hour_floor(self):
+        baseline = [{"schedule": "5min", "count": 12, "retentionHours": 1}]
+        policy = self._policy(schedule={"name": "5min"}, count=12, retention_period="PT1H")
+        self.assertEqual(self._problems(policy=policy, baseline=baseline, snaps=self._snaps(age_hours=50 / 60)), [])
+
+    def test_baseline_from_policy_copies(self):
+        copies = [{"schedule": {"name": "hourly"}, "count": 24, "retention_period": "PT24H"},
+                  {"schedule": {"name": "daily"}, "count": 7, "retention_period": "P7D"}, {"count": 1}]
+        self.assertEqual(logic.ladder_baseline(copies),
+                         [{"schedule": "hourly", "count": 24, "retentionHours": 24},
+                          {"schedule": "daily", "count": 7, "retentionHours": 168}])
+
+
 class LadderTests(unittest.TestCase):
     """#180: ensure_ladder sets a locked snapshot policy on the host's volumes, never lowering one."""
     HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
