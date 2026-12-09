@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Onboard an existing EC2 Windows iSCSI server using only the module's outputs:
 #   preflight (abort on any FAIL) -> DRS agent, boot disk only -> host record (register_source)
-#   -> locked snapshot ladder (ensure_ladder, #180) and volume tags -> launch settings, launch template and post-launch trigger -> optional first drill.
+#   -> locked snapshot ladder (ensure_ladder, #180) and volume tags
+#   -> launch settings, launch template and post-launch trigger -> optional first drill.
 # Each step reads the current state first, so a rerun with the same inputs changes nothing.
+# #NNN numbers are GitHub issues of this repo; G-04 and G-09 are requirements in docs/validation/evidence.md
+# (G-04: DRS replicates the boot disk only, not the iSCSI disks; G-09: multi-volume crash consistency).
 set -euo pipefail
 usage() {
   cat <<USAGE
@@ -88,8 +91,10 @@ POST_LAUNCH_DOC="${O_DOC:-$(tf_out_opt post_launch_document)}"
 FSX_ID="${FSX_ID:-$(tf_out_opt fsx_file_system_id)}"
 BOOT_LOGIN_DOC=""
 $BOOT_LOGIN && BOOT_LOGIN_DOC="${O_BL_DOC:-$(tf_out_opt source_boot_login_document)}"
+required=(FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID)
+$BOOT_LOGIN && required+=(BOOT_LOGIN_DOC)
 missing=""
-for v in FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID $($BOOT_LOGIN && echo BOOT_LOGIN_DOC); do
+for v in "${required[@]}"; do
   [[ -n "${!v}" ]] || missing+=" $v"
 done
 [[ -z "$missing" ]] || die "unresolved:$missing (pass the matching option or set TF_DIR to a deployed example)"
@@ -100,24 +105,30 @@ HOST_KEY="$(host_key "$HOST")"   # the Lambda stores records under the upper-cas
 
 # Progress record <prefix>/onboarding/<HOST> for the status page's readiness view. Best effort: a failed write
 # is logged and never changes what this script does or its exit code.
-PROGRESS_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" CUR_STEP=1 CUR_NAME=preflight LAST_ERR="" PREFLIGHT_AT="" PROGRESS_DONE=false
+PROGRESS_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" CUR_STEP=1 CUR_NAME=preflight
+LAST_ERR="" PREFLIGHT_AT="" PROGRESS_DONE=false
 PREFLIGHT_JSON_OUT="$(mktemp)"; export PREFLIGHT_JSON_OUT
-progress() { # progress <running|done|failed>
+# progress <running|done|failed>: write the record for the current step (CUR_STEP, CUR_NAME).
+progress() {
   local now pf json
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  pf="$(jq -c --arg at "$PREFLIGHT_AT" 'select(type == "object") | {at: $at, result, checks}' "$PREFLIGHT_JSON_OUT" 2>/dev/null || true)"
+  # The preflight result (preflight.sh writes it to PREFLIGHT_JSON_OUT), or null before preflight has run.
+  pf="$(jq -c --arg at "$PREFLIGHT_AT" 'select(type == "object") | {at: $at, result, checks}' "$PREFLIGHT_JSON_OUT" \
+    2>/dev/null || true)"
   [[ -n "$pf" ]] || pf=null
-  json="$(jq -cn --arg host "$HOST_KEY" --arg iid "$INSTANCE" --arg st "$1" --argjson step "$CUR_STEP" --arg name "$CUR_NAME" \
+  json="$(jq -cn --arg host "$HOST_KEY" --arg iid "$INSTANCE" --arg st "$1" \
+    --argjson step "$CUR_STEP" --arg name "$CUR_NAME" \
     --arg started "$PROGRESS_STARTED" --arg now "$now" --arg err "${LAST_ERR:0:300}" --argjson pf "$pf" \
     '{v: 1, host: $host, instanceId: $iid, status: $st, step: $step, stepName: $name, startedAt: $started,
       updatedAt: $now, error: (if $err == "" then null else $err end), preflight: $pf}')"
   # SSM standard parameters hold 4 KB: drop the per-check detail rather than lose the record.
   (( $(printf '%s' "$json" | wc -c) < 4000 )) || json="$(jq -c '.preflight.checks = []' <<<"$json")"
-  aws ssm put-parameter --name "$PREFIX/onboarding/$HOST_KEY" --type String --overwrite --value "$json" >/dev/null 2>&1 \
-    || log "progress record not written (continuing)"
+  aws ssm put-parameter --name "$PREFIX/onboarding/$HOST_KEY" --type String --overwrite --value "$json" \
+    >/dev/null 2>&1 || log "progress record not written (continuing)"
 }
-step() { CUR_STEP="$1" CUR_NAME="$2"; progress running; }
-die() { LAST_ERR="$*"; log "ERROR: $*"; exit 1; }
+step() { CUR_STEP="$1" CUR_NAME="$2"; progress running; }   # step <number> <name>
+die() { LAST_ERR="$*"; log "ERROR: $*"; exit 1; }   # common.sh's die, also kept for the progress record
+# on_exit: a failed run (any non-zero exit) marks the record failed, with the error or the step it stopped in.
 on_exit() {
   local rc=$?
   trap - EXIT
@@ -129,6 +140,15 @@ on_exit() {
   exit "$rc"
 }
 trap on_exit EXIT
+
+# stored_host_record: the host record stored in SSM (<prefix>/host/<key>) as a JSON object; {} when there is none.
+stored_host_record() {
+  local r
+  r="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null \
+    || true)"
+  jq -e 'type == "object"' <<<"$r" >/dev/null 2>&1 || r='{}'
+  printf '%s\n' "$r"
+}
 
 step 1 preflight; log "1/4 preflight $INSTANCE ($HOST)"
 pf=("$INSTANCE" --fsx-id "$FSX_ID" --iqn "$IQN" --region "$REGION")
@@ -143,26 +163,38 @@ FACTS="$(invoke_lambda "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn
   || die "could not read the host's volumes from ONTAP (Lambda preflight_facts); nothing was changed"
 HOST_VOLS="$(jq -c '.volumes' <<<"$FACTS" 2>/dev/null || echo null)"
 jq -e 'type == "array" and length > 0' <<<"$HOST_VOLS" >/dev/null \
-  || die "could not read the host's volumes from ONTAP (preflight_facts); they decide the locked snapshot ladder (#196) and the AWS Backup tags; nothing was changed"
+  || die "could not read the host's volumes from ONTAP (preflight_facts);" \
+    "they decide the locked snapshot ladder (#196) and the AWS Backup tags; nothing was changed"
 if (( $(jq length <<<"$HOST_VOLS") > 1 )); then
+  # The LUNs span several volumes: no ladder (--no-ladder), and the host record (stored record + --settings + --cg)
+  # needs a consistency group (or allowInconsistentSnapshots) and snapshotSelection=latest.
   span="$(jq -r 'join(", ")' <<<"$HOST_VOLS")" found_cg="$(jq -r '.consistencyGroup // ""' <<<"$FACTS")"
-  stored="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"
-  jq -e 'type == "object"' <<<"$stored" >/dev/null 2>&1 || stored='{}'
-  merged="$(jq -c --argjson s "$SETTINGS" --arg cg "$CG" '. + $s + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$stored")"
-  remedy="re-run with --no-ladder --cg ${CG:-${found_cg:-<consistency group>}} --settings '{\"snapshotSelection\":\"latest\"}', or move the LUNs into one volume"
-  $USE_LADDER && die "the LUNs span volumes $span: locked restore points need them in one volume (ONTAP cannot lock snapshots on volumes in a consistency group, #196); $remedy; nothing was changed"
+  stored="$(stored_host_record)"
+  merged="$(jq -c --argjson s "$SETTINGS" --arg cg "$CG" \
+    '. + $s + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$stored")"
+  remedy="re-run with --no-ladder --cg ${CG:-${found_cg:-<consistency group>}}"
+  remedy+=" --settings '{\"snapshotSelection\":\"latest\"}', or move the LUNs into one volume"
+  if $USE_LADDER; then
+    die "the LUNs span volumes $span: locked restore points need them in one volume" \
+      "(ONTAP cannot lock snapshots on volumes in a consistency group, #196); $remedy; nothing was changed"
+  fi
   jq -e '(.consistencyGroup // "") != "" or .allowInconsistentSnapshots == true' <<<"$merged" >/dev/null \
-    || die "the LUNs span volumes $span: drills need a consistency group for consistent snapshots (G-09); $remedy; nothing was changed"
+    || die "the LUNs span volumes $span: drills need a consistency group for consistent snapshots (G-09);" \
+      "$remedy; nothing was changed"
   jq -e '.snapshotSelection == "latest"' <<<"$merged" >/dev/null \
-    || die "the LUNs span volumes $span: such a host has no locked restore points (#196) and needs snapshotSelection=latest; $remedy; nothing was changed"
+    || die "the LUNs span volumes $span: such a host has no locked restore points (#196)" \
+      "and needs snapshotSelection=latest; $remedy; nothing was changed"
 elif $USE_LADDER && [[ -n "$CG" ]]; then
-  die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196); drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
+  die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196);" \
+    "drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
 fi
 
 step 2 agent; log "2/4 DRS agent (boot disk only)"
 # Match on the EC2 instance id (unique). A live server with the same short hostname but another
 # instance id would share the host record key and the hostname lookups of the other scripts: abort.
-SERVERS="$(aws drs describe-source-servers --filters '{}' --output json | jq -c --arg h "${HOST,,}" --arg i "$INSTANCE" '
+# SERVERS: every live source server with this instance id or this short hostname, with its replicated disk count.
+SERVERS="$(aws drs describe-source-servers --filters '{}' --output json \
+  | jq -c --arg h "${HOST,,}" --arg i "$INSTANCE" '
   [.items[] | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")
     | ((.dataReplicationInfo.replicatedDisks // []) | length) as $r
     | {sid: .sourceServerID, iid: (.sourceProperties.identificationHints.awsInstanceID // ""),
@@ -171,20 +203,27 @@ SERVERS="$(aws drs describe-source-servers --filters '{}' --output json | jq -c 
        disks: (if $r > 0 then $r else ((.sourceProperties.disks // []) | length) end)}
     | select(.iid == $i or .host == $h)]')"
 NOHINT="$(jq -r '[.[] | select(.iid == "")] | .[0].sid // empty' <<<"$SERVERS")"
-[[ -z "$NOHINT" ]] || die "DRS source server $NOHINT matches hostname $HOST but has no awsInstanceID hint, so it cannot be tied to $INSTANCE (it is not an EC2-identified source server, for example a manually installed or non-EC2 agent). Disconnect or delete it, or reinstall the agent on $INSTANCE, then rerun."
-OTHER="$(jq -r --arg i "$INSTANCE" '[.[] | select(.iid != $i)] | .[0] // empty | "\(.sid) (instance \(.iid))"' <<<"$SERVERS")"
-[[ -z "$OTHER" ]] || die "hostname $HOST is ambiguous: DRS source server $OTHER already uses it, not $INSTANCE. Rename the host or disconnect the other source server first."
+[[ -z "$NOHINT" ]] || die "DRS source server $NOHINT matches hostname $HOST but has no awsInstanceID hint," \
+  "so it cannot be tied to $INSTANCE (it is not an EC2-identified source server," \
+  "for example a manually installed or non-EC2 agent). Disconnect or delete it," \
+  "or reinstall the agent on $INSTANCE, then rerun."
+OTHER="$(jq -r --arg i "$INSTANCE" '[.[] | select(.iid != $i)] | .[0] // empty | "\(.sid) (instance \(.iid))"' \
+  <<<"$SERVERS")"
+[[ -z "$OTHER" ]] || die "hostname $HOST is ambiguous: DRS source server $OTHER already uses it, not $INSTANCE." \
+  "Rename the host or disconnect the other source server first."
 SERVER="$(jq -c '.[0] // empty' <<<"$SERVERS")"
 if [[ -n "$SERVER" ]]; then
   read -r SID STATE DISKS < <(jq -r '[.sid, .state, .disks] | @tsv' <<<"$SERVER")
-  (( DISKS <= 1 )) || die "source server $SID replicates $DISKS disks; expected the boot disk only (G-04). Reinstall the agent."
+  (( DISKS <= 1 )) \
+    || die "source server $SID replicates $DISKS disks; expected the boot disk only (G-04). Reinstall the agent."
   log "agent already installed: $SID $STATE, $DISKS replicated disk(s); skipping install"
   # The install path applies these; enforce them here too (e.g. a first run that timed out before registration).
   ensure_replication_settings "$SID" "$DR_SUBNET_ID"
 else
   bash "$SCRIPT_DIR/install-drs-agent.sh" "$INSTANCE" "$HOST"
   SID="$(source_server_by_instance "$INSTANCE")"
-  [[ -n "$SID" ]] || die "no DRS source server with awsInstanceID $INSTANCE after the install (a server registered without that hint cannot be matched; check describe-source-servers)"
+  [[ -n "$SID" ]] || die "no DRS source server with awsInstanceID $INSTANCE after the install" \
+    "(a server registered without that hint cannot be matched; check describe-source-servers)"
 fi
 export DRS_FSXN_SID="$SID"
 
@@ -204,16 +243,22 @@ if $BOOT_LOGIN; then
   # DRS copy boots with no iSCSI login and needs no reboot while isolated. The live sessions stay up.
   log "boot login: converting $INSTANCE ($BOOT_LOGIN_DOC)"
   bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1)"
-  jq -e --arg i "$INSTANCE" '.instanceId == $i and .persistentLeft == 0 and .taskRegistered == true and .connections > 0' \
+  jq -e --arg i "$INSTANCE" \
+    '.instanceId == $i and .persistentLeft == 0 and .taskRegistered == true and .connections > 0' \
     <<<"$bl" >/dev/null 2>&1 || die "boot login conversion did not verify: ${bl:-no summary}"
-  log "boot login: task registered, $(jq -r '.removedPersistent' <<<"$bl") saved login(s) removed, $(jq -r '.connections' <<<"$bl") live connection(s)"
+  log "boot login: task registered, $(jq -r '.removedPersistent' <<<"$bl") saved login(s) removed," \
+    "$(jq -r '.connections' <<<"$bl") live connection(s)"
   if $VERIFY_REBOOT; then
-    before="$(run_ps "$INSTANCE" "@(Get-Disk | ? BusType -eq 'iSCSI' | ? OperationalStatus -eq 'Online').Count" | tr -d '\r\n ')"
+    # iscsi_disks_online: how many iSCSI disks Windows has online
+    iscsi_disks_online() {
+      run_ps "$INSTANCE" "@(Get-Disk | ? BusType -eq 'iSCSI' | ? OperationalStatus -eq 'Online').Count" | tr -d '\r\n '
+    }
+    before="$(iscsi_disks_online)"
     log "boot login: rebooting $INSTANCE to check the startup task ($before iSCSI disk(s) online before)"
     reboot_and_wait "$INSTANCE"
     after=0
     for i in $(seq 1 12); do
-      after="$(run_ps "$INSTANCE" "@(Get-Disk | ? BusType -eq 'iSCSI' | ? OperationalStatus -eq 'Online').Count" | tr -d '\r\n ')"
+      after="$(iscsi_disks_online)"
       [[ "$after" == "$before" ]] && break
       sleep 10
     done
@@ -224,8 +269,7 @@ if $BOOT_LOGIN; then
   SETTINGS="$(jq -c '. + {bootLogin: true}' <<<"$SETTINGS")"
 fi
 settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"
-rec="$(aws ssm get-parameter --name "$PREFIX/host/$HOST_KEY" --query Parameter.Value --output text 2>/dev/null || true)"
-jq -e 'type == "object"' <<<"$rec" >/dev/null 2>&1 || rec='{}'
+rec="$(stored_host_record)"
 # Same merge as register_source: stored record + settings + identity fields.
 want="$(jq -cn --argjson r "$rec" --argjson s "$settings" --arg h "$HOST_KEY" --arg q "$IQN" --arg i "$INSTANCE" \
   '$r + $s + {hostname: $h, iqn: $q, instanceId: $i}')"
@@ -240,15 +284,21 @@ fi
 if $USE_LADDER; then
   # #180: locked restore points. The Lambda adds or lengthens the drsfsxn_ladder policy (never shortens it), turns
   # snapshot locking on and takes a first locked snapshot; every lock stays within lock_max_hours.
+  # The ladder is the second part of step 3 (same step number, its own step name in the progress record).
   step 3 ladder; log "3/4 locked snapshot ladder $LADDER"
-  ladder="$(invoke_lambda "$(jq -cn --arg h "$HOST" --argjson s "$LADDER_JSON" '{action: "ensure_ladder", hostname: $h, schedules: $s}')")"
-  jq -r '"ladder: policy \(.policy) on \(.target) for \(.volumes | join(", "))" + (if .firstSnapshot then ", first locked snapshot \(.firstSnapshot)" else "" end)' <<<"$ladder" >&2
+  ladder="$(invoke_lambda "$(jq -cn --arg h "$HOST" --argjson s "$LADDER_JSON" \
+    '{action: "ensure_ladder", hostname: $h, schedules: $s}')")"
+  jq -r '"ladder: policy \(.policy) on \(.target) for \(.volumes | join(", "))"
+    + (if .firstSnapshot then ", first locked snapshot \(.firstSnapshot)" else "" end)' <<<"$ladder" >&2
   HOST_VOLS="$(jq -c '.volumes' <<<"$ladder")"
 fi
 # Tag the host's FSx volumes for the AWS Backup selection (modules/backup), with or without the ladder: for a
 # multi-volume host (no locked snapshots, #196) the AWS Backup copy is the only independent one.
-arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json | jq -r --argjson v "$HOST_VOLS" '
-  .Volumes[] | select(.Name as $n | $v | index($n)) | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
+# arns: the host's volumes that do not carry the tag yet.
+arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json \
+  | jq -r --argjson v "$HOST_VOLS" '
+  .Volumes[] | select(.Name as $n | $v | index($n))
+  | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
   | .ResourceARN')"
 for arn in $arns; do
   aws fsx tag-resource --resource-arn "$arn" --tags Key=drs-fsxn:protect,Value=true
@@ -260,7 +310,8 @@ bash "$SCRIPT_DIR/configure-drs.sh"
 
 # The DiskReport association runs every 30 minutes; run it once now so the disks parameter (drive letters,
 # status page) exists straight away. Best effort: a failure here never fails the onboarding.
-DR_ASSOC="$(aws ssm list-associations --query "Associations[?Name=='${PREFIX#/}-DiskReport'].AssociationId | [0]" --output text 2>/dev/null || true)"
+DR_ASSOC="$(aws ssm list-associations --query "Associations[?Name=='${PREFIX#/}-DiskReport'].AssociationId | [0]" \
+  --output text 2>/dev/null || true)"
 if [[ -n "$DR_ASSOC" && "$DR_ASSOC" != "None" ]]; then
   aws ssm start-associations-once --association-ids "$DR_ASSOC" >/dev/null 2>&1 \
     && log "disk report association started; the disks parameter appears within a few minutes" \
