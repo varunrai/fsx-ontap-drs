@@ -336,6 +336,8 @@ class RestorePointsMixin:
     # ------------------------------------------------------------------ anomaly (hourly check, operator clear)
     # Fields read for the hourly check: volume size and the space its snapshots use.
     ANOMALY_FIELDS = "uuid,name,space.size,space.snapshot.used"
+    # #202: what the drift check reads from each protected volume.
+    DRIFT_FIELDS = "uuid,name,snapshot_policy,snapshot_locking_enabled"
 
     # A re-delivered event or a Lambda retry minutes later must not divide the growth by minutes.
     MIN_SAMPLE_HOURS = 0.75
@@ -360,9 +362,12 @@ class RestorePointsMixin:
           - An anomaly already set is never overwritten; only clear_anomaly removes it.
           - Hosts on snapshotSelection=latest have no locked restore points and are skipped.
           - One failing host or volume never stops the rest; all errors go out in one SNS message per run.
+
+        Then (#202) it checks that the ladder still gives each host what it was onboarded with; see _ladder_drift.
         """
         now = self._now()
-        report = {"checked": 0, "anomalies": [], "errors": []}
+        report = {"checked": 0, "anomalies": [], "drift": [], "driftCleared": [], "assumedBaselines": [],
+                  "errors": []}
         hosts = self._ladder_hosts(report)
         samples, hits = self._ladder_samples(hosts, now, report)
 
@@ -388,6 +393,8 @@ class RestorePointsMixin:
             except Exception as e:  # noqa: BLE001
                 self._ladder_error(report, f"volume {volume}", e)
 
+        self._ladder_drift(hosts, now, report)
+
         if report["errors"]:
             self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: ladder check needs attention", json.dumps(report))
         return report
@@ -397,10 +404,77 @@ class RestorePointsMixin:
         self._note(f"#180 ladder_check: {subject} failed ({type(error).__name__}: {error})")
         if subject.startswith("volume "):
             entry = {"volume": subject.removeprefix("volume ")}
+        elif subject.startswith("policy "):
+            entry = {"policy": subject.removeprefix("policy ")}
         else:
             entry = {"host": subject}
         entry["error"] = f"{type(error).__name__}: {error}"
         report["errors"].append(entry)
+
+    def _ladder_drift(self, hosts, now, report):
+        """#202: record, alert and clear a weakened, detached or stalled ladder, host by host.
+
+        The baseline is the host record's `ladder` (written by ensure_ladder). A record without one (onboarded before
+        #202) gets one from the policy as it is now, marked assumed, without an alert. Drift is kept in
+        `ladderDrift = {since, problems}`: one alert when it appears or its problems change, one notice when it is
+        gone. Nothing is repaired or frozen, and drills are not affected. A read that fails is a run error: the host's
+        drift is then neither recorded nor cleared.
+        """
+        try:
+            policy = self.ontap.snapshot_policy(self.cfg.svm, logic.LADDER_POLICY)
+        except Exception as e:  # noqa: BLE001 - without the policy no host can be judged
+            self._ladder_error(report, f"policy {logic.LADDER_POLICY}", e)
+            return
+        for host, (record, volumes) in hosts.items():
+            try:
+                self._ladder_drift_host(host, record, volumes, policy, now, report)
+            except Exception as e:  # noqa: BLE001
+                self._ladder_error(report, host, e)
+
+    def _ladder_drift_host(self, host, record, volumes, policy, now, report):
+        baseline = (record.get("ladder") or {}).get("copies")
+        if not baseline:
+            baseline = logic.ladder_baseline((policy or {}).get("copies"))
+            if baseline:
+                self._update_host_record(host, {"ladder": {"copies": baseline, "setAt": logic.iso_utc(now),
+                                                           "assumed": True}})
+                report["assumedBaselines"].append(host)
+                self._note(f"#202 ladder_check: {host} had no ladder baseline; assumed the policy as it is now")
+
+        # Read everything first: a failed read raises before anything is recorded or cleared.
+        problems = []
+        for volume in volumes:
+            vol = self.ontap.volume(self.cfg.svm, volume, fields=self.DRIFT_FIELDS)
+            if not vol:
+                problems.append(f"volume {volume} not found")
+                continue
+            snaps = self.ontap.snapshots(vol["uuid"], f"{logic.LADDER_PREFIX}*")
+            for problem in logic.ladder_drift_problems(policy, baseline, vol, snaps, now, self.cfg.lock_max_hours):
+                if problem not in problems:
+                    problems.append(problem)
+
+        old = record.get("ladderDrift") or {}
+        if problems:
+            changed = sorted(old.get("problems") or []) != sorted(problems)
+            report["drift"].append({"host": host, "problems": problems, "alerted": changed})
+            if changed:
+                drift = {"since": old.get("since") or logic.iso_utc(now), "problems": problems}
+                self._update_host_record(host, {"ladderDrift": drift})
+                spec = ",".join(f"{c['schedule']}:{c['count']}:{c['retentionHours']:g}" for c in baseline
+                                if c.get("retentionHours") is not None)
+                message = {"host": host, **drift, "baseline": baseline,
+                           "fix": f"check who changed the ladder, then re-run scripts/onboard.sh for {host} with "
+                                  f"--ladder {spec or '<schedule:count:retentionHours>'}: it lengthens the policy "
+                                  "again, re-attaches it and turns locking on; existing locks are not touched",
+                           "effect": "existing locked snapshots keep their locks; new ones are weaker or missing"}
+                self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN LADDER DRIFT {host}", json.dumps(message))
+                self._note(f"#202 ladder_check: LADDER DRIFT {host}: {problems}")
+        elif old:
+            self._update_host_record(host, {}, drop=("ladderDrift",))
+            report["driftCleared"].append(host)
+            message = {"host": host, "driftSince": old.get("since"), "problemsWere": old.get("problems")}
+            self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN ladder restored {host}", json.dumps(message))
+            self._note(f"#202 ladder_check: ladder of {host} matches its baseline again")
 
     def _ladder_hosts(self, report):
         """{host: (host record, its volumes)} for every host with locked restore points."""

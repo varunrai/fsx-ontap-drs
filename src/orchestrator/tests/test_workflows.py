@@ -1929,12 +1929,134 @@ class TeardownTests(unittest.TestCase):
         self.assertTrue(any("needs attention" in subject for subject, _ in aws.notifications))
 
 
+class LadderDriftTests(unittest.TestCase):
+    """#202: ladder_check records a weakened, detached or stalled ladder, alerts once, and clears it with a notice."""
+    GIB = 1024 ** 3
+    HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+
+    def _orch(self, ladder=True, rec_extra=None):
+        orch, ontap, aws = build(drill=False, rec_extra=rec_extra)
+        if ladder:
+            orch.ensure_ladder("APP01", self.HOURLY)
+        ontap.vols["app01_data"]["space"] = {"size": 100 * self.GIB, "snapshot": {"used": 10 * self.GIB}}
+        return orch, ontap, aws
+
+    def _shorten(self, ontap, retention="PT1H"):
+        ontap.policies[logic.LADDER_POLICY]["copies"][0]["retention_period"] = retention
+
+    def _subjects(self, aws, word):
+        return [subject for subject, _ in aws.notifications if word in subject]
+
+    def test_healthy_ladder_is_quiet(self):
+        orch, ontap, aws = self._orch()
+        out = orch.ladder_check()
+        self.assertEqual((out["drift"], out["driftCleared"], out["assumedBaselines"]), ([], [], []))
+        self.assertEqual(aws.notifications, [])
+        self.assertNotIn("ladderDrift", rec_of(aws))
+
+    def test_shortened_retention_is_recorded_and_alerted_once(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        out = orch.ladder_check()
+        drift = rec_of(aws)["ladderDrift"]
+        self.assertEqual(drift["since"], logic.iso_utc(orch._now()))
+        self.assertEqual(drift["problems"], ["hourly: retention 1 h, baseline 24 h"])
+        self.assertEqual([d["host"] for d in out["drift"]], ["APP01"])
+        self.assertEqual(self._subjects(aws, "LADDER DRIFT"), ["DRS-FSxN LADDER DRIFT APP01"])
+        self.assertIn("onboard.sh", aws.notifications[-1][1])
+        self.assertIn("hourly:24:24", aws.notifications[-1][1])
+        orch.sleep(3600)
+        orch.ladder_check()
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 1)
+        self.assertEqual(rec_of(aws)["ladderDrift"]["since"], drift["since"])
+
+    def test_a_changed_drift_alerts_again_and_keeps_since(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        since = rec_of(aws)["ladderDrift"]["since"]
+        orch.sleep(3600)
+        ontap.vols["app01_data"]["snapshot_policy"] = {"name": "none"}
+        orch.ladder_check()
+        drift = rec_of(aws)["ladderDrift"]
+        self.assertEqual(drift["since"], since)
+        self.assertEqual(len(drift["problems"]), 2)
+        self.assertTrue(any("not on" in p for p in drift["problems"]))
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 2)
+
+    def test_repaired_ladder_clears_with_a_notice(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        orch.ensure_ladder("APP01", self.HOURLY)  # the fix: re-run onboarding, which lengthens the policy again
+        out = orch.ladder_check()
+        self.assertNotIn("ladderDrift", rec_of(aws))
+        self.assertEqual(out["driftCleared"], ["APP01"])
+        self.assertEqual(self._subjects(aws, "restored"), ["DRS-FSxN ladder restored APP01"])
+
+    def test_a_record_without_a_baseline_gets_an_assumed_one_without_an_alert(self):
+        orch, ontap, aws = self._orch()
+        rec = rec_of(aws)
+        del rec["ladder"]  # onboarded before #202
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        out = orch.ladder_check()
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], self.HOURLY)
+        self.assertIs(rec_of(aws)["ladder"]["assumed"], True)
+        self.assertEqual(out["assumedBaselines"], ["APP01"])
+        self.assertEqual(aws.notifications, [])
+
+    def test_no_baseline_and_no_policy_is_drift_without_a_baseline(self):
+        orch, ontap, aws = self._orch(ladder=False)
+        orch.ladder_check()
+        problems = rec_of(aws)["ladderDrift"]["problems"]
+        self.assertTrue(any("missing" in p for p in problems), problems)
+        self.assertNotIn("ladder", rec_of(aws))
+
+    def test_a_policy_read_error_neither_records_nor_clears(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        before = rec_of(aws)["ladderDrift"]
+        orch.ensure_ladder("APP01", self.HOURLY)  # repaired, but the next check cannot read the policy
+
+        def broken(svm, name):
+            raise OntapError("HTTP 500")
+        ontap.snapshot_policy = broken
+        out = orch.ladder_check()
+        self.assertEqual(rec_of(aws)["ladderDrift"], before)
+        self.assertEqual(out["driftCleared"], [])
+        self.assertEqual(self._subjects(aws, "restored"), [])
+        self.assertTrue(any("policy" in e for e in out["errors"]))
+        self.assertTrue(self._subjects(aws, "needs attention"))
+
+    def test_a_volume_read_error_is_a_run_error_for_that_host(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        real = ontap.volume
+
+        def volume(svm, name, fields=None):
+            if fields == orch.DRIFT_FIELDS:
+                raise OntapError("HTTP 500")
+            return real(svm, name, fields)
+        ontap.volume = volume
+        out = orch.ladder_check()
+        self.assertNotIn("ladderDrift", rec_of(aws))
+        self.assertEqual([e.get("host") for e in out["errors"]], ["APP01"])
+
+    def test_hosts_on_latest_are_skipped(self):
+        orch, ontap, aws = self._orch(ladder=False, rec_extra={"snapshotSelection": "latest"})
+        out = orch.ladder_check()
+        self.assertEqual((out["drift"], aws.notifications), ([], []))
+
+
 class AnomalyTests(unittest.TestCase):
     """#180 phase 7: an hourly ladder_check flags fast snapshot growth, freezes the verified point and alerts."""
     GIB = 1024 ** 3
 
     def _orch(self, rec_extra=None, size=100, used=10):
         orch, ontap, aws = build(drill=False, rec_extra=rec_extra)
+        if (rec_extra or {}).get("snapshotSelection") != "latest":
+            orch.ensure_ladder("APP01", LadderTests.HOURLY)  # a real ladder, so the #202 drift check stays quiet
         self._space(ontap, size, used)
         return orch, ontap, aws
 
