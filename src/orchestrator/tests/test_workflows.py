@@ -53,15 +53,15 @@ class HelperTests(unittest.TestCase):
 
 class LockRuleTests(unittest.TestCase):
     """#180: lock cap and lock reading rules."""
-    NOW = logic._iso("2026-12-08T10:00:00Z")
+    NOW = logic.parse_iso("2026-12-08T10:00:00Z")
 
     def test_capped_expiry_clips_to_cap(self):
         expiry, clipped = logic.capped_expiry(self.NOW, 10 * 3600, 3)
-        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T13:00:00Z"), True))
+        self.assertEqual((expiry, clipped), (logic.parse_iso("2026-12-08T13:00:00Z"), True))
 
     def test_capped_expiry_under_cap_unchanged(self):
         expiry, clipped = logic.capped_expiry(self.NOW, 3600, 3)
-        self.assertEqual((expiry, clipped), (logic._iso("2026-12-08T11:00:00Z"), False))
+        self.assertEqual((expiry, clipped), (logic.parse_iso("2026-12-08T11:00:00Z"), False))
 
     def test_lock_expiry_missing_is_none(self):
         self.assertIsNone(logic.lock_expiry({"name": "s"}))
@@ -327,7 +327,7 @@ class LadderTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     """#180: drills clone the newest locked restore point by default."""
     def test_pick_locked_snapshot_rules(self):
-        now = logic._iso("2026-12-08T10:00:00Z")
+        now = logic.parse_iso("2026-12-08T10:00:00Z")
         snap = lambda n, t, lock: {"name": n, "create_time": t, **({"snaplock_expiry_time": lock} if lock else {})}  # noqa: E731
         by_vol = {"a": [snap("x1", "2026-12-08T08:00:00Z", "2026-12-09T00:00:00Z"),
                         snap("x2", "2026-12-08T09:00:00Z", "2026-12-09T00:00:00Z"),
@@ -337,7 +337,7 @@ class SelectionTests(unittest.TestCase):
                         snap("x2", "2026-12-08T09:00:00Z", "2026-12-08T09:59:00Z")]}
         self.assertEqual(logic.pick_locked_snapshot(by_vol, now), "x1")  # x2 expired on b, x3 unlocked, drl_ excluded
         self.assertEqual(logic.pick_locked_snapshot({"a": by_vol["a"]}, now), "x2")
-        self.assertIsNone(logic.pick_locked_snapshot({"a": by_vol["a"]}, now, not_after=logic._iso("2026-12-08T07:00:00Z")))
+        self.assertIsNone(logic.pick_locked_snapshot({"a": by_vol["a"]}, now, not_after=logic.parse_iso("2026-12-08T07:00:00Z")))
         self.assertIsNone(logic.pick_locked_snapshot({}, now))
 
     def test_default_selection_clones_newest_locked(self):

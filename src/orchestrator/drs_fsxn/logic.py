@@ -215,7 +215,8 @@ def sessions_for_iqn(sessions, iqn):
     return [s for s in sessions if (s.get("initiator") or {}).get("name", "").lower() == (iqn or "").lower()]
 
 
-def _iso(value):
+def parse_iso(value):
+    """datetime from ISO 8601 text, also with a trailing Z. ValueError when unreadable; naive when it has no offset."""
     v = value.replace("Z", "+00:00")
     return datetime.fromisoformat(v)
 
@@ -227,7 +228,7 @@ def _lock_value(snapshot):
     if raw in (None, ""):
         return False, None
     try:
-        value = _iso(str(raw))
+        value = parse_iso(str(raw))
     except ValueError:
         return True, None
     return True, (value if value.tzinfo is not None else None)  # no offset: the time is ambiguous, so unreadable
@@ -307,7 +308,7 @@ def pick_locked_snapshot(snapshots_by_volume, now, not_after=None):
         for s in snaps:
             if s["name"].startswith(DRILL_PREFIX) or not is_locked(s, now):
                 continue
-            created = _iso(s["create_time"])
+            created = parse_iso(s["create_time"])
             if not_after is None or created <= not_after:
                 eligible[s["name"]] = created
         common = eligible if common is None else {k: v for k, v in common.items() if k in eligible}
