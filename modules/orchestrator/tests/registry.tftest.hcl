@@ -265,7 +265,7 @@ run "registry_form" {
   }
 }
 
-run "only_file_system_keeps_the_deployment_prefix" {
+run "only_default_keeps_the_deployment_prefix" {
   command = plan
 
   variables {
@@ -280,8 +280,8 @@ run "only_file_system_keeps_the_deployment_prefix" {
   }
 
   assert {
-    condition     = jsondecode(aws_ssm_parameter.backends[0].value)["prod"]["paramPrefix"] == "/drs-fsxn"
-    error_message = "the only file system keeps /<name_prefix>"
+    condition     = jsondecode(aws_ssm_parameter.backends[0].value)["prod"]["paramPrefix"] == "/drs-fsxn-prod"
+    error_message = "a lone file system not named default gets /<name_prefix>-<name>, so adding another never moves it"
   }
 }
 

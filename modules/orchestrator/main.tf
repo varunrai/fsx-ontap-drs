@@ -16,9 +16,10 @@ locals {
       ontap_secret_arn  = fs.ontap_secret_arn
       security_group_id = fs.security_group_id
       file_system_id    = fs.file_system_id
-      # one prefix per file system: "default" (or the only one) keeps the deployment prefix
+      # one prefix per file system: only "default" keeps the deployment prefix, so adding a file system never
+      # moves another one's host records (#125 review)
       param_prefix = (fs.param_prefix != null ? trimsuffix(fs.param_prefix, "/")
-      : (k == "default" || length(var.file_systems) == 1 ? local.param_prefix : "${local.param_prefix}-${k}"))
+      : (k == "default" ? local.param_prefix : "${local.param_prefix}-${k}"))
       status_ontap_secret_arn = fs.status_ontap_secret_arn
       status_ontap_host       = fs.status_ontap_host != "" ? fs.status_ontap_host : fs.management_ip
       manage_sg_rules         = fs.manage_security_group_rules

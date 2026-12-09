@@ -362,8 +362,8 @@ file_systems = {
 }
 ```
 
-- One SSM prefix per file system. `default`, or the only file system, keeps `/<name_prefix>`; every other one gets
-  `/<name_prefix>-<name>`. `param_prefix` overrides it (for example, an existing deployment's prefix). Two file
+- One SSM prefix per file system. Only `default` keeps `/<name_prefix>`; every other one gets
+  `/<name_prefix>-<name>`, also when it is the only one, so adding a file system never moves another one's records. `param_prefix` overrides it (for example, an existing deployment's prefix). Two file
   systems on one prefix, or on the same management IP and SVM, fail the plan.
 - The module writes the registry to `/<name_prefix>/backends` and sets `BACKENDS_PARAM` instead of `ONTAP_HOST`,
   `ONTAP_SECRET_ARN` and `SVM_NAME`. `PARAM_PREFIX` stays the deployment prefix.

@@ -87,8 +87,8 @@ variable "file_systems" {
     Registry form (#125): the FSx for ONTAP file systems (one SVM each) this one orchestrator serves, by name. Use it
     instead of fsxn_management_ip / svm_name / ontap_secret_arn / fsxn_security_group_id / fsxn_file_system_id /
     status_ontap_*, which must then stay empty. Names match ^[a-z0-9][a-z0-9_-]{0,31}$. Host records live under
-    param_prefix: by default /<name_prefix> for the file system named "default" (or the only one) and
-    /<name_prefix>-<name> for the others; prefixes must differ. Entries sharing a security group: set
+    param_prefix: by default /<name_prefix> for the file system named "default" and /<name_prefix>-<name> for
+    every other one (also when it is the only one); prefixes must differ. Entries sharing a security group: set
     manage_security_group_rules = false on all but one. To move a single-form deployment here without moving
     its records or rules, name its file system "default".
   EOT
