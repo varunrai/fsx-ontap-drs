@@ -14,6 +14,24 @@ locals {
     "backends.py"       = "${path.module}/../../status-page/backends.py"
     "ontap.py"          = "${path.module}/../../src/orchestrator/drs_fsxn/ontap.py"
   }
+  # #125: with file_systems, the page shows every file system of the registry from this list (no runtime registry
+  # read: the registry names admin secrets, the page uses each file system's read-only one). "default" first: it is
+  # the primary, read with the Lambda's own ONTAP_HOST / STATUS_ONTAP_SECRET_ARN.
+  status_backends = [for k in local.backend_keys : {
+    name            = k
+    function        = "${var.name_prefix}-orchestrator" # same name as aws_lambda_function.orchestrator
+    fsxId           = local.backends[k].file_system_id
+    svm             = local.backends[k].svm_name
+    paramPrefix     = local.backends[k].param_prefix
+    diskPrefix      = local.param_prefix # the guest's disk reports stay under the deployment prefix
+    automationDoc   = aws_ssm_document.attach_luns.name
+    ontapHost       = local.backends[k].status_ontap_host
+    secretArn       = local.backends[k].status_ontap_secret_arn
+    isolatedSg      = aws_security_group.isolated.id
+    recoveryProfile = aws_iam_instance_profile.recovery.name
+    postLaunchDoc   = aws_ssm_document.post_launch_trigger.name
+    drSubnetId      = var.dr_subnet_id
+  }]
 }
 
 # Zip layout: lambda_handler.py collector.py aws_boto.py redact.py readiness.py backends.py ontap.py web/<static files>
@@ -68,12 +86,12 @@ resource "aws_lambda_function" "status" {
 
   environment {
     variables = {
-      STATUS_CONFIG = jsonencode({
+      STATUS_CONFIG = jsonencode(merge({
         region        = local.region
-        fsxId         = var.fsxn_file_system_id
+        fsxId         = local.first_backend.file_system_id
         backendName   = var.name_prefix
-        svm           = var.svm_name
-        paramPrefix   = local.param_prefix
+        svm           = local.first_backend.svm_name
+        paramPrefix   = local.first_backend.param_prefix
         automationDoc = aws_ssm_document.attach_luns.name
         # readiness checks: the launch settings onboarding configures, and thresholds
         drSubnetId         = var.dr_subnet_id
@@ -87,17 +105,17 @@ resource "aws_lambda_function" "status" {
         verifiedWarnHours    = min(var.verified_warn_hours, min(var.verified_lock_hours, var.lock_max_hours) / 2)
         backupTestMaxAgeDays = var.status_backup_test_max_age_days
         readinessTtl         = var.status_readiness_ttl_seconds
-        discover             = true
+        discover             = !local.registry_mode # the registry form lists its file systems in backends
         discoveryPrefix      = var.status_discovery_name_prefix
         securityGroups = {
           isolated = [aws_security_group.isolated.id]
           drill    = [aws_security_group.drill_iscsi.id]
           prod     = var.recovery_security_group_ids
         }
-      })
-      ONTAP_HOST              = var.status_ontap_host != "" ? var.status_ontap_host : var.fsxn_management_ip
+      }, local.registry_mode ? { backends = local.status_backends } : {}))
+      ONTAP_HOST              = local.first_backend.status_ontap_host
       ONTAP_VERIFY_TLS        = tostring(var.ontap_verify_tls)
-      STATUS_ONTAP_SECRET_ARN = var.status_ontap_secret_arn
+      STATUS_ONTAP_SECRET_ARN = local.first_backend.status_ontap_secret_arn
       STATUS_CACHE_SECONDS    = tostring(var.status_cache_seconds)
     }
   }
@@ -106,12 +124,12 @@ resource "aws_lambda_function" "status" {
 
   lifecycle {
     precondition {
-      condition     = var.status_ontap_secret_arn != ""
-      error_message = "status_ontap_secret_arn must be set (a read-only ONTAP user's secret) when enable_status_page is true."
+      condition     = alltrue([for b in values(local.backends) : b.status_ontap_secret_arn != ""])
+      error_message = "status_ontap_secret_arn must be set (a read-only ONTAP user's secret) when enable_status_page is true; with file_systems, on every file system."
     }
     precondition {
-      condition     = var.fsxn_file_system_id != ""
-      error_message = "fsxn_file_system_id must be set when enable_status_page is true."
+      condition     = alltrue([for b in values(local.backends) : b.file_system_id != ""])
+      error_message = "fsxn_file_system_id must be set when enable_status_page is true; with file_systems, file_system_id on every file system."
     }
   }
 

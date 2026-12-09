@@ -3,6 +3,12 @@
 # page reads other file systems' ONTAP directly, it never invokes an orchestrator),
 # no iam:, no wildcard actions). Keep the status page unable to change anything.
 
+locals {
+  # #125: the read-only ONTAP secret of every file system (the single form: status_ontap_secret_arn). Never the
+  # orchestrator's admin secrets. scripts/tests/test_status_page_iam.sh pins this expression.
+  status_ontap_secret_arns = distinct([for k in local.backend_keys : local.backends[k].status_ontap_secret_arn])
+}
+
 resource "aws_iam_role" "status" {
   count              = var.enable_status_page ? 1 : 0
   name               = "${var.name_prefix}-status"
@@ -29,7 +35,7 @@ data "aws_iam_policy_document" "status" {
     # Host records (<prefix>/host) and disk reports (<prefix>/disks), read recursively.
     sid       = "HostAndDiskRecordsRead"
     actions   = ["ssm:GetParametersByPath"]
-    resources = [local.param_arn, "${local.param_arn}/*"]
+    resources = flatten([for a in local.param_arns : [a, "${a}/*"]]) # #125: every file system's prefix
   }
   statement {
     # Other file systems' deployments: host records, disk reports and onboarding progress under the discovery prefix.
@@ -75,7 +81,7 @@ data "aws_iam_policy_document" "status" {
     # The read-only ONTAP credentials; also the source of the page's redaction key.
     sid       = "StatusOntapSecret"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = concat([var.status_ontap_secret_arn], var.status_discovery_secret_arns)
+    resources = concat(local.status_ontap_secret_arns, var.status_discovery_secret_arns)
   }
 }
 

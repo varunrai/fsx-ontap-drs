@@ -119,6 +119,17 @@ class Resolve(unittest.TestCase):
                          ("g", "fs-0d", "s2", "/q", "d2", "n", "h", "arn"))
 
 
+    def test_backend_cfg_carries_disk_prefix(self):
+        # #125 phase 2: one deployment, several prefixes; disk reports stay under the deployment prefix
+        out = backends.backend_cfg(dict(self.cfg), {"name": "fs2", "paramPrefix": "/p-fs2", "diskPrefix": "/p"})
+        self.assertEqual((out["paramPrefix"], out["diskPrefix"]), ("/p-fs2", "/p"))
+
+    def test_backend_cfg_without_disk_prefix_reads_disks_under_its_own_prefix(self):
+        base = {**self.cfg, "diskPrefix": "/p"}
+        out = backends.backend_cfg(base, {"name": "other", "paramPrefix": "/q"})
+        self.assertNotIn("diskPrefix", out)  # a discovered deployment's disk reports are under its own prefix
+
+
 class Cache(unittest.TestCase):
     def test_ttl_and_fallback(self):
         now = [0.0]

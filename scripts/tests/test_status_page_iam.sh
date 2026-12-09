@@ -263,8 +263,13 @@ else:
     print("PASS TagDiscovery holds only tag:GetResources")
 sec = stmt("StatusOntapSecret")
 res = re.search(r"resources\s*=\s*(.*)", sec or "")
-if not res or re.sub(r"\s", "", res.group(1)) != "concat([var.status_ontap_secret_arn],var.status_discovery_secret_arns)":
-    print("FAIL SECRET_RESOURCES: secrets statement must be own secret plus var.status_discovery_secret_arns"); rc = 1
+# #125: the own secrets are local.status_ontap_secret_arns, whose definition is pinned to the file systems' read-only
+# secrets (status_ontap_secret_arn), so neither can widen to an admin secret or a wildcard
+own = re.search(r"^\s*status_ontap_secret_arns\s*=\s*(.*)$", src, re.M)
+if not res or re.sub(r"\s", "", res.group(1)) != "concat(local.status_ontap_secret_arns,var.status_discovery_secret_arns)":
+    print("FAIL SECRET_RESOURCES: secrets statement must be own secrets plus var.status_discovery_secret_arns"); rc = 1
+elif not own or re.sub(r"\s", "", own.group(1)) != "distinct([forkinlocal.backend_keys:local.backends[k].status_ontap_secret_arn])":
+    print("FAIL SECRET_RESOURCES: local.status_ontap_secret_arns must be the file systems' status_ontap_secret_arn"); rc = 1
 else:
     print("PASS secrets statement is the own secret plus the listed discovery secrets")
 sys.exit(rc)
@@ -405,8 +410,11 @@ mutant "unexpected aws_iam data source" IAM_DATA_SOURCE 'data "aws_iam_role" "r"
 
 # Statement guard self-test: a wider secrets statement and a mixed tag statement must be rejected.
 mkdir -p "$T/stmt-secret" "$T/stmt-tag"
-sed 's/concat(\[var.status_ontap_secret_arn\], var.status_discovery_secret_arns)/["*"]/' "$REAL" > "$T/stmt-secret/status_page_iam.tf"
+sed 's/concat(local.status_ontap_secret_arns, var.status_discovery_secret_arns)/["*"]/' "$REAL" > "$T/stmt-secret/status_page_iam.tf"
 stmt_check "$T/stmt-secret/status_page_iam.tf" 2>&1 | grep -q "^FAIL SECRET_RESOURCES" && echo "PASS selftest: wide secrets statement rejected" || { echo "FAIL selftest: wide secrets statement accepted"; fail=1; }
+mkdir -p "$T/stmt-admin"  # #125: the own-secrets local must not take the file systems' admin secrets
+sed 's/local.backends\[k\].status_ontap_secret_arn\])/local.backends[k].ontap_secret_arn])/' "$REAL" > "$T/stmt-admin/status_page_iam.tf"
+! cmp -s "$REAL" "$T/stmt-admin/status_page_iam.tf" && stmt_check "$T/stmt-admin/status_page_iam.tf" 2>&1 | grep -q "^FAIL SECRET_RESOURCES" && echo "PASS selftest: admin secrets in the own-secrets local rejected" || { echo "FAIL selftest: admin secrets in the own-secrets local accepted"; fail=1; }
 sed 's/actions   = \["tag:GetResources"\]/actions   = ["tag:GetResources", "ec2:DescribeInstances"]/' "$REAL" > "$T/stmt-tag/status_page_iam.tf"
 stmt_check "$T/stmt-tag/status_page_iam.tf" 2>&1 | grep -q "^FAIL TAG_STATEMENT" && echo "PASS selftest: mixed tag statement rejected" || { echo "FAIL selftest: mixed tag statement accepted"; fail=1; }
 

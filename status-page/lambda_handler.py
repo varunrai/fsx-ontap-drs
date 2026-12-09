@@ -168,6 +168,8 @@ def _build_from_env():
         "drSubnetId": raw.get("drSubnetId"),
         "recoveryProfile": raw.get("recoveryProfile"),
         "postLaunchDoc": raw.get("postLaunchDoc"),
+        # #125: every file system of an orchestrator's registry, rendered by the module; wins over discovery
+        "backends": raw.get("backends") or [],
         "drillMaxAgeDays": float(raw.get("drillMaxAgeDays", 30)),
         "progressStaleHours": float(raw.get("progressStaleHours", 2)),
         # (#180) restore point checks

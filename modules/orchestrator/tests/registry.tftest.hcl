@@ -8,6 +8,19 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  # apply runs need ARN-shaped values where the provider validates them
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/mock" }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-east-1:123456789012:function:mock" }
+  }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-east-1:123456789012:mock" }
+  }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-east-1:123456789012:rule/mock" }
+  }
   override_data {
     target = data.aws_caller_identity.current
     values = { account_id = "123456789012" }
@@ -373,4 +386,131 @@ run "bad_prefix_refused" {
   }
 
   expect_failures = [var.file_systems]
+}
+
+run "status_page_single_form_unchanged" {
+  command = apply # mocked: every value is known, so the rendered STATUS_CONFIG can be decoded
+
+  variables {
+    fsxn_security_group_id  = "sg-0cccccccccccccccc"
+    fsxn_management_ip      = "198.51.100.10"
+    svm_name                = "svm1"
+    ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    fsxn_file_system_id     = "fs-0aaaaaaaaaaaaaaaa"
+    enable_status_page      = true
+    status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-ro"
+  }
+
+  assert {
+    condition     = !contains(keys(jsondecode(aws_lambda_function.status[0].environment[0].variables["STATUS_CONFIG"])), "backends")
+    error_message = "single form: no explicit backends list"
+  }
+  assert {
+    condition     = jsondecode(aws_lambda_function.status[0].environment[0].variables["STATUS_CONFIG"])["discover"] == true
+    error_message = "single form: tag discovery stays on"
+  }
+  assert {
+    condition     = aws_lambda_function.status[0].environment[0].variables["STATUS_ONTAP_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-ro"
+    error_message = "single form: the status secret"
+  }
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.status[0].statement : s.resources if s.sid == "StatusOntapSecret"])) == toset([
+      "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-ro",
+    ])
+    error_message = "single form: the status role reads only the status secret"
+  }
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.status[0].statement : s.resources if s.sid == "HostAndDiskRecordsRead"])) == toset([
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn",
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn/*",
+    ])
+    error_message = "single form: records read under /drs-fsxn"
+  }
+}
+
+run "status_page_registry" {
+  command = apply # mocked: every value is known, so the rendered STATUS_CONFIG can be decoded
+
+  variables {
+    enable_status_page = true
+    file_systems = {
+      default = {
+        management_ip           = "198.51.100.10"
+        svm_name                = "svm1"
+        ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id       = "sg-0cccccccccccccccc"
+        file_system_id          = "fs-0aaaaaaaaaaaaaaaa"
+        status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"
+      }
+      fs2 = {
+        management_ip           = "198.51.100.20"
+        svm_name                = "svm2"
+        ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-b"
+        security_group_id       = "sg-0dddddddddddddddd"
+        file_system_id          = "fs-0bbbbbbbbbbbbbbbb"
+        status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-b"
+        status_ontap_host       = "198.51.100.21"
+      }
+    }
+  }
+
+  assert {
+    condition = [for b in jsondecode(aws_lambda_function.status[0].environment[0].variables["STATUS_CONFIG"])["backends"] :
+      [b.name, b.fsxId, b.svm, b.paramPrefix, b.diskPrefix, b.ontapHost, b.secretArn]] == [
+      ["default", "fs-0aaaaaaaaaaaaaaaa", "svm1", "/drs-fsxn", "/drs-fsxn", "198.51.100.10", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"],
+      ["fs2", "fs-0bbbbbbbbbbbbbbbb", "svm2", "/drs-fsxn-fs2", "/drs-fsxn", "198.51.100.21", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-b"],
+    ]
+    error_message = "registry form: every file system, default first, each with its own read-only secret"
+  }
+  assert {
+    condition     = jsondecode(aws_lambda_function.status[0].environment[0].variables["STATUS_CONFIG"])["discover"] == false
+    error_message = "registry form: the explicit list replaces tag discovery"
+  }
+  assert {
+    condition     = aws_lambda_function.status[0].environment[0].variables["STATUS_ONTAP_SECRET_ARN"] == "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"
+    error_message = "registry form: the primary secret is the first file system's"
+  }
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.status[0].statement : s.resources if s.sid == "StatusOntapSecret"])) == toset([
+      "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a",
+      "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-b",
+    ])
+    error_message = "registry form: the status role reads both read-only secrets and no admin secret"
+  }
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.status[0].statement : s.resources if s.sid == "HostAndDiskRecordsRead"])) == toset([
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn",
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn/*",
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn-fs2",
+      "arn:aws:ssm:us-east-1:123456789012:parameter/drs-fsxn-fs2/*",
+    ])
+    error_message = "registry form: records read under both prefixes"
+  }
+}
+
+run "status_secret_required" {
+  command = plan
+
+  variables {
+    enable_status_page = true
+    file_systems = {
+      default = {
+        management_ip           = "198.51.100.10"
+        svm_name                = "svm1"
+        ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id       = "sg-0cccccccccccccccc"
+        file_system_id          = "fs-0aaaaaaaaaaaaaaaa"
+        status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"
+      }
+      fs2 = {
+        management_ip     = "198.51.100.20"
+        svm_name          = "svm2"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-b"
+        security_group_id = "sg-0dddddddddddddddd"
+        file_system_id    = "fs-0bbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.status]
 }
