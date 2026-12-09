@@ -36,7 +36,7 @@ resource "aws_lambda_function" "orchestrator" {
   environment {
     # #125: the single form names its one file system here; the registry form names the registry parameter instead.
     variables = merge(local.registry_mode ? tomap({
-      BACKENDS_PARAM = local.backends_param
+      BACKENDS_PARAM = aws_ssm_parameter.backends[0].name # a reference: the Lambda switches only once it exists
       }) : tomap({
       ONTAP_HOST       = var.fsxn_management_ip
       ONTAP_SECRET_ARN = var.ontap_secret_arn
@@ -87,5 +87,6 @@ resource "aws_lambda_function" "orchestrator" {
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc]
+  # #125: the role's policy (BackendRegistry, the registry's secrets) before an env that needs it
+  depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc, aws_iam_role_policy.lambda]
 }

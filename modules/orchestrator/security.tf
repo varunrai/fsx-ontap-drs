@@ -13,7 +13,7 @@
 # to file_systems = { default = {...} } changes no rule.
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
-  for_each                     = { for k in local.backend_keys : (k == local.backend_keys[0] ? "drill" : "drill-${k}") => local.backends[k].security_group_id }
+  for_each                     = merge({ drill = local.first_backend.security_group_id }, { for k, b in local.other_rule_backends : "drill-${k}" => b.security_group_id })
   security_group_id            = each.value
   referenced_security_group_id = aws_security_group.drill_iscsi.id
   ip_protocol                  = "tcp"
@@ -24,11 +24,25 @@ resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
 }
 
 # Recovered instances get the production SG(s) and need iSCSI to FSxN. count, not for_each: the SG IDs
-# may be unknown until apply. #125: file system b, recovery SG r is index b * n + r (n recovery SGs).
+# may be unknown until apply. #125: this is the first file system's; the others are fsxn_iscsi_recovery_others.
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery" {
-  count                        = var.create_recovery_iscsi_rules ? length(local.backend_keys) * length(var.recovery_security_group_ids) : 0
-  security_group_id            = local.backends[local.backend_keys[floor(count.index / length(var.recovery_security_group_ids))]].security_group_id
-  referenced_security_group_id = var.recovery_security_group_ids[count.index % length(var.recovery_security_group_ids)]
+  count                        = var.create_recovery_iscsi_rules ? length(var.recovery_security_group_ids) : 0
+  security_group_id            = local.first_backend.security_group_id
+  referenced_security_group_id = var.recovery_security_group_ids[count.index]
+  ip_protocol                  = "tcp"
+  from_port                    = 3260
+  to_port                      = 3260
+  description                  = "iSCSI from recovery"
+  tags                         = local.tags
+}
+
+# #125: keyed "<file system>/<recovery SG index>", so adding a file system never moves another one's rules.
+resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery_others" {
+  for_each = var.create_recovery_iscsi_rules ? {
+    for p in setproduct(keys(local.other_rule_backends), range(length(var.recovery_security_group_ids))) : "${p[0]}/${p[1]}" => p
+  } : {}
+  security_group_id            = local.other_rule_backends[each.value[0]].security_group_id
+  referenced_security_group_id = var.recovery_security_group_ids[each.value[1]]
   ip_protocol                  = "tcp"
   from_port                    = 3260
   to_port                      = 3260
@@ -47,7 +61,7 @@ resource "aws_vpc_security_group_ingress_rule" "fsxn_mgmt_lambda" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_mgmt_lambda_others" {
-  for_each                     = local.other_backends
+  for_each                     = local.other_rule_backends
   security_group_id            = each.value.security_group_id
   referenced_security_group_id = aws_security_group.lambda.id
   ip_protocol                  = "tcp"
@@ -92,7 +106,7 @@ resource "aws_vpc_security_group_egress_rule" "drill_iscsi" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "drill_iscsi_others" {
-  for_each                     = local.other_backends
+  for_each                     = local.other_rule_backends
   security_group_id            = aws_security_group.drill_iscsi.id
   referenced_security_group_id = each.value.security_group_id
   ip_protocol                  = "tcp"

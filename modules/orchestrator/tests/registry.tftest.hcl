@@ -222,16 +222,18 @@ run "registry_form" {
     error_message = "registry form: the fs2 drill rule is on fs2's SG"
   }
   assert {
-    condition     = length(aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery) == 6
-    error_message = "registry form: 3 file systems x 2 recovery SGs"
-  }
-  assert {
     condition = [for r in aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery : "${r.security_group_id}<${r.referenced_security_group_id}"] == [
       "sg-0cccccccccccccccc<sg-0aaaaaaaaaaaaaaaa", "sg-0cccccccccccccccc<sg-0bbbbbbbbbbbbbbbb",
-      "sg-0dddddddddddddddd<sg-0aaaaaaaaaaaaaaaa", "sg-0dddddddddddddddd<sg-0bbbbbbbbbbbbbbbb",
-      "sg-0eeeeeeeeeeeeeeee<sg-0aaaaaaaaaaaaaaaa", "sg-0eeeeeeeeeeeeeeee<sg-0bbbbbbbbbbbbbbbb",
     ]
-    error_message = "registry form: recovery rules, default first so its indexes stay 0..n-1"
+    error_message = "registry form: the default file system keeps the single form's recovery rules and indexes"
+  }
+  assert {
+    # keyed by name and recovery index, so adding a file system never shifts another one's rules
+    condition = { for k, r in aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery_others : k => "${r.security_group_id}<${r.referenced_security_group_id}" } == {
+      "fs2/0" = "sg-0dddddddddddddddd<sg-0aaaaaaaaaaaaaaaa", "fs2/1" = "sg-0dddddddddddddddd<sg-0bbbbbbbbbbbbbbbb",
+      "fs3/0" = "sg-0eeeeeeeeeeeeeeee<sg-0aaaaaaaaaaaaaaaa", "fs3/1" = "sg-0eeeeeeeeeeeeeeee<sg-0bbbbbbbbbbbbbbbb",
+    }
+    error_message = "registry form: recovery rules of the other file systems, keyed by name/index"
   }
   assert {
     condition     = aws_vpc_security_group_ingress_rule.fsxn_mgmt_lambda.security_group_id == "sg-0cccccccccccccccc"
@@ -513,4 +515,77 @@ run "status_secret_required" {
   }
 
   expect_failures = [aws_lambda_function.status]
+}
+
+# Two SVMs of one file system share its security group: the second entry must not create the same rules again
+# (AWS refuses a duplicate rule at apply).
+run "shared_security_group_refused" {
+  command = plan
+
+  variables {
+    file_systems = {
+      default = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+      svm2 = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm2"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
+}
+
+run "shared_security_group_rules_once" {
+  command = plan
+
+  variables {
+    file_systems = {
+      default = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+      svm2 = {
+        management_ip               = "198.51.100.10"
+        svm_name                    = "svm2"
+        ontap_secret_arn            = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id           = "sg-0cccccccccccccccc"
+        manage_security_group_rules = false
+      }
+    }
+  }
+
+  assert {
+    condition = (keys(aws_vpc_security_group_ingress_rule.fsxn_iscsi) == ["drill"]
+      && length(aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery_others) == 0
+      && length(aws_vpc_security_group_ingress_rule.fsxn_mgmt_lambda_others) == 0
+    && length(aws_vpc_security_group_egress_rule.drill_iscsi_others) == 0)
+    error_message = "a file system with manage_security_group_rules = false gets no rules"
+  }
+}
+
+run "first_file_system_keeps_its_rules" {
+  command = plan
+
+  variables {
+    file_systems = {
+      default = {
+        management_ip               = "198.51.100.10"
+        svm_name                    = "svm1"
+        ontap_secret_arn            = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id           = "sg-0cccccccccccccccc"
+        manage_security_group_rules = false
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
 }

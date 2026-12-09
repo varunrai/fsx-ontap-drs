@@ -88,7 +88,8 @@ variable "file_systems" {
     instead of fsxn_management_ip / svm_name / ontap_secret_arn / fsxn_security_group_id / fsxn_file_system_id /
     status_ontap_*, which must then stay empty. Names match ^[a-z0-9][a-z0-9_-]{0,31}$. Host records live under
     param_prefix: by default /<name_prefix> for the file system named "default" (or the only one) and
-    /<name_prefix>-<name> for the others; prefixes must differ. To move a single-form deployment here without moving
+    /<name_prefix>-<name> for the others; prefixes must differ. Entries sharing a security group: set
+    manage_security_group_rules = false on all but one. To move a single-form deployment here without moving
     its records or rules, name its file system "default".
   EOT
   type = map(object({
@@ -100,6 +101,9 @@ variable "file_systems" {
     param_prefix            = optional(string)
     status_ontap_secret_arn = optional(string, "") # read-only ONTAP user for the status page
     status_ontap_host       = optional(string, "") # default: management_ip
+    # false: this entry's security group already gets the rules from another entry (two SVMs of one file system,
+    # or file systems sharing a security group); AWS refuses a duplicate rule. The first file system must keep true.
+    manage_security_group_rules = optional(bool, true)
   }))
   default = {}
 

@@ -372,7 +372,9 @@ file_systems = {
   providers (`terraform test`, in CI).
 - Every file system's security group gets the drill and recovery iSCSI rules and ONTAP REST from the Lambda; the
   drill-iSCSI SG may reach each of them. The first file system (`default` first) keeps the single form's resource
-  addresses.
+  addresses; the others' rules are keyed by name, so adding a file system never replaces another one's rules. Entries
+  that share a security group (two SVMs of one file system) set `manage_security_group_rules = false` on all but
+  one, or the plan fails: AWS refuses a duplicate rule.
 - Disk reports stay under `/<name_prefix>/disks/` for every file system: the guest's DiskReport document knows only
   the deployment prefix (`Config.deployment_prefix`).
 - The status page shows every file system (see [status-page.md](status-page.md)).
