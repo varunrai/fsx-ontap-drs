@@ -110,6 +110,26 @@ class OrchestratorBase:
         plan.update(extra or {})
         return plan
 
+    @staticmethod
+    def _anomaly_since(record):
+        """When the host's anomaly started (aware datetime), or None without one.
+
+        Fails closed when the time is unreadable or has no time zone: it must never switch the anomaly gate off.
+        """
+        since = (record.get("anomaly") or {}).get("since")
+        try:
+            value = logic.parse_iso(since) if since else None
+        except ValueError:
+            raise FailClosed(f"host record anomaly.since {since!r} is unreadable") from None
+        if value is not None and value.tzinfo is None:
+            raise FailClosed(f"host record anomaly.since {since!r} has no time zone; write it in UTC (…Z)")
+        return value
+
+    def _cg_members(self, cg):
+        """Member volume names of a consistency group (the listing from cgs_for_volume carries no members)."""
+        full = self.ontap.cg(self.cfg.svm, cg["name"]) or cg
+        return {v if isinstance(v, str) else (v or {}).get("name") for v in full.get("volumes") or []} - {None}
+
     def _find_snapshot(self, volume_uuid, name):
         """The snapshot called exactly `name` on the volume, or None. The ONTAP name filter also takes patterns, so
         the exact match is checked here."""

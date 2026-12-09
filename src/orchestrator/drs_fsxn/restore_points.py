@@ -260,14 +260,14 @@ class RestorePointsMixin:
 
         # 3. It must be older than any anomaly: a snapshot taken after the damage started is not a good point.
         anomaly = self._anomaly_since(record)
-        if anomaly is not None and any(logic._iso(snap["create_time"]) >= anomaly for _, snap in found.values()):
+        if anomaly is not None and any(logic.parse_iso(snap["create_time"]) >= anomaly for _, snap in found.values()):
             self._note(f"#180: verified-good not marked: {name} is not older than the anomaly at "
                        f"{logic.iso_utc(anomaly)}")
             return None
 
         # 4. Extend the locks, then build the mark.
         held, clipped = self._hold_verified(found.values(), now)
-        created = min(logic._iso(snap["create_time"]) for _, snap in found.values())
+        created = min(logic.parse_iso(snap["create_time"]) for _, snap in found.values())
         mark = {"snapshot": name, "createTime": logic.iso_utc(created), "verifiedAt": logic.iso_utc(now),
                 "instanceId": instance_id, "jobId": self._drill_job(instance_id), "lockUntil": logic.iso_utc(min(held))}
 
@@ -314,7 +314,7 @@ class RestorePointsMixin:
         if not last.get("snapshot") or last.get("snapshot") == name:
             return False
         try:
-            when = logic._iso(last.get("createTime") or "")
+            when = logic.parse_iso(last.get("createTime") or "")
         except ValueError:
             return False  # an older record without createTime: the new mark replaces it
         return when.tzinfo is not None and when > created
@@ -440,13 +440,13 @@ class RestorePointsMixin:
             pending = previous.get("pending")
             if isinstance(pending, dict) and pending:
                 try:
-                    hits[volume] = (logic._iso(pending["since"]), pending["pct"])
+                    hits[volume] = (logic.parse_iso(pending["since"]), pending["pct"])
                 except (KeyError, ValueError, TypeError):
                     pass
 
             # How long ago was the previous sample taken? An unreadable sample is replaced; the next run compares.
             try:
-                previous_at = logic._iso(previous["at"]) if isinstance(previous.get("used"), int) else None
+                previous_at = logic.parse_iso(previous["at"]) if isinstance(previous.get("used"), int) else None
             except (KeyError, ValueError, TypeError):
                 previous_at = None
             hours = (now - previous_at).total_seconds() / 3600 if previous_at else None

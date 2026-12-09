@@ -120,10 +120,10 @@ class OntapClient:
 
     def set_snapshot_expiry(self, volume_uuid, snapshot_uuid, expiry_iso):
         """#180: extend a snapshot's lock. Never shortens it: an earlier time than the current lock is refused."""
-        from .logic import _iso  # local: keeps the client free of the rules module at import time
+        from .logic import parse_iso  # local: keeps the client free of the rules module at import time
         path = f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}"
         current = (self.get(path, fields="snaplock_expiry_time") or {}).get("snaplock_expiry_time")
-        if current and _iso(current) > _iso(expiry_iso):
+        if current and parse_iso(current) > parse_iso(expiry_iso):
             raise ValueError(f"refusing to shorten the lock of snapshot {snapshot_uuid} ({current} -> {expiry_iso})")
         self.patch(path, {"snaplock_expiry_time": expiry_iso})
 

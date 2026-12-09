@@ -69,7 +69,7 @@ class FakeOntap:
         from drs_fsxn import logic
         snap = next(s for s in self.snaps[volume_uuid] if s["uuid"] == snapshot_uuid)
         cur = snap.get("snaplock_expiry_time")
-        if cur and logic._iso(cur) > logic._iso(expiry_iso):
+        if cur and logic.parse_iso(cur) > logic.parse_iso(expiry_iso):
             raise ValueError("refusing to shorten a lock")
         self.calls.append(("set_snapshot_expiry", volume_uuid, snap["name"], expiry_iso))
         snap["snaplock_expiry_time"] = expiry_iso
