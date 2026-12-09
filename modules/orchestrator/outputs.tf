@@ -74,8 +74,10 @@ output "lock_max_hours" {
 }
 
 output "backends" {
-  description = "The file systems this orchestrator serves (#125), by name: SSM prefix of their host records, file system id and SVM. The single form is the one backend \"default\"."
+  description = "The file systems this orchestrator serves (#125), by name: SSM prefix of their host records, file system id, SVM and FSxN security group. The single form is the one backend \"default\"."
   value = {
-    for k, b in local.backends : k => { param_prefix = b.param_prefix, file_system_id = b.file_system_id, svm_name = b.svm_name }
+    for k, b in local.backends : k => {
+      param_prefix = b.param_prefix, file_system_id = b.file_system_id, svm_name = b.svm_name, security_group_id = b.security_group_id
+    }
   }
 }

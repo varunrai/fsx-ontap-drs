@@ -269,6 +269,28 @@ if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"lab_cleanup","consisten
    && grep -q 'get-parameters-by-path --path /drs-fsxn-secondary/host' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG"
 then ok "two file systems, one Lambda: lock check, ladder release and cleanup per registry name; both prefixes cleaned"
 else bad "two file systems (rc=$RC, get-function x$(grep -c '^lambda get-function' "$LOG"))"; fi
+# deferred minor (#125 phase 3): a lab with one file system and the backends output (the phase 3 lab): one target,
+# named "default"; nothing goes without the name and nothing twice
+HB1='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"}}'
+BK1='{"default":{"param_prefix":"/drs-fsxn","file_system_id":"fs-0aaaaaaaaaaaaaaaa","svm_name":"svm1"}}'
+reset "$FULL"; EXTRA_ENV="FAKE_TF_HOST_BACKENDS=$HB1 FAKE_TF_BACKENDS=$BK1" run lab-down.sh --yes
+if [[ $RC -eq 0 ]] && [[ $(grep -c 'lambda invoke .*{"action":"lab_release_ladder","backend":"default"}' "$LOG") -eq 1 ]] \
+   && ! grep -q 'lambda invoke .*{"action":"lab_release_ladder"}' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"lab_cleanup","consistencyGroup":"cg_app01","backend":"default"' "$LOG" \
+   && ! grep -E '^lambda invoke' "$LOG" | grep -v '"backend":"default"' | grep -q . \
+   && [[ $(grep -c '^lambda get-function' "$LOG") -eq 3 ]]
+then ok "one file system with the backends output: one target, every request names default"
+else bad "one-entry backends (rc=$RC, get-function x$(grep -c '^lambda get-function' "$LOG"))"; fi
+# deferred minor (#125 phase 3): with --ignore-lock-check a Lambda whose lookup failed is looked up once per lock
+# check, not once per file system: two file systems cost the same lookups as one
+DENY='.errors={"lambda get-function":"AccessDeniedException) not authorized to perform lambda:GetFunction"}'
+reset "$(jq -c "$DENY" <<<"$(EXTRA_STATE)")"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --yes --ignore-lock-check
+n1=$(grep -c '^lambda get-function' "$LOG")
+reset "$(jq -c "$DENY" <<<"$(EXTRA_STATE)")"; EXTRA_ENV="$TWO_FS" run lab-down.sh --yes --ignore-lock-check
+n2=$(grep -c '^lambda get-function' "$LOG")
+[[ $n1 -gt 0 && $n2 -eq $n1 ]] && grep -q "lock check not verified on:.*(default).*(secondary)" "$T/out" \
+  && ok "failed Lambda lookup with --ignore-lock-check: once per check, not per file system ($n2)" \
+  || bad "repeated get-function (one fs x$n1, two fs x$n2)"
 reset "$FULL"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "no registry names (single form): no backend in any request" || bad "single form backend (rc=$RC)"
 reset "$FULL"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"}" run lab-down.sh --dry-run

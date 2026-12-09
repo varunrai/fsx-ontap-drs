@@ -18,7 +18,7 @@ CIDR, which must not be copied into production. It costs money while it runs ([c
 ## Prerequisites
 
 - AWS credentials with rights to create the above (and DRS, SSM, Lambda, IAM).
-- Terraform >= 1.5, AWS CLI v2, `jq`, Python 3 and bash >= 4.4 on the machine you run it from.
+- Terraform >= 1.9 (the lab checks one variable against another), AWS CLI v2, `jq`, Python 3 and bash >= 4.4 on the machine you run it from.
 - AWS Elastic Disaster Recovery **initialised in the Region** (`aws drs initialize-service`).
 - An account-level DRS replication configuration template. Create one yourself, or set
   `manage_drs_replication_template = true` (default `false`) if DRS is initialised and no template exists yet.
