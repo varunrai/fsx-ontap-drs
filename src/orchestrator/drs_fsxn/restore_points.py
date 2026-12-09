@@ -181,8 +181,11 @@ class RestorePointsMixin:
         expiry, clipped = logic.capped_expiry(now, hours * 3600, self.cfg.lock_max_hours)
         # ensure_ladder accepts a single volume only (#196), so volumes[0] is the host's volume.
         self.ontap.create_snapshot(vols[volumes[0]]["uuid"], name, "drs-fsxn ladder: first locked restore point")
-        for vol in vols.values():
-            snap = next(s for s in self.ontap.snapshots(vol["uuid"], name) if s["name"] == name)
+        for volume, vol in vols.items():
+            snap = self._find_snapshot(vol["uuid"], name)
+            if snap is None:  # #215
+                raise FailClosed(f"#180: the first locked snapshot {name} is not on volume {volume} after it was "
+                                 "created, so no lock was set; check the volume and rerun the onboarding")
             self.ontap.set_snapshot_expiry(vol["uuid"], snap["uuid"], logic.iso_utc(expiry))
         capped = " (capped)" if clipped else ""
         self._note(f"#180: first locked snapshot {name} until {logic.iso_utc(expiry)}{capped}")
