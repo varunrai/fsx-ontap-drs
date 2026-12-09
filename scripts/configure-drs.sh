@@ -41,10 +41,13 @@ LT="$(jq -r .ec2LaunchTemplateID <<<"$CFG")"
 TYPE="${INSTANCE_TYPE:-$(aws ec2 describe-instances --instance-ids "${DRS_FSXN_SRC:-$(tf_out source_instance_id)}" \
   --query 'Reservations[0].Instances[0].InstanceType' --output text)}"
 DATA="$(jq -cn --arg subnet "$SUBNET" --arg sg "$SG" --arg prof "$PROF" --arg type "$TYPE" \
-  '{InstanceType:$type, NetworkInterfaces:[{DeviceIndex:0,SubnetId:$subnet,Groups:[$sg],AssociatePublicIpAddress:false}],
+  '{InstanceType:$type,
+    NetworkInterfaces:[{DeviceIndex:0,SubnetId:$subnet,Groups:[$sg],AssociatePublicIpAddress:false}],
     IamInstanceProfile:{Name:$prof}, MetadataOptions:{HttpTokens:"required"}}')"
 CUR="$(aws ec2 describe-launch-template-versions --launch-template-id "$LT" --versions '$Default' \
   --query 'LaunchTemplateVersions[0].LaunchTemplateData' --output json)"
+# The default version already matches DATA: same type, subnet, isolated SG, no public IP, IMDSv2, profile
+# (DRS may store the profile by ARN instead of by name).
 if jq -e --argjson w "$DATA" '(.NetworkInterfaces // [])[0] as $n | $w.NetworkInterfaces[0] as $m
     | .InstanceType == $w.InstanceType and $n.SubnetId == $m.SubnetId and (($n.Groups // []) | sort) == $m.Groups
     and $n.AssociatePublicIpAddress == false and .MetadataOptions.HttpTokens == "required"
@@ -75,4 +78,5 @@ else
 fi
 
 log "launch actions now:"
-aws drs list-launch-actions --resource-id "$SID" --query 'items[].{name:name,order:order,type:type,params:parameters}' --output json
+aws drs list-launch-actions --resource-id "$SID" \
+  --query 'items[].{name:name,order:order,type:type,params:parameters}' --output json

@@ -26,13 +26,20 @@ if [ $# -eq 0 ]; then
   fi
 fi
 
-PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)|\b(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt)-[0-9a-f]{8,17}\b|\bs-[0-9a-f]{17}\b|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+PATTERN='(^|[^0-9A-Za-z])[0-9]{12}([^0-9]|$)'                           # 12-digit numbers (account ids)
+PATTERN+='|\b(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt)-[0-9a-f]{8,17}\b'  # resource ids
+PATTERN+='|\bs-[0-9a-f]{17}\b'                                           # DRS source server ids
+PATTERN+='|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:'               # ARNs with an account id
+PATTERN+='|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'               # e-mail addresses
+# TOKEN: the bare identifier inside a match (drops the boundary characters of the 12-digit alternative)
+TOKEN='[0-9]{12}|(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt|s)-[0-9a-f]+|arn:aws[^ ]*'
+TOKEN+='|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 
-hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
+hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform \
+         --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
   | while IFS= read -r line; do
       m="${line#*:}"; m="${m#*:}"          # strip file:line:
-      # reduce to the bare token (drop boundary chars from the 12-digit alternative)
-      tok=$(printf '%s' "$m" | grep -oE '[0-9]{12}|(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt|s)-[0-9a-f]+|arn:aws[^ ]*|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | head -n1)
+      tok=$(printf '%s' "$m" | grep -oE "$TOKEN" | head -n1)
       [ -z "$tok" ] && tok="$m"
       case "$tok" in
         123456789012|*-0123456789abcdef0|noreply@github.com|*@example.com) continue ;;

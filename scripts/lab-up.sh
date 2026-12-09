@@ -41,8 +41,12 @@ if $DRY; then
   echo "2) terraform apply$($YES && echo ' -auto-approve' || echo ' (asks for confirmation)')"
   echo "3) $LAB_BOOTSTRAP --host <HOST>, for every host in the Terraform output sources, in parallel"
   echo "   (a host on a second file system, Terraform output host_backends, uses that file system's orchestrator)"
-  echo "4) $ONBOARD --instance-id <instance-id> --hostname <HOST> --iqn <iqn.1991-05.com.microsoft:host>$($BOOT_LOGIN && echo ' --boot-login --verify-reboot')"
-  echo "   for the primary source$($ONBOARD_ALL && echo ' and every other source' || echo '; the other sources are left prepared and their onboard command is printed')"
+  boot_login_flags="" other_sources="; the other sources are left prepared and their onboard command is printed"
+  $BOOT_LOGIN && boot_login_flags=" --boot-login --verify-reboot"
+  $ONBOARD_ALL && other_sources=" and every other source"
+  echo "4) $ONBOARD --instance-id <instance-id> --hostname <HOST>" \
+    "--iqn <iqn.1991-05.com.microsoft:host>$boot_login_flags"
+  echo "   for the primary source$other_sources"
   echo "dry-run: nothing was called"
   exit 0
 fi
@@ -71,25 +75,30 @@ for h in "${HOSTS[@]}"; do
 done
 bfail=""
 for i in "${!PIDS[@]}"; do wait "${PIDS[$i]}" || bfail+=" ${HOSTS[$i]}"; done
-[[ -z "$bfail" ]] || { echo "lab-up: lab-bootstrap failed for:$bfail (nothing was onboarded; fix and rerun)" >&2; exit 1; }
+if [[ -n "$bfail" ]]; then
+  echo "lab-up: lab-bootstrap failed for:$bfail (nothing was onboarded; fix and rerun)" >&2
+  exit 1
+fi
 
 echo "lab-up 4/4: onboard"
 LATER=()
 for h in "${HOSTS[@]}"; do
   iid="$(jq -r --arg h "$h" '.[$h]' <<<"$SOURCES")" lc="$(tr '[:upper:]' '[:lower:]' <<<"$h")"
   # the lab disks are D: (DATA) and E: (LOGS); SERVICES=a,b adds services to restart after the attach
-  settings="$(jq -cn --arg s "${SERVICES:-}" '{volumes: {DATA: "D", LOGS: "E"}} + (if $s == "" then {} else {services: ($s | split(","))} end)')"
+  settings="$(jq -cn --arg s "${SERVICES:-}" \
+    '{volumes: {DATA: "D", LOGS: "E"}} + (if $s == "" then {} else {services: ($s | split(","))} end)')"
   # #180: the lab ladder takes a snapshot every 5 minutes, each locked 1 hour (within the lab's lock_max_hours = 3),
   # so a lab-down never waits long for a lock.
-  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc" --region "$REGION" --settings "$settings"
-    --ladder "${LAB_LADDER:-5min:12:1}")
+  args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc"
+    --region "$REGION" --settings "$settings" --ladder "${LAB_LADDER:-5min:12:1}")
   $BOOT_LOGIN && args+=(--boot-login --verify-reboot)
   # a source on another file system is onboarded against that file system's orchestrator deployment
   hb="$(host_backend "$h")"
   if [[ -n "$hb" ]]; then
     args+=(--function-name "$(jq -r '.function' <<<"$hb")" --param-prefix "$(jq -r '.param_prefix' <<<"$hb")"
       --fsx-id "$(jq -r '.fsx_file_system_id' <<<"$hb")" --post-launch-doc "$(jq -r '.post_launch_document' <<<"$hb")"
-      --isolated-sg-id "$(jq -r '.isolated_security_group_id' <<<"$hb")" --instance-profile "$(jq -r '.recovery_instance_profile' <<<"$hb")")
+      --isolated-sg-id "$(jq -r '.isolated_security_group_id' <<<"$hb")"
+      --instance-profile "$(jq -r '.recovery_instance_profile' <<<"$hb")")
     $BOOT_LOGIN && args+=(--boot-login-doc "$(jq -r '.source_boot_login_document' <<<"$hb")")
   fi
   if [[ "$h" == "$PRIMARY" ]] || $ONBOARD_ALL; then

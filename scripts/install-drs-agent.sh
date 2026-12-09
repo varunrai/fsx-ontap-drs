@@ -15,14 +15,17 @@ require_region
 
 # DRS must be initialized in the Region and have a replication template (staging subnet in the DR AZ).
 if ! tpl="$(aws drs describe-replication-configuration-templates --output json 2>&1)"; then
-  die "DRS not initialized in $REGION ($tpl). Run: aws drs initialize-service, then set manage_drs_replication_template=true and terraform apply"
+  die "DRS not initialized in $REGION ($tpl). Run: aws drs initialize-service," \
+    "then set manage_drs_replication_template=true and terraform apply"
 fi
-[[ "$(jq '.items | length' <<<"$tpl")" -gt 0 ]] || die "no DRS replication template; set manage_drs_replication_template=true and terraform apply"
+[[ "$(jq '.items | length' <<<"$tpl")" -gt 0 ]] \
+  || die "no DRS replication template; set manage_drs_replication_template=true and terraform apply"
 # The account-wide template may belong to someone else; this server gets its own staging settings below.
 # DRS service roles must exist inside their instance profiles, or replication stalls at
 # AUTHENTICATE_WITH_SERVICE (lab finding L-10).
 for p in AWSElasticDisasterRecoveryReplicationServerRole AWSElasticDisasterRecoveryConversionServerRole; do
-  [[ "$(aws iam get-instance-profile --instance-profile-name "$p" --query 'length(InstanceProfile.Roles)' --output text 2>/dev/null)" == "1" ]] \
+  [[ "$(aws iam get-instance-profile --instance-profile-name "$p" \
+        --query 'length(InstanceProfile.Roles)' --output text 2>/dev/null)" == "1" ]] \
     || die "DRS instance profile $p has no role; recreate the DRS service roles and run: aws drs initialize-service"
 done
 PS=$(cat <<EOF
