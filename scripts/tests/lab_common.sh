@@ -1,5 +1,5 @@
 # Shared fixtures for test_lab_down.sh / test_lab_up.sh (sourced). Needs $ROOT, $T, $LOG, $STATE.
-mkdir -p "$T/bin" "$T/tf"
+mkdir -p "$T/bin" "$T/tf" "$T/actions"   # actions: ACTION_ID_DIR, never the real scripts/ folder
 ln -s "$ROOT/scripts/tests/fake_aws.py" "$T/bin/aws"
 # Fake terraform: logs every call to $FAKE_AWS_LOG; outputs exist while $T/tfstate exists; destroy removes it.
 cat >"$T/bin/terraform" <<'STUB'
@@ -37,7 +37,7 @@ FULL='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"record":null,
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; if [[ "${2:-up}" == up ]]; then : >"$TFSTATE"; else rm -f "$TFSTATE"; fi; }
 run() { # run <script> args... ; EXTRA_ENV adds variables; stdout+stderr -> $T/out, rc -> $RC
   timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" \
-    FAKE_TF_STATE="$TFSTATE" LAB_DOWN_SLEEP=0 ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
+    ACTION_ID_DIR="$T/actions" FAKE_TF_STATE="$TFSTATE" LAB_DOWN_SLEEP=0 ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
   RC=$?
 }
 fail=0

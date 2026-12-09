@@ -301,7 +301,7 @@ LUNs and volumes are untouched), and drill clones are removed by the orchestrato
 | Created by onboarding | How to reverse it |
 |---|---|
 | DRS agent and source server | Terminate any drill or recovery instances (`aws drs terminate-recovery-instances --recovery-instance-ids <ids>`), then `aws drs disconnect-source-server --source-server-id <s-id>` and `aws drs delete-source-server --source-server-id <s-id>`. Uninstall the AWS Replication Agent from the server as the AWS DRS documentation describes. |
-| Replication settings, launch settings and post-launch action | Removed with the source server. Delete the local file `scripts/.launch-action-id-<source-server-id>` that saved the action id. |
+| Replication settings, launch settings and post-launch action | Removed with the source server. Delete the local file `scripts/.launch-action-id-<source-server-id>` that saved the action id (`lab-down.sh` does this for the lab sources). |
 | EC2 launch template version (a new default version) | It stays after the source server is gone; delete it in EC2 if wanted. |
 | Host record `<prefix>/host/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/host/<HOSTNAME>` |
 | Disk reports `<prefix>/disks/<instance-id>` | `aws ssm delete-parameters --names ...` for the names under `<prefix>/disks` |

@@ -86,6 +86,24 @@ nf "get-function" "lambda get-function" "ResourceNotFoundException) Function not
 nf "delete-parameters" "ssm delete-parameters" "ParameterNotFound) parameter not found"
 nf "delete-security-group" "ec2 delete-security-group" "InvalidGroup.NotFound) group does not exist"
 
+# #226: the saved post-launch action id (configure-drs.sh) of each deleted source server is removed, no other file
+AID="$T/actions/.launch-action-id-"
+actions() { rm -f "$T/actions"/.launch-action-id-*; : >"${AID}s-0123456789abcdef0"; : >"${AID}s-0cccccccccccccccc"; }
+actions; reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 && ! -e "${AID}s-0123456789abcdef0" && -e "${AID}s-0cccccccccccccccc" ]] \
+  && grep -q '^ok: b) removed the saved launch action id .*s-0123456789abcdef0' "$T/out" \
+  && ok "#226: the deleted server's launch action id file is removed, another server's is kept" || bad "#226 action id (rc=$RC)"
+actions; reset "$(jq -c '.errors={"drs delete-source-server":"ResourceNotFoundException) source server not found"}' <<<"$FULL")"
+run lab-down.sh --yes
+[[ $RC -eq 0 && ! -e "${AID}s-0123456789abcdef0" ]] && ok "#226: server already gone: its action id file is removed" \
+  || bad "#226 not found (rc=$RC)"
+actions; reset "$(jq -c '.errors={"drs delete-source-server":"AccessDeniedException) not authorized"}' <<<"$FULL")"
+run lab-down.sh --yes
+[[ $RC -eq 1 && -e "${AID}s-0123456789abcdef0" ]] && ok "#226: delete-source-server failed: the action id file is kept" \
+  || bad "#226 delete failed (rc=$RC)"
+rm -f "$T/actions"/.launch-action-id-*; reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q 'launch action id' "$T/out" && ok "#226: no saved file: nothing reported" || bad "#226 no file"
+
 # (d) terraform state list fails for another reason: rc 1, never "already destroyed"
 reset "$FULL"; EXTRA_ENV="FAKE_TF_STATE_ERR=Error:_backend_initialization_required" run lab-down.sh --yes
 [[ $RC -eq 1 ]] && grep -q '^FAILED: terraform state list' "$T/out" && ! grep -q 'already gone' "$T/out" \
@@ -217,6 +235,10 @@ reset "$(EXTRA_STATE)"; run lab-down.sh --yes --extra-host "$X:cg_app02"
   && ok "extra host: source server deleted and its consistency group cleaned" || bad "extra host (rc=$RC)"
 f=$(line_of '^terraform .*destroy'); xd=$(line_of "delete-source-server --source-server-id $XS"); c2=$(line_of 'lab_cleanup.*cg_app02'); ds=$(line_of 'delete-snapshot --snapshot-id snap-0bbbbbbbbbbbbbbbb')
 (( xd < c2 && c2 < f && f < ds )) && ok "extra host: deleted before cleanup and destroy; its snapshot deleted after destroy" || bad "extra order xd=$xd c2=$c2 f=$f ds=$ds"
+: >"${AID}$XS"; reset "$(EXTRA_STATE)"; run lab-down.sh --yes --extra-host "$X:cg_app02"
+[[ $RC -eq 0 && ! -e "${AID}$XS" ]] && ok "#226: extra host: its launch action id file is removed" || bad "#226 extra (rc=$RC)"
+: >"${AID}$XS"; reset "$(EXTRA_STATE)"; run lab-down.sh --yes
+[[ -e "${AID}$XS" ]] && ok "#226: extra server not named: its action id file is kept" || bad "#226 extra kept"
 # only named instances are touched: without the flag the extra server is left alone
 reset "$(EXTRA_STATE)"; run lab-down.sh --yes
 ! grep -q "$XS" "$LOG" && ok "no flag: other hosts' servers untouched" || bad "extra touched without flag"

@@ -187,7 +187,8 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
    locked snapshots; the snapshots that exist keep their locks and run out.
 1. Terminate the DRS recovery instances of the lab source.
 2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
-3. Disconnect and delete the DRS source server.
+3. Disconnect and delete the DRS source server, then remove the post-launch action id that `configure-drs.sh` saved
+   for it (`scripts/.launch-action-id-<source-server-id>`).
 4. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
 5. Delete the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`.
 6. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.

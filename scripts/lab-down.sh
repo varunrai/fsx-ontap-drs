@@ -11,7 +11,8 @@
 #      the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
 #      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
-#   b) disconnect + delete the DRS source server of the lab instance
+#   b) disconnect + delete the DRS source server of the lab instance, then remove the post-launch action id that
+#      configure-drs.sh saved for it (scripts/.launch-action-id-<source-server-id>, #226)
 #   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue,
 #      blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
@@ -97,7 +98,8 @@ print_plan() {
   echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
   echo "   lab-down waits out the remaining locks"
   echo "a) terminate DRS recovery instances of the lab source server"
-  echo "b) disconnect and delete the DRS source server of the lab instance"
+  echo "b) disconnect and delete the DRS source server of the lab instance" \
+    "(and its saved launch action id, .launch-action-id-<source-server-id>)"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists;" \
     "a source on a second file system uses that file system's Lambda)"
   echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems" \
@@ -160,6 +162,16 @@ step_result() {
   if [[ $ARC -eq 0 ]]; then ok "$1 $3"; return 0; fi
   if is_notfound; then skipped "$1 not found ($AERR)"; return 0; fi
   failed "$1 ($AERR)" "$2"; return 1
+}
+# forget_launch_action <source-server-id>: remove the post-launch action id configure-drs.sh saved for the server
+# (#226). Called only for a server this run deleted or found already gone: another file may belong to an existing
+# server onboarded from the same checkout.
+forget_launch_action() {
+  [[ "$1" =~ ^s-[0-9a-f]+$ ]] || return 0
+  local f="${ACTION_ID_DIR:-$HERE}/.launch-action-id-$1"
+  [[ -e "$f" ]] || return 0
+  if rm -f "$f"; then ok "b) removed the saved launch action id $f"
+  else skipped "b) could not remove the saved launch action id $f; delete it by hand"; fi
 }
 # cg_name_of <host>: the consistency group of a host, cg_<host> in lower case with "-" as "_"
 cg_name_of() { printf 'cg_%s' "$(tr '[:upper:]-' '[:lower:]_' <<<"$1")"; }
@@ -423,7 +435,9 @@ drs_teardown() {
       skipped "b) $SID already disconnected"
     fi
     aws_try aws drs delete-source-server --source-server-id "$SID"
-    step_result "b) delete-source-server $SID" b "deleted source server $SID" || true
+    if step_result "b) delete-source-server $SID" b "deleted source server $SID"; then
+      forget_launch_action "$SID"
+    fi
   fi
   [[ -z "$SID" ]] || ALL_SIDS+=("$SID")
 }
