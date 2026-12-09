@@ -1,4 +1,18 @@
-"""Minimal ONTAP REST client (stdlib only) for the operations this solution needs."""
+"""Minimal ONTAP REST client (stdlib only) for the operations this solution needs.
+
+How it talks to ONTAP:
+  - Every call goes through _request. A GET that cannot reach the management endpoint is retried for up to
+    connect_wait seconds (L-33: the endpoint follows FSxN's active AZ and is unreachable during a Multi-AZ failover).
+    A POST, PATCH or DELETE is sent once and never retried: a change must not be applied twice (fail closed).
+  - ONTAP answers a long-running POST, PATCH or DELETE with a job; post/patch/delete wait for it (_wait_job).
+  - Some operations exist only in the ONTAP CLI. They go through the CLI passthrough under /private/cli.
+
+Lab findings referenced below (docs/validation/evidence.md):
+  L-15  ONTAP rejects a QoS policy when a FlexClone is created; it is set afterwards.
+  L-16  Deleted clones wait 12 h in the SVM recovery queue and pin their parent snapshot; consistency-group
+        snapshots are deleted through the consistency-group API.
+  L-33  The management endpoint follows FSxN's active AZ.
+"""
 
 import base64
 import json
@@ -10,7 +24,7 @@ import urllib.request
 
 
 class OntapError(Exception):
-    pass
+    """ONTAP answered with an HTTP error, or a job failed or timed out."""
 
 
 class OntapConnectionError(OntapError):
@@ -18,9 +32,9 @@ class OntapConnectionError(OntapError):
 
 
 CONNECT_RETRY_SECONDS = 10      # pause between attempts while the endpoint is unreachable (GET only)
-JOB_POLL_SECONDS = 2
+JOB_POLL_SECONDS = 2            # _wait_job: pause between job status reads
 JOB_TIMEOUT_SECONDS = 300
-QUEUE_POLL_SECONDS = 5
+QUEUE_POLL_SECONDS = 5          # purge_recovery_queue: pause between queue reads
 QUEUE_TIMEOUT_SECONDS = 300
 
 
@@ -40,12 +54,12 @@ class OntapClient:
             self.ctx.check_hostname = False
             self.ctx.verify_mode = ssl.CERT_NONE
         self.timeout = timeout
-        # L-33: the management endpoint follows FSxN's active AZ; during a Multi-AZ failover it is
-        # unreachable for a while. Idempotent GETs wait for it; mutations never retry (fail closed).
+        # L-33: how long a GET waits for an unreachable endpoint. Mutations never retry (fail closed).
         self.connect_wait, self._sleep, self._clock = connect_wait, sleep, clock
 
     # ------------------------------------------------------------------ http
     def _request(self, method, path, params=None, body=None):
+        """Send one request. Only a GET is retried, and only while the endpoint is unreachable (connect_wait)."""
         deadline = self._clock() + (self.connect_wait if method == "GET" else 0)
         while True:
             try:
@@ -56,14 +70,16 @@ class OntapClient:
                 self._sleep(CONNECT_RETRY_SECONDS)
 
     def _request_once(self, method, path, params=None, body=None):
+        """One HTTP request. Returns the JSON answer ({} when empty); OntapError for an HTTP error,
+        OntapConnectionError when the endpoint cannot be reached."""
         url = self.base + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers=self.headers)
+        request = urllib.request.Request(url, data=data, method=method, headers=self.headers)
         try:
-            with urllib.request.urlopen(req, context=self.ctx, timeout=self.timeout) as resp:
-                raw = resp.read()
+            with urllib.request.urlopen(request, context=self.ctx, timeout=self.timeout) as response:
+                raw = response.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")
@@ -71,18 +87,22 @@ class OntapClient:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             raise OntapConnectionError(f"{method} {path} -> {getattr(e, 'reason', e)}") from e
 
-    def _wait_job(self, resp, timeout=JOB_TIMEOUT_SECONDS):
-        job = (resp or {}).get("job")
+    def _wait_job(self, response, timeout=JOB_TIMEOUT_SECONDS):
+        """When ONTAP answered with a job, wait until it succeeds (OntapError if it fails or times out).
+
+        Returns the finished job, or the answer itself when there was no job.
+        """
+        job = (response or {}).get("job")
         if not job:
-            return resp
+            return response
         uuid = job["uuid"]
         deadline = self._clock() + timeout
         while self._clock() < deadline:
-            j = self._request("GET", f"/cluster/jobs/{uuid}", {"fields": "state,message,code"})
-            if j.get("state") == "success":
-                return j
-            if j.get("state") == "failure":
-                raise OntapError(f"ONTAP job {uuid} failed: {j.get('message')} (code {j.get('code')})")
+            status = self._request("GET", f"/cluster/jobs/{uuid}", {"fields": "state,message,code"})
+            if status.get("state") == "success":
+                return status
+            if status.get("state") == "failure":
+                raise OntapError(f"ONTAP job {uuid} failed: {status.get('message')} (code {status.get('code')})")
             self._sleep(JOB_POLL_SECONDS)
         raise OntapError(f"ONTAP job {uuid} timed out")
 
@@ -90,6 +110,7 @@ class OntapClient:
         return self._request("GET", path, params)
 
     def records(self, path, **params):
+        """The `records` of a collection GET (up to 1000 unless max_records is given)."""
         params.setdefault("max_records", 1000)
         return self._request("GET", path, params).get("records", [])
 
@@ -104,34 +125,15 @@ class OntapClient:
 
     # --------------------------------------------------------------- volumes
     def volume(self, svm, name, fields="uuid,name,comment,clone,state,space"):
-        recs = self.records("/storage/volumes", **{"svm.name": svm, "name": name, "fields": fields})
-        return recs[0] if recs else None
+        """The volume called `name`, or None."""
+        found = self.records("/storage/volumes", **{"svm.name": svm, "name": name, "fields": fields})
+        return found[0] if found else None
 
     def volumes(self, svm, name_glob, fields="uuid,name,comment,clone,state"):
         return self.records("/storage/volumes", **{"svm.name": svm, "name": name_glob, "fields": fields})
 
-    def create_snapshot(self, volume_uuid, name, comment=""):
-        self.post(f"/storage/volumes/{volume_uuid}/snapshots", {"name": name, "comment": comment})
-
-    def snapshots(self, volume_uuid, name_glob="*"):
-        return self.records(
-            f"/storage/volumes/{volume_uuid}/snapshots", name=name_glob, fields="uuid,name,create_time,comment,snaplock_expiry_time"
-        )
-
-    def set_snapshot_expiry(self, volume_uuid, snapshot_uuid, expiry_iso):
-        """#180: extend a snapshot's lock. Never shortens it: an earlier time than the current lock is refused."""
-        from .logic import parse_iso  # local: keeps the client free of the rules module at import time
-        path = f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}"
-        current = (self.get(path, fields="snaplock_expiry_time") or {}).get("snaplock_expiry_time")
-        if current and parse_iso(current) > parse_iso(expiry_iso):
-            raise ValueError(f"refusing to shorten the lock of snapshot {snapshot_uuid} ({current} -> {expiry_iso})")
-        self.patch(path, {"snaplock_expiry_time": expiry_iso})
-
-    def delete_snapshot(self, volume_uuid, snapshot_uuid):
-        self.delete(f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}")
-
     def create_flexclone(self, svm, clone_name, parent_volume, parent_snapshot, comment):
-        # ONTAP rejects qos.policy on FlexClone creation (error 918247); use set_volume_qos afterwards.
+        # L-15: ONTAP rejects qos.policy here (error 918247); set_volume_qos sets it afterwards.
         body = {
             "name": clone_name,
             "svm": {"name": svm},
@@ -151,16 +153,20 @@ class OntapClient:
         self.patch(f"/storage/volumes/{volume_uuid}", {"qos": {"policy": {"name": qos_policy}}})
 
     def delete_volume(self, volume_uuid):
+        """Take the volume offline, then delete it."""
         self.patch(f"/storage/volumes/{volume_uuid}", {"state": "offline"})
         self.delete(f"/storage/volumes/{volume_uuid}")
 
     def purge_recovery_queue(self, svm, volume_glob):
-        # Deleted volumes stay in the recovery queue (SVM volume-delete-retention-hours, 12 h on FSxN)
-        # and a queued FlexClone keeps its parent snapshot locked (lab finding L-16).
-        # The listing accepts a wildcard; purge needs exact names. Its job UUID is not visible in
-        # /cluster/jobs (private CLI), so wait for the entries to disappear instead.
+        """L-16: purge deleted volumes matching volume_glob from the SVM recovery queue. True when any was queued.
+
+        Deleted volumes stay in the recovery queue (SVM volume-delete-retention-hours, 12 h on FSxN), and a queued
+        FlexClone keeps its parent snapshot locked. The listing accepts a wildcard; purge needs exact names. The
+        purge's job UUID is not visible in /cluster/jobs (private CLI), so wait for the entries to disappear instead.
+        """
         def queued():
-            return [r["volume"] for r in self.records("/private/cli/volume/recovery-queue", vserver=svm, volume=volume_glob)]
+            rows = self.records("/private/cli/volume/recovery-queue", vserver=svm, volume=volume_glob)
+            return [row["volume"] for row in rows]
 
         names = queued()
         for name in names:
@@ -172,13 +178,25 @@ class OntapClient:
             self._sleep(QUEUE_POLL_SECONDS)
         return bool(names)
 
-    # ------------------------------------------------- snapshot policies (#180)
-    def snapshot_policy(self, svm, name):
-        recs = self.records("/storage/snapshot-policies", **{"svm.name": svm, "name": name, "fields": "uuid,name,enabled,copies"})
-        return recs[0] if recs else None
+    # ------------------------------------------------------------- snapshots
+    def create_snapshot(self, volume_uuid, name, comment=""):
+        self.post(f"/storage/volumes/{volume_uuid}/snapshots", {"name": name, "comment": comment})
 
-    def create_snapshot_policy(self, svm, name, copies):
-        self.post("/storage/snapshot-policies", {"name": name, "svm": {"name": svm}, "enabled": True, "copies": copies})
+    def snapshots(self, volume_uuid, name_glob="*"):
+        return self.records(f"/storage/volumes/{volume_uuid}/snapshots", name=name_glob,
+                            fields="uuid,name,create_time,comment,snaplock_expiry_time")
+
+    def set_snapshot_expiry(self, volume_uuid, snapshot_uuid, expiry_iso):
+        """#180: extend a snapshot's lock. Never shortens it: an earlier time than the current lock is refused."""
+        from .logic import parse_iso  # local: keeps the client free of the rules module at import time
+        path = f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}"
+        current = (self.get(path, fields="snaplock_expiry_time") or {}).get("snaplock_expiry_time")
+        if current and parse_iso(current) > parse_iso(expiry_iso):
+            raise ValueError(f"refusing to shorten the lock of snapshot {snapshot_uuid} ({current} -> {expiry_iso})")
+        self.patch(path, {"snaplock_expiry_time": expiry_iso})
+
+    def delete_snapshot(self, volume_uuid, snapshot_uuid):
+        self.delete(f"/storage/volumes/{volume_uuid}/snapshots/{snapshot_uuid}")
 
     def restore_file(self, svm, volume, snapshot, path):
         """Single-file SnapRestore (ONTAP CLI passthrough): restores one file, such as a LUN, in place from a
@@ -186,11 +204,16 @@ class OntapClient:
         self._request("POST", "/private/cli/volume/snapshot/restore-file", None,
                       {"vserver": svm, "volume": volume, "snapshot": snapshot, "path": path})
 
-    def set_lun_online(self, lun_uuid):
-        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": True})
+    # ------------------------------------------------- snapshot policies (#180)
+    def snapshot_policy(self, svm, name):
+        """The snapshot policy called `name`, or None."""
+        found = self.records("/storage/snapshot-policies",
+                             **{"svm.name": svm, "name": name, "fields": "uuid,name,enabled,copies"})
+        return found[0] if found else None
 
-    def set_lun_offline(self, lun_uuid):
-        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": False})
+    def create_snapshot_policy(self, svm, name, copies):
+        self.post("/storage/snapshot-policies",
+                  {"name": name, "svm": {"name": svm}, "enabled": True, "copies": copies})
 
     def enable_snapshot_policy(self, policy_uuid):
         self.patch(f"/storage/snapshot-policies/{policy_uuid}", {"enabled": True})
@@ -202,19 +225,23 @@ class OntapClient:
         self.patch(f"/storage/snapshot-policies/{policy_uuid}/schedules/{schedule_uuid}", body)
 
     def set_volume_snapshot_policy(self, volume_uuid, policy, enable_locking=True):
+        """Set the volume's snapshot policy; with enable_locking, also turn snapshot locking on.
+
+        enable_locking=False leaves locking as it is (it does not turn it off): use disable_snapshot_locking for that.
+        """
         body = {"snapshot_policy": {"name": policy}}
         if enable_locking:
             body["snapshot_locking_enabled"] = True
         self.patch(f"/storage/volumes/{volume_uuid}", body)
 
     def disable_snapshot_locking(self, volume_uuid):
-        # ONTAP refuses (524849) while the volume holds an unexpired locked snapshot.
+        """Turn snapshot locking off. ONTAP refuses (524849) while the volume holds an unexpired locked snapshot."""
         self.patch(f"/storage/volumes/{volume_uuid}", {"snapshot_locking_enabled": False})
 
     def set_cg_snapshot_policy(self, cg_uuid, policy):
         self.patch(f"/application/consistency-groups/{cg_uuid}", {"snapshot_policy": {"name": policy}})
 
-    # --------------------------------------------------------- consistency
+    # --------------------------------------------------------- consistency groups
     def create_cg(self, svm, name, volumes):
         self.post(
             "/application/consistency-groups",
@@ -226,18 +253,21 @@ class OntapClient:
         )
 
     def delete_cg(self, cg_uuid):
-        # Removes the consistency group only; its volumes are kept.
+        """Remove the consistency group only; its volumes are kept."""
         self.delete(f"/application/consistency-groups/{cg_uuid}")
 
     def cg(self, svm, name):
-        recs = self.records("/application/consistency-groups",
-                            **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name,snapshot_policy"})
-        return recs[0] if recs else None
+        """The consistency group called `name`, with its member volumes, or None."""
+        found = self.records("/application/consistency-groups",
+                             **{"svm.name": svm, "name": name, "fields": "uuid,name,volumes.name,snapshot_policy"})
+        return found[0] if found else None
 
     def list_cgs(self, svm):
-        return self.records("/application/consistency-groups", **{"svm.name": svm, "fields": "uuid,name,snapshot_policy"})
+        return self.records("/application/consistency-groups",
+                            **{"svm.name": svm, "fields": "uuid,name,snapshot_policy"})
 
     def cgs_for_volume(self, svm, volume_name):
+        """The consistency groups that hold the volume (uuid and name only; cg() gives the members)."""
         return self.records("/application/consistency-groups",
                             **{"svm.name": svm, "volumes.name": volume_name, "fields": "uuid,name"})
 
@@ -246,7 +276,8 @@ class OntapClient:
                             fields="uuid,name,comment")
 
     def delete_cg_snapshot(self, cg_uuid, snapshot_uuid):
-        # CG-owned snapshots cannot be deleted per volume ("locked", code 1638555; lab finding L-15).
+        """L-16: a snapshot the group owns cannot be deleted per volume ("locked", code 1638555); it goes through
+        the consistency-group API."""
         self.delete(f"/application/consistency-groups/{cg_uuid}/snapshots/{snapshot_uuid}")
 
     def create_cg_snapshot(self, cg_uuid, name, comment=""):
@@ -254,8 +285,9 @@ class OntapClient:
 
     # ------------------------------------------------------------------ QoS
     def ensure_qos_policy(self, svm, name, max_iops, max_mbps):
-        recs = self.records("/storage/qos/policies", **{"svm.name": svm, "name": name})
-        if recs:
+        """Create the fixed QoS policy unless one with that name exists (an existing one is left as it is)."""
+        found = self.records("/storage/qos/policies", **{"svm.name": svm, "name": name})
+        if found:
             return
         self.post(
             "/storage/qos/policies",
@@ -273,21 +305,31 @@ class OntapClient:
         return self.records("/storage/luns", **params)
 
     def luns_for_iqn(self, svm, iqn):
-        """LUNs mapped to any igroup that contains this initiator (the host's production LUNs)."""
-        out = {}
-        for g in self.igroups_with_initiator(svm, iqn):
-            for m in self.lun_maps(svm, **{"igroup.name": g["name"]}):
-                out[m["lun"]["name"]] = {"igroup": g["name"], "lunId": m.get("logical_unit_number")}
-        if not out:
+        """LUNs mapped to any igroup that contains this initiator (the host's production LUNs).
+
+        Each LUN record also gets "igroup" (the igroup that maps it) and "lunId" (its LUN number there).
+        """
+        mapped = {}  # LUN path -> {"igroup", "lunId"}
+        for igroup in self.igroups_with_initiator(svm, iqn):
+            for lun_map in self.lun_maps(svm, **{"igroup.name": igroup["name"]}):
+                mapped[lun_map["lun"]["name"]] = {"igroup": igroup["name"],
+                                                  "lunId": lun_map.get("logical_unit_number")}
+        if not mapped:
             return []
-        # Client-side filter: serial numbers may contain ONTAP query operators (* | ! etc.).
-        return [{**lun, **out[lun["name"]]} for lun in self.luns(svm) if lun["name"] in out]
+        # Filtered here, not in the query: serial numbers may contain ONTAP query operators (* | ! etc.).
+        return [{**lun, **mapped[lun["name"]]} for lun in self.luns(svm) if lun["name"] in mapped]
+
+    def set_lun_online(self, lun_uuid):
+        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": True})
+
+    def set_lun_offline(self, lun_uuid):
+        self.patch(f"/storage/luns/{lun_uuid}", {"enabled": False})
 
     def iscsi_lifs(self, svm):
-        recs = self.records(
-            "/network/ip/interfaces", **{"svm.name": svm, "services": "data_iscsi", "fields": "ip.address,state"}
-        )
-        return sorted(r["ip"]["address"] for r in recs if r.get("ip"))
+        """Sorted IP addresses of the SVM's iSCSI interfaces (the guest's login targets)."""
+        found = self.records("/network/ip/interfaces",
+                             **{"svm.name": svm, "services": "data_iscsi", "fields": "ip.address,state"})
+        return sorted(r["ip"]["address"] for r in found if r.get("ip"))
 
     def create_lun(self, svm, path, size_bytes, os_type="windows_2008"):
         self.post(
@@ -296,13 +338,14 @@ class OntapClient:
         )
 
     def igroup(self, svm, name):
-        recs = self.records("/protocols/san/igroups", **{"svm.name": svm, "name": name, "fields": "uuid,name,initiators"})
-        return recs[0] if recs else None
+        """The igroup called `name`, with its initiators, or None."""
+        found = self.records("/protocols/san/igroups",
+                             **{"svm.name": svm, "name": name, "fields": "uuid,name,initiators"})
+        return found[0] if found else None
 
     def igroups_with_initiator(self, svm, iqn):
-        return self.records(
-            "/protocols/san/igroups", **{"svm.name": svm, "initiators.name": iqn, "fields": "uuid,name,initiators"}
-        )
+        return self.records("/protocols/san/igroups",
+                            **{"svm.name": svm, "initiators.name": iqn, "fields": "uuid,name,initiators"})
 
     def create_igroup(self, svm, name, initiators, os_type="windows"):
         self.post(
@@ -320,7 +363,8 @@ class OntapClient:
         self.post(f"/protocols/san/igroups/{igroup_uuid}/initiators", {"name": iqn})
 
     def remove_igroup_initiator(self, igroup_uuid, iqn):
-        # Forced removal is the fence: the old host loses access even with live sessions.
+        """Forced removal, even while LUNs are mapped: this is the fence, so the old host loses LUN access even
+        with live sessions."""
         path = f"/protocols/san/igroups/{igroup_uuid}/initiators/{urllib.parse.quote(iqn, safe='')}"
         return self._wait_job(self._request("DELETE", path, {"allow_delete_while_mapped": "true"}))
 
@@ -333,6 +377,7 @@ class OntapClient:
         return self.records("/protocols/san/lun-maps", **params)
 
     def map_lun(self, svm, lun_path, igroup_name, lun_id=None):
+        """Map the LUN to the igroup; with lun_id, under that LUN number."""
         body = {"svm": {"name": svm}, "lun": {"name": lun_path}, "igroup": {"name": igroup_name}}
         if lun_id is not None:
             body["logical_unit_number"] = int(lun_id)
@@ -341,23 +386,25 @@ class OntapClient:
     def unmap_lun(self, lun_uuid, igroup_uuid):
         self.delete(f"/protocols/san/lun-maps/{lun_uuid}/{igroup_uuid}")
 
-    def iscsi_cli_sessions(self, svm, iqn):
-        """Sessions of one initiator with the tpgroup and tsih that a shutdown needs (private CLI passthrough,
-        `vserver iscsi session show`). Filtered again here: a shutdown must never reach another initiator."""
-        rows = self.records("/private/cli/vserver/iscsi/session",
-                            **{"vserver": svm, "initiator-name": iqn, "fields": "tpgroup,tsih,initiator-name"})
-        want = (iqn or "").lower()
-        return [r for r in rows
-                if str(r.get("initiator_name") or r.get("initiator-name") or "").lower() == want
-                and r.get("tpgroup") is not None and r.get("tsih") is not None]
-
-    def shutdown_iscsi_session(self, svm, tpgroup, tsih):
-        """`vserver iscsi session shutdown` (#151 T6: works as fsxadmin without a privilege parameter)."""
-        self._request("POST", "/private/cli/vserver/iscsi/session/shutdown", None,
-                      {"vserver": svm, "tpgroup": tpgroup, "tsih": tsih})
-
+    # ------------------------------------------------------------------ iSCSI sessions
     def iscsi_sessions(self, svm):
         return self.records(
             "/protocols/san/iscsi/sessions",
             **{"svm.name": svm, "fields": "initiator,connections,igroups,tsih"},
         )
+
+    def iscsi_cli_sessions(self, svm, iqn):
+        """Sessions of one initiator with the tpgroup and tsih that a shutdown needs (private CLI passthrough,
+        `vserver iscsi session show`). Filtered again here: a shutdown must never reach another initiator."""
+        rows = self.records("/private/cli/vserver/iscsi/session",
+                            **{"vserver": svm, "initiator-name": iqn, "fields": "tpgroup,tsih,initiator-name"})
+        wanted = (iqn or "").lower()
+        return [row for row in rows
+                # the initiator field is read under either spelling
+                if str(row.get("initiator_name") or row.get("initiator-name") or "").lower() == wanted
+                and row.get("tpgroup") is not None and row.get("tsih") is not None]
+
+    def shutdown_iscsi_session(self, svm, tpgroup, tsih):
+        """`vserver iscsi session shutdown` (#151 T6: works as fsxadmin without a privilege parameter)."""
+        self._request("POST", "/private/cli/vserver/iscsi/session/shutdown", None,
+                      {"vserver": svm, "tpgroup": tpgroup, "tsih": tsih})
