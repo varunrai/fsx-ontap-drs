@@ -346,6 +346,9 @@ class RestorePointsMixin:
 
     # A re-delivered event or a Lambda retry minutes later must not divide the growth by minutes.
     MIN_SAMPLE_HOURS = 0.75
+    # #222: growth averaged over a longer gap hides a burst (50 % in one hour reads 2 %/h over a day), so such a
+    # comparison is reported.
+    GAP_HOURS = 2
 
     def ladder_check(self):
         """#180, hourly: look for a sudden growth of snapshot space on every protected volume.
@@ -367,12 +370,14 @@ class RestorePointsMixin:
           - An anomaly already set is never overwritten; only clear_anomaly removes it.
           - Hosts on snapshotSelection=latest have no locked restore points and are skipped.
           - One failing host or volume never stops the rest; all errors go out in one SNS message per run.
+          - A comparison over more than GAP_HOURS (missed runs) is listed in report["gaps"] and sent the same way:
+            the averaged rate can hide a burst (#222).
 
         Then (#202) it checks that the ladder still gives each host what it was onboarded with; see _ladder_drift.
         """
         now = self._now()
         report = {"checked": 0, "anomalies": [], "drift": [], "driftCleared": [], "assumedBaselines": [],
-                  "errors": []}
+                  "gaps": [], "errors": []}
         hosts = self._ladder_hosts(report)
         samples, hits = self._ladder_samples(hosts, now, report)
 
@@ -400,7 +405,7 @@ class RestorePointsMixin:
 
         self._ladder_drift(hosts, now, report)
 
-        if report["errors"]:
+        if report["errors"] or report["gaps"]:
             self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: ladder check needs attention", json.dumps(report))
         return report
 
@@ -559,6 +564,9 @@ class RestorePointsMixin:
                 continue  # too soon: keep the older sample for the next run
 
             samples[volume] = {"used": used, "at": logic.iso_utc(now)}
+            if hours is not None and hours > self.GAP_HOURS:
+                report["gaps"].append({"volume": volume, "hours": round(hours, 1)})
+                self._note(f"#222 ladder_check: {volume} compared over {hours:.1f} h; a burst may be averaged out")
             # Compare. A pending hit is kept as it is: its `since` is earlier.
             if hours is not None and volume not in hits and logic.growth_anomaly(
                     previous["used"], used, size, hours, self.cfg.anomaly_growth_pct):
@@ -769,11 +777,22 @@ class RestorePointsMixin:
         last = {"snapshot": name, "preRestoreSnapshot": pre, "at": logic.iso_utc(self._now()), "seconds": seconds}
         try:
             self._update_host_record(host, {"lastRestore": last})
+            self._resample_ladder(volumes)
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN restore done: {host}",
                             json.dumps({**plan, "preRestoreSnapshot": pre, "seconds": seconds}))
         except Exception as e:  # noqa: BLE001
             self._note(f"#180: restore done, but recording it failed ({type(e).__name__}: {e})")
         return {**plan, "preRestoreSnapshot": pre, "seconds": seconds, "notes": self.log}
+
+    def _resample_ladder(self, volumes):
+        """#222: after a restore, store a new snapshot-space sample for each volume. pre_restore_* now holds the
+        replaced blocks, and compared with the sample from before the restore that reads as an anomaly."""
+        now = logic.iso_utc(self._now())
+        for volume in volumes:
+            space = (self.ontap.volume(self.cfg.svm, volume, fields=self.ANOMALY_FIELDS) or {}).get("space") or {}
+            used = logic.dig(space, "snapshot", "used")
+            if isinstance(used, int):
+                self.aws.put_param(self.cfg.ladder_param(volume), json.dumps({"used": used, "at": now}))
 
     def _assert_only_host_initiators(self, host, iqn, luns):
         """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN)."""

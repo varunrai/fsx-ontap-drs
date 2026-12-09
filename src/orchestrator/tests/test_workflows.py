@@ -1712,6 +1712,25 @@ class RestoreTests(unittest.TestCase):
     def _writes(self, ontap):
         return [c for c in ontap.calls if c[0] in self.WRITES]
 
+    def test_a_restore_takes_a_new_ladder_sample_so_its_own_blocks_are_no_anomaly(self):
+        # #222: pre_restore_* keeps the damaged blocks; the hour after a restore that read as fast growth
+        gib = 1024 ** 3
+        orch, ontap, aws = self._host()
+        ontap.vols["app01_data"]["space"] = {"size": 100 * gib, "snapshot": {"used": 10 * gib}}
+        orch.ladder_check()
+        orch.sleep(1800)
+        real = ontap.restore_file
+
+        def restore_file(svm, volume, snapshot, path):
+            real(svm, volume, snapshot, path)
+            ontap.vols[volume]["space"]["snapshot"]["used"] = 50 * gib  # the replaced blocks now live in snapshots
+        ontap.restore_file = restore_file
+        orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(json.loads(aws.params["/drs-fsxn/ladder/app01_data"]),
+                         {"used": 50 * gib, "at": logic.iso_utc(orch._now())})
+        orch.sleep(3600)
+        self.assertEqual(orch.ladder_check()["anomalies"], [])
+
     def test_restore_refuses_wrong_confirmation(self):
         orch, ontap, _ = self._host()
         with self.assertRaisesRegex(FailClosed, "confirm"):
@@ -2418,6 +2437,21 @@ class AnomalyTests(unittest.TestCase):
                                                                        orch.cfg.lock_max_hours)))
         self.assertEqual(snap["snaplock_expiry_time"], until)
         self.assertEqual(rec_of(aws)["lastVerifiedGood"]["lockUntil"], until)
+
+    def test_a_gap_over_two_hours_is_reported(self):
+        # #222: growth averaged over a long gap hides a burst (50 % in one hour reads 2 %/h over a day)
+        orch, ontap, aws = self._orch(used=10)
+        orch.ladder_check()
+        orch.sleep(24 * 3600)
+        self._space(ontap, 100, 60)
+        out = orch.ladder_check()
+        self.assertEqual(out["anomalies"], [])
+        self.assertEqual(out["gaps"], [{"volume": "app01_data", "hours": 24.0}])
+        subject, body = aws.notifications[-1]
+        self.assertEqual(subject, "DRS-FSxN: ladder check needs attention")
+        self.assertEqual(json.loads(body)["gaps"], out["gaps"])
+        orch.sleep(3600)
+        self.assertEqual(orch.ladder_check()["gaps"], [])
 
     def test_clear_anomaly_requires_confirmation(self):
         anomaly = {"since": "1970-01-12T00:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 50.0}

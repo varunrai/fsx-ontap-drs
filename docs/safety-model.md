@@ -89,7 +89,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   - **A first sample never alerts, and shrinking is not growth** (the ladder deleting expired snapshots).
   - **One sample per volume per run.** A volume shared by several hosts is sampled once, and every host using it gets
     the anomaly. A run less than 45 minutes after the last sample (a re-delivered event, a Lambda retry) neither
-    compares nor moves the sample.
+    compares nor moves the sample. A comparison over more than 2 hours (missed runs) is listed under `gaps` in the
+    "ladder check needs attention" message, because the averaged rate can hide a burst.
+  - **A restore takes a new sample.** `pre_restore_*` keeps the replaced blocks, which would otherwise read as fast
+    growth the next hour.
   - **An error never loses a hit.** The anomaly is written before the freeze. A freeze that fails stays
     `frozen: false` and is retried every hour, and only once it succeeds. A hit whose host record could not be
     written is kept as `pending` in the volume's sample and raised again on the next run. Once it is recorded, the
