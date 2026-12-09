@@ -30,7 +30,8 @@ FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "launch_cfg":{"copyPrivateIp":true,"copyTags":false,"launchDisposition":"STOPPED","targetInstanceTypeRightSizingMethod":"BASIC","postLaunchEnabled":false},
   "lt_data":{"InstanceType":"c5.xlarge","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0cccccccccccccccc","Groups":["sg-0dddddddddddddddd"]}]},
   "lt_version":1,"actions":[],
-  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true,"autoReplicateNewDisks":true}}'
+  "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true,"autoReplicateNewDisks":true},
+  "cg_vols":[]}'
 ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
   "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
@@ -38,7 +39,8 @@ ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
     "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
   "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
     "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
-  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false,"autoReplicateNewDisks":false}}'
+  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false,"autoReplicateNewDisks":false},
+  "cg_vols":[]}'
 MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ec2 create-tags|ssm send-command .*AwsReplicationWindowsInstaller)'
 
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; : >"$LOG.ontap"; }
@@ -168,7 +170,7 @@ reset "$FRESH"; run onboard.sh "${ARGS[@]}"
 grep -q '^ssm start-associations-once --association-ids' "$LOG" && ok "onboard.sh starts the DiskReport association once" || bad "association not started (rc=$RC)"
 
 # F-1: preflight against realistic ONTAP shapes (igroup by initiator, lun-maps by igroup name, no initiators in maps)
-reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+reset "$(jq -c '.cg_vols = ["data", "log"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 [[ $RC -eq 0 ]] && grep -q 'igroup_luns *PASS *2 LUN' "$T/out" && grep -q 'consistency_group *PASS *cg_app01' "$T/out" \
   && grep -q 'lif_reachable *PASS' "$T/out" && ! grep -q 'unverified' "$T/out" \
   && grep -q '"initiators.name":"iqn[^"]*"' "$LOG.ontap" && grep -q '"igroup.name":"ig_app01"' "$LOG.ontap" && ! grep -q 'igroup.initiators' "$LOG.ontap" \
@@ -184,7 +186,7 @@ reset "$(jq -c '.no_igroup = true' <<<"$ONBOARDED")"; run preflight.sh "$INST" -
 [[ $RC -eq 1 ]] && grep -q 'igroup_luns *FAIL' "$T/out" && ok "preflight: no igroup for the IQN fails igroup_luns" || bad "no igroup (rc=$RC)"
 reset "$(jq -c '.ontap_fail = ["interfaces"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 grep -q 'lif_reachable *WARN' "$T/out" && ! grep -q 'Test-NetConnection' "$STATE" && ok "preflight: LIF lookup failure leaves reachability unknown" || bad "lif failure"
-reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
+reset "$(jq -c '.cg_vols = ["data", "log"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
 grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-groups' "$LOG.ontap" && ok "preflight: explicit --cg is looked up and passes when it covers the volumes" || bad "preflight --cg"
 # M-6: an unknown --cg fails; a CG covering only some of the volumes fails (explicit or discovered)
 reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_manual
@@ -302,6 +304,7 @@ ec2 describe-tags
 ec2 modify-launch-template
 fsx describe-file-systems
 fsx describe-volumes
+fsx describe-storage-virtual-machines
 fsx tag-resource
 iam get-instance-profile
 lambda invoke
@@ -334,9 +337,13 @@ reset "$(jq -c '.ladder_error="retention 168 h for daily exceeds lock_max_hours 
 [[ $RC -ne 0 ]] && grep -q 'exceeds lock_max_hours' "$T/out" && ! grep -q 'drs update-launch-configuration' "$LOG" \
   && jq -e '[.puts[] | .value | fromjson] | last | .status == "failed" and .stepName == "ladder"' "$STATE" >/dev/null \
   && ok "ensure_ladder error stops onboarding before step 4, progress failed" || bad "ladder error (rc=$RC)"
+# #222: the reason reaches the progress record (die ran in a command substitution, so LAST_ERR was lost)
+jq -e '[.puts[] | .value | fromjson] | last | .error | test("exceeds lock_max_hours")' "$STATE" >/dev/null \
+  && ok "the ladder error's reason is in the progress record" \
+  || bad "ladder error reason: $(jq -c '[.puts[] | .value | fromjson] | last | .error' "$STATE")"
 
 # --- #196: ONTAP cannot lock snapshots on consistency-group members, so the ladder needs one volume, no CG
-TWO="$(jq -c '.lun_vols = ["data", "log"]' <<<"$FRESH")"
+TWO="$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"]' <<<"$FRESH")"
 reset "$TWO"; run onboard.sh "${ARGS[@]}"
 [[ $RC -ne 0 ]] && grep -q 'one volume' "$T/out" && grep -q 'app01_log' "$T/out" && grep -q -- '--cg cg_app01' "$T/out" \
   && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
@@ -349,6 +356,27 @@ reset "$TWO"; run onboard.sh "${ARGS[@]}" --cg cg_app01 --no-ladder --settings '
   && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa2' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa9' "$LOG" \
   && ok "multi-volume host with --no-ladder: both volumes tagged for AWS Backup" || bad "multi-volume --no-ladder (rc=$RC)"
 
+# #222: a one-volume host whose volume is in a consistency group found by preflight (no --cg): refused up front,
+# not by ensure_ladder after the agent, tag and record steps
+reset "$(jq -c '.cg_vols = ["data"]' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && grep -q 'consistency group cg_app01' "$T/out" && no_mutations && ! grep -q 'ensure_ladder' "$LOG" \
+  && ok "one volume in a discovered consistency group: refused before any change" || bad "discovered CG (rc=$RC)"
+reset "$(jq -c '.cg_vols = ["data"]' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}" --no-ladder
+[[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" && ok "one volume in a consistency group with --no-ladder: onboards" \
+  || bad "discovered CG --no-ladder (rc=$RC)"
+
+# #222: the AWS Backup tag goes on the host's volume on the Lambda's SVM, never a same-named volume in another SVM
+reset "$(jq -c '.other_svm_volume = true' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa1' "$LOG" && ! grep -q 'tag-resource.*fsvol-0aaaaaaaaaaaaaaa8' "$LOG" \
+  && ok "same volume name in another SVM: not tagged" || bad "other SVM volume (rc=$RC)"
+reset "$(jq -c '.configured_svm = "svm_gone"' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -ne 0 ]] && grep -q 'svm_gone' "$T/out" && no_mutations && ok "the Lambda's SVM not on the file system: refused before any change" \
+  || bad "unknown SVM (rc=$RC)"
+reset "$(jq -c '.facts_without_svm = true | .svms = [{"StorageVirtualMachineId":"svm-0aaaaaaaaaaaaaaaa","Name":"svm_cfg"}]' <<<"$FRESH")"
+run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && grep -q 'fsx tag-resource.*fsvol-0aaaaaaaaaaaaaaa1' "$LOG" \
+  && ok "older Lambda without .svm, one SVM on the file system: uses it" || bad "facts without svm (rc=$RC)"
+
 reset "$(jq -c '.ontap_fail = ["lun-maps"]' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
 [[ $RC -ne 0 ]] && grep -q "could not read the host's volumes" "$T/out" && no_mutations \
   && jq -e '[.puts[] | .value | fromjson] | last | .status == "failed" and (.error | test("volumes"))' "$STATE" >/dev/null \
@@ -359,7 +387,7 @@ reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --settings '{"snapshotSele
 reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --cg cg_app01
 [[ $RC -ne 0 ]] && grep -q 'snapshotSelection=latest' "$T/out" && no_mutations \
   && ok "multi-volume host not on latest: refused before any change" || bad "multi-volume not latest (rc=$RC)"
-reset "$(jq -c '.lun_vols = ["data", "log"] | .record.snapshotSelection = "latest"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}" --no-ladder
+reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"] | .record.snapshotSelection = "latest"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}" --no-ladder
 [[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" \
   && ok "multi-volume host whose stored record has the CG and latest: onboards with --no-ladder" || bad "stored CG and latest (rc=$RC)"
 

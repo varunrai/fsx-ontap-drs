@@ -66,7 +66,9 @@ invoke_lambda() {
   meta="$(aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
     --cli-read-timeout 600 --payload "$1" "$out")" || { rm -f "$out"; die "aws lambda invoke $FN failed"; }
   if jq -e '.FunctionError' <<<"$meta" >/dev/null; then
-    cat "$out" >&2; rm -f "$out"; die "Lambda returned FunctionError"
+    # The Lambda's own message goes into die's text too, so a caller that keeps the error shows the reason (#222).
+    local why; why="$(jq -r '.errorMessage // empty' "$out" 2>/dev/null | head -c 300 || true)"
+    cat "$out" >&2; rm -f "$out"; die "Lambda returned FunctionError${why:+: $why}"
   fi
   cat "$out"; rm -f "$out"
 }

@@ -75,7 +75,9 @@ def _ontap_get(orch, event):
 
 def _preflight_facts(orch, event):
     svm, iqn, consistency_group = parse_preflight_request(event)
-    return gather_preflight_facts(orch.ontap, svm or orch.cfg.svm, iqn, consistency_group)
+    svm = svm or orch.cfg.svm
+    # "svm": which SVM the facts are from; onboard.sh tags only that SVM's volumes for AWS Backup (#222).
+    return {**gather_preflight_facts(orch.ontap, svm, iqn, consistency_group), "svm": svm}
 
 
 def _actions(orch):

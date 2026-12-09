@@ -223,13 +223,14 @@ class PreflightFactsActionTest(unittest.TestCase):
     def test_valid_event(self):
         orch, out = self._call({"action": "preflight_facts", "iqn": IQN, "consistencyGroup": "cg_app01"})
         self.assertEqual(set(out), {"luns", "volumes", "consistencyGroup", "consistencyGroupError", "lifIps",
-                                    "droppedLifs", "errors"})
-        self.assertEqual((out["luns"], out["consistencyGroup"]), (2, "cg_app01"))
+                                    "droppedLifs", "errors", "svm"})
+        self.assertEqual((out["luns"], out["consistencyGroup"], out["svm"]), (2, "cg_app01", "svm1"))  # svm: #222
         self.assertTrue(all(p["svm.name"] == "svm1" for _, p in orch.ontap.gets))
 
     def test_svm_override(self):
-        orch, _ = self._call({"action": "preflight_facts", "iqn": IQN, "svm": "svmx"})
+        orch, out = self._call({"action": "preflight_facts", "iqn": IQN, "svm": "svmx"})
         self.assertTrue(all(p["svm.name"] == "svmx" for _, p in orch.ontap.gets))
+        self.assertEqual(out["svm"], "svmx")
 
     def test_cg_optional(self):
         _, out = self._call({"action": "preflight_facts", "iqn": IQN})

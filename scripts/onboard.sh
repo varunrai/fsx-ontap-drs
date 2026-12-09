@@ -108,6 +108,7 @@ HOST_KEY="$(host_key "$HOST")"   # the Lambda stores records under the upper-cas
 PROGRESS_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" CUR_STEP=1 CUR_NAME=preflight
 LAST_ERR="" PREFLIGHT_AT="" PROGRESS_DONE=false
 PREFLIGHT_JSON_OUT="$(mktemp)"; export PREFLIGHT_JSON_OUT
+LAST_ERR_FILE="$(mktemp)"   # die also writes here: a die inside $( ... ) cannot set LAST_ERR in this shell (#222)
 # progress <running|done|failed>: write the record for the current step (CUR_STEP, CUR_NAME).
 progress() {
   local now pf json
@@ -127,16 +128,18 @@ progress() {
     >/dev/null 2>&1 || log "progress record not written (continuing)"
 }
 step() { CUR_STEP="$1" CUR_NAME="$2"; progress running; }   # step <number> <name>
-die() { LAST_ERR="$*"; log "ERROR: $*"; exit 1; }   # common.sh's die, also kept for the progress record
+# common.sh's die, also kept for the progress record (in the file too, for a die in a subshell)
+die() { LAST_ERR="$*"; printf '%s' "$*" >"$LAST_ERR_FILE" 2>/dev/null || true; log "ERROR: $*"; exit 1; }
 # on_exit: a failed run (any non-zero exit) marks the record failed, with the error or the step it stopped in.
 on_exit() {
   local rc=$?
   trap - EXIT
   if (( rc != 0 )) && ! $PROGRESS_DONE; then
+    [[ -n "$LAST_ERR" ]] || LAST_ERR="$(cat "$LAST_ERR_FILE" 2>/dev/null || true)"
     [[ -n "$LAST_ERR" ]] || LAST_ERR="exit $rc during $CUR_NAME"
     progress failed
   fi
-  rm -f "$PREFLIGHT_JSON_OUT"
+  rm -f "$PREFLIGHT_JSON_OUT" "$LAST_ERR_FILE"
   exit "$rc"
 }
 trap on_exit EXIT
@@ -187,7 +190,22 @@ if (( $(jq length <<<"$HOST_VOLS") > 1 )); then
 elif $USE_LADDER && [[ -n "$CG" ]]; then
   die "--cg $CG: ONTAP cannot lock snapshots on volumes in a consistency group (#196);" \
     "drop --cg for a one-volume host, or re-run with --no-ladder; nothing was changed"
+elif $USE_LADDER && [[ -n "$(jq -r '.consistencyGroup // ""' <<<"$FACTS")" ]]; then
+  # #222: preflight found the volume in a group without --cg; ensure_ladder would refuse only after steps 2 and 3.
+  die "volume $(jq -r '.[0]' <<<"$HOST_VOLS") is in consistency group $(jq -r '.consistencyGroup' <<<"$FACTS"):" \
+    "ONTAP cannot lock snapshots on volumes in a consistency group (#196); remove the volume from the group," \
+    "or re-run with --no-ladder; nothing was changed"
 fi
+# #222: the AWS Backup tag (step 3) goes on the host's volumes on the Lambda's own SVM, never on a volume of the
+# same name in another SVM of the file system. A Lambda older than this answer has no .svm: then the file system
+# must have one SVM only.
+FACTS_SVM="$(jq -r '.svm // ""' <<<"$FACTS")"
+SVMS="$(aws fsx describe-storage-virtual-machines --filters "Name=file-system-id,Values=$FSX_ID" --output json)" \
+  || die "could not list the SVMs of $FSX_ID (they decide which volumes get the AWS Backup tag); nothing was changed"
+SVM_ID="$(jq -r --arg n "$FACTS_SVM" '[.StorageVirtualMachines[]? | select($n == "" or .Name == $n)]
+  | if length == 1 then .[0].StorageVirtualMachineId else empty end' <<<"$SVMS")"
+[[ -n "$SVM_ID" ]] || die "could not tell the orchestrator's SVM (${FACTS_SVM:-not reported by an older Lambda}) on" \
+  "file system $FSX_ID; it decides which volumes get the AWS Backup tag; nothing was changed"
 
 step 2 agent; log "2/4 DRS agent (boot disk only)"
 # Match on the EC2 instance id (unique). A live server with the same short hostname but another
@@ -296,8 +314,8 @@ fi
 # multi-volume host (no locked snapshots, #196) the AWS Backup copy is the only independent one.
 # arns: the host's volumes that do not carry the tag yet.
 arns="$(aws fsx describe-volumes --filters "Name=file-system-id,Values=$FSX_ID" --output json \
-  | jq -r --argjson v "$HOST_VOLS" '
-  .Volumes[] | select(.Name as $n | $v | index($n))
+  | jq -r --argjson v "$HOST_VOLS" --arg svm "$SVM_ID" '
+  .Volumes[] | select(.OntapConfiguration.StorageVirtualMachineId == $svm) | select(.Name as $n | $v | index($n))
   | select(any(.Tags[]?; .Key == "drs-fsxn:protect" and .Value == "true") | not)
   | .ResourceARN')"
 for arn in $arns; do

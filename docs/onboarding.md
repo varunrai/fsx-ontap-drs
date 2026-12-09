@@ -197,8 +197,8 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   [architecture](architecture.md#locked-restore-points-the-ladder).
 - **One volume per host.** ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). A locked ladder therefore needs all of the host's LUNs in one volume,
   outside any consistency group; a volume snapshot is consistent across the LUNs in it. `onboard.sh` refuses the
-  ladder, before it changes anything, when the LUNs span volumes or `--cg` is given, and `ensure_ladder` refuses a
-  volume that is in a consistency group. A host whose LUNs span volumes keeps consistency-group snapshots
+  ladder, before it changes anything, when the LUNs span volumes, when `--cg` is given, or when preflight finds the
+  host's one volume in a consistency group; `ensure_ladder` refuses such a volume too. A host whose LUNs span volumes keeps consistency-group snapshots
   ([G-09](validation/evidence.md#g-09)), not locked: onboard it with
   `--no-ladder --cg <consistency group> --settings '{"snapshotSelection":"latest"}'`; `onboard.sh` checks the
   consistency group and `latest` before it changes anything, and names the group preflight found. Its independent
@@ -208,6 +208,8 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   `scripts/drs-test.sh settings '{"snapshotSelection":"latest"}'`, or move the LUNs into one volume and onboard
   again with the ladder. Until then the daily sweep lists the host under missing restore points.
 - The host's FSx volumes are tagged `drs-fsxn:protect=true` for the AWS Backup copy, with or without the ladder.
+  Only volumes on the orchestrator's own SVM are tagged, so a volume of the same name in another SVM of the file
+  system is left alone.
 - `--no-ladder` skips the ladder; drills then need `snapshotSelection=latest` in the host record.
 - **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of
   `anomaly_growth_pct` (default 20) percent of the volume per hour freezes the host's verified restore point and
@@ -274,8 +276,9 @@ module "backup" {
   managed key may fail every copy job. This is still to be confirmed in a lab run
   ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)); check the copy jobs after the first backup.
 - Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes` restores the newest
-  recovery point to a scratch volume, compares the LUNs and deletes it. Run it monthly: the status page warns after
-  30 days. A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
+  recovery point to a scratch volume, compares the LUNs and deletes it (only the scratch volume of that run, by its
+  exact name). Run it monthly: the status page warns after 30 days. In a lab with several file systems it uses the
+  orchestrator of the volume's own file system (Terraform output `host_backends`). A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
 
 ## Environment overrides
 
