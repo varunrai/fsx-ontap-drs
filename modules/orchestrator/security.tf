@@ -7,24 +7,28 @@
 # The FSxN SG itself is owned by the caller (var.fsxn_security_group_id). This module adds its ingress
 # rules: iSCSI from drill-iscsi and from each recovery (production) SG, ONTAP REST from the Lambda SG.
 # The isolated SG never gets iSCSI.
+#
+# #125: with file_systems, every file system's SG gets these rules. The first file system ("default" first) keeps
+# the single form's addresses (key "drill", recovery indexes 0..n-1, the unkeyed resources), so moving a deployment
+# to file_systems = { default = {...} } changes no rule.
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi" {
-  for_each                     = { drill = aws_security_group.drill_iscsi.id }
-  security_group_id            = var.fsxn_security_group_id
-  referenced_security_group_id = each.value
+  for_each                     = { for k in local.backend_keys : (k == local.backend_keys[0] ? "drill" : "drill-${k}") => local.backends[k].security_group_id }
+  security_group_id            = each.value
+  referenced_security_group_id = aws_security_group.drill_iscsi.id
   ip_protocol                  = "tcp"
   from_port                    = 3260
   to_port                      = 3260
-  description                  = "iSCSI from ${each.key}"
+  description                  = "iSCSI from drill"
   tags                         = local.tags
 }
 
 # Recovered instances get the production SG(s) and need iSCSI to FSxN. count, not for_each: the SG IDs
-# may be unknown until apply.
+# may be unknown until apply. #125: file system b, recovery SG r is index b * n + r (n recovery SGs).
 resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery" {
-  count                        = var.create_recovery_iscsi_rules ? length(var.recovery_security_group_ids) : 0
-  security_group_id            = var.fsxn_security_group_id
-  referenced_security_group_id = var.recovery_security_group_ids[count.index]
+  count                        = var.create_recovery_iscsi_rules ? length(local.backend_keys) * length(var.recovery_security_group_ids) : 0
+  security_group_id            = local.backends[local.backend_keys[floor(count.index / length(var.recovery_security_group_ids))]].security_group_id
+  referenced_security_group_id = var.recovery_security_group_ids[count.index % length(var.recovery_security_group_ids)]
   ip_protocol                  = "tcp"
   from_port                    = 3260
   to_port                      = 3260
@@ -33,7 +37,18 @@ resource "aws_vpc_security_group_ingress_rule" "fsxn_iscsi_recovery" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "fsxn_mgmt_lambda" {
-  security_group_id            = var.fsxn_security_group_id
+  security_group_id            = local.first_backend.security_group_id
+  referenced_security_group_id = aws_security_group.lambda.id
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+  description                  = "ONTAP REST from orchestrator Lambda"
+  tags                         = local.tags
+}
+
+resource "aws_vpc_security_group_ingress_rule" "fsxn_mgmt_lambda_others" {
+  for_each                     = local.other_backends
+  security_group_id            = each.value.security_group_id
   referenced_security_group_id = aws_security_group.lambda.id
   ip_protocol                  = "tcp"
   from_port                    = 443
@@ -68,7 +83,18 @@ resource "aws_security_group" "drill_iscsi" {
 
 resource "aws_vpc_security_group_egress_rule" "drill_iscsi" {
   security_group_id            = aws_security_group.drill_iscsi.id
-  referenced_security_group_id = var.fsxn_security_group_id
+  referenced_security_group_id = local.first_backend.security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = 3260
+  to_port                      = 3260
+  description                  = "iSCSI to FSxN"
+  tags                         = local.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "drill_iscsi_others" {
+  for_each                     = local.other_backends
+  security_group_id            = aws_security_group.drill_iscsi.id
+  referenced_security_group_id = each.value.security_group_id
   ip_protocol                  = "tcp"
   from_port                    = 3260
   to_port                      = 3260

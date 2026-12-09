@@ -7,6 +7,8 @@ locals {
   partition  = data.aws_partition.current.partition
   region     = data.aws_region.current.region
   param_arn  = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${local.param_prefix}"
+  # #125: one ARN prefix per file system's SSM prefix (the single form: just param_arn)
+  param_arns = [for k in local.backend_keys : "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${local.backends[k].param_prefix}"]
 }
 
 # ------------------------------------------------------------ Lambda role
@@ -81,29 +83,40 @@ data "aws_iam_policy_document" "lambda" {
   statement {
     sid       = "HostRecords"
     actions   = ["ssm:GetParameter", "ssm:PutParameter"]
-    resources = ["${local.param_arn}/host/*"]
+    resources = [for a in local.param_arns : "${a}/host/*"]
   }
   statement {
     # #180: the drill sweep reads every host record to check its verified-good restore point.
     sid       = "HostRecordsList"
     actions   = ["ssm:GetParametersByPath"]
-    resources = ["${local.param_arn}/host"]
+    resources = [for a in local.param_arns : "${a}/host"]
   }
   statement {
     # #180: ladder_check keeps the last snapshot-space sample per volume.
     sid       = "LadderSamples"
     actions   = ["ssm:GetParameter", "ssm:PutParameter"]
-    resources = ["${local.param_arn}/ladder/*"]
+    resources = [for a in local.param_arns : "${a}/ladder/*"]
+  }
+  dynamic "statement" {
+    # #125: the registry form reads the backend registry parameter
+    for_each = local.registry_mode ? [local.backends_param] : []
+    content {
+      sid       = "BackendRegistry"
+      actions   = ["ssm:GetParameter"]
+      resources = ["arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${statement.value}"]
+    }
   }
   statement {
+    # disk reports stay under the deployment prefix for every file system: the guest knows only that one (#125)
     sid       = "DiskReportCleanup"
     actions   = ["ssm:DeleteParameter"]
     resources = ["${local.param_arn}/disks/*"]
   }
   statement {
-    sid       = "OntapSecret"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [var.ontap_secret_arn]
+    sid     = "OntapSecret"
+    actions = ["secretsmanager:GetSecretValue"]
+    # #125: exactly the registry's secrets, never a wildcard (the single form: ontap_secret_arn)
+    resources = distinct([for k in local.backend_keys : local.backends[k].ontap_secret_arn])
   }
   statement {
     sid       = "Alerts"

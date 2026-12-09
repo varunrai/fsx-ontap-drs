@@ -234,3 +234,18 @@ resource "aws_ssm_document" "early_trigger" {
     ]
   })
 }
+
+# #125: the backend registry the orchestrator reads in the registry form (file_systems). It names each file system's
+# ONTAP endpoint, SVM, admin secret ARN (not the secret) and SSM prefix; see src/orchestrator/drs_fsxn/backends.py.
+resource "aws_ssm_parameter" "backends" {
+  count = local.registry_mode ? 1 : 0
+  name  = local.backends_param
+  type  = "String"
+  value = jsonencode({
+    for k, b in local.backends : k => merge(
+      { ontapHost = b.management_ip, secretArn = b.ontap_secret_arn, svm = b.svm_name, paramPrefix = b.param_prefix },
+      b.file_system_id != "" ? { fsxId = b.file_system_id } : {},
+    )
+  })
+  tags = local.tags
+}

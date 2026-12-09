@@ -63,6 +63,8 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform -chdir=${{ matrix.dir }} init -backend=false -input=false
       - run: terraform -chdir=${{ matrix.dir }} validate
+      # terraform test with mock providers (no AWS credentials); only directories that have tests/ (#125)
+      - run: if [ -d "${{ matrix.dir }}/tests" ]; then terraform -chdir=${{ matrix.dir }} test; fi
 
   scrub:
     runs-on: ubuntu-latest

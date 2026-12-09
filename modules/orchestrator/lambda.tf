@@ -34,11 +34,15 @@ resource "aws_lambda_function" "orchestrator" {
   }
 
   environment {
-    variables = {
-      ONTAP_HOST                  = var.fsxn_management_ip
-      ONTAP_SECRET_ARN            = var.ontap_secret_arn
+    # #125: the single form names its one file system here; the registry form names the registry parameter instead.
+    variables = merge(local.registry_mode ? tomap({
+      BACKENDS_PARAM = local.backends_param
+      }) : tomap({
+      ONTAP_HOST       = var.fsxn_management_ip
+      ONTAP_SECRET_ARN = var.ontap_secret_arn
+      SVM_NAME         = var.svm_name
+      }), {
       ONTAP_VERIFY_TLS            = tostring(var.ontap_verify_tls)
-      SVM_NAME                    = var.svm_name
       PARAM_PREFIX                = local.param_prefix
       QOS_POLICY_NAME             = "drs_drill_qos"
       QOS_MAX_IOPS                = tostring(var.drill_qos_max_iops)
@@ -56,23 +60,32 @@ resource "aws_lambda_function" "orchestrator" {
       ENABLE_LAB_ACTIONS          = tostring(var.enable_lab_actions)
       # same name as aws_ssm_document.early_trigger (referencing it would be a cycle); empty turns #150 off
       EARLY_TRIGGER_DOCUMENT = var.enable_early_trigger ? "${var.name_prefix}-EarlyTrigger" : ""
-    }
+    })
   }
 
-  # The status page discovers deployments by these tags (read-only; see docs/status-page.md).
+  # The status page discovers deployments by these tags (read-only; see docs/status-page.md). #125: with
+  # file_systems they describe the first file system ("default" first); drs-fsxn:registry names the full list.
   tags = merge(local.tags, {
     "drs-fsxn:backend"        = var.name_prefix
-    "drs-fsxn:fsx-id"         = var.fsxn_file_system_id
-    "drs-fsxn:svm"            = var.svm_name
-    "drs-fsxn:param-prefix"   = local.param_prefix
+    "drs-fsxn:fsx-id"         = local.first_backend.file_system_id
+    "drs-fsxn:svm"            = local.first_backend.svm_name
+    "drs-fsxn:param-prefix"   = local.first_backend.param_prefix
     "drs-fsxn:automation-doc" = "${var.name_prefix}-AttachLuns" # same name as aws_ssm_document.attach_luns (referencing it would be a cycle)
-    "drs-fsxn:ontap-host"     = var.status_ontap_host != "" ? var.status_ontap_host : var.fsxn_management_ip
+    "drs-fsxn:ontap-host"     = local.first_backend.status_ontap_host
     # what this deployment's hosts must be launched with: the readiness checks compare against it
     "drs-fsxn:isolated-sg"      = aws_security_group.isolated.id
     "drs-fsxn:recovery-profile" = "${var.name_prefix}-recovery"          # same name as aws_iam_instance_profile.recovery
     "drs-fsxn:post-launch-doc"  = "${var.name_prefix}-PostLaunchTrigger" # same name as aws_ssm_document.post_launch_trigger
     "drs-fsxn:dr-subnet"        = var.dr_subnet_id
-  }, var.status_ontap_secret_arn != "" ? { "drs-fsxn:status-secret-arn" = var.status_ontap_secret_arn } : {})
+    }, local.first_backend.status_ontap_secret_arn != "" ? { "drs-fsxn:status-secret-arn" = local.first_backend.status_ontap_secret_arn } : {},
+  local.registry_mode ? { "drs-fsxn:registry" = local.backends_param } : {})
+
+  lifecycle {
+    precondition {
+      condition     = length(local.input_errors) == 0
+      error_message = join("; ", local.input_errors)
+    }
+  }
 
   depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.lambda_vpc]
 }
