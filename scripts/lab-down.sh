@@ -90,7 +90,8 @@ print_plan() {
   echo "orchestrator Lambda:  ${DRS_FSXN_FN:-(terraform output orchestrator_function)}"
   echo "SSM prefix:           ${DRS_FSXN_PREFIX:-(terraform output param_prefix)}"
   echo "consistency group:    $CG"
-  echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
+  echo "other lab sources:    (terraform output sources); same steps a, b, h as the lab source, and step c for" \
+    "cg_<host> (none in the one-volume layout, #196)"
   ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]}" \
     "(same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
   echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda);" \
@@ -239,7 +240,17 @@ LOCK_TS_JQ='def epoch:
     - (if $m.z == "Z" then 0
        else (($m.z[1:3] | tonumber) * 3600 + ($m.z[-2:] | tonumber) * 60) * (if $m.z[0:1] == "+" then 1 else -1 end)
        end);'
-lock_stop() { echo "lab-down: $*; nothing was changed" >&2; exit 3; }
+# STEP0_CHANGED: what release_ladder already changed, so a stop after it does not claim that nothing was (#222).
+STEP0_CHANGED=()
+lock_stop() {
+  if ((${#STEP0_CHANGED[@]})); then
+    echo "lab-down: $*; already done: $(IFS=';'; echo "${STEP0_CHANGED[*]}" | sed 's/;/; /g'); nothing else was" \
+      "changed" >&2
+  else
+    echo "lab-down: $*; nothing was changed" >&2
+  fi
+  exit 3
+}
 # latest_lock <function> <error-file>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file
 # system; returns 1 when the check failed (the reason is in <error-file>) and 2 when a lock could not be read.
 latest_lock() {
@@ -311,12 +322,17 @@ release_ladder() {
     aws_try aws events disable-rule --name "$rule"
     if [[ $ARC -eq 0 ]]; then
       ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
+      STEP0_CHANGED+=("ladder-check rule $rule disabled")
     else
+      # #222 (#202 review): the ladder is still released below (the locks must run out), so the rule that keeps
+      # running reports the detached ladder as drift.
       skipped "0) ladder-check rule $rule not disabled ($AERR);" \
-        "an anomaly could extend a lock by up to lock_max_hours"
+        "an anomaly could extend a lock by up to lock_max_hours, and once the ladder is detached each hourly" \
+        "ladder_check sends a LADDER DRIFT alert for every lab host until terraform destroy removes the Lambda"
     fi
     if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
+      STEP0_CHANGED+=("snapshot ladder detached by $f")
     else
       $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $f failed; --ignore-lock-check"; continue; }
       lock_stop "lab_release_ladder on $f failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300));" \
@@ -490,17 +506,24 @@ elif ! rt_vols; then
 elif [[ -z "$RT_ALL" ]]; then
   ok "c2) no scratch volumes drsfsxn_rt_*"
 else
+  RT_REFUSED=" "   # scratch volumes whose delete was refused: they never go away by waiting (#222 M6)
   for v in $RT_LIVE; do
     aws_try aws fsx delete-volume --volume-id "$v" --ontap-configuration SkipFinalBackup=true
-    step_result "c2) scratch volume" c2 "delete-volume $v (drsfsxn_rt_*, left by backup-restore-test.sh)" || true
+    step_result "c2) scratch volume" c2 "delete-volume $v (drsfsxn_rt_*, left by backup-restore-test.sh)" \
+      || RT_REFUSED+="$v "
   done
-  # Wait (at most LAB_DOWN_POLLS polls) until every scratch volume, deleting ones included, is gone.
+  # rt_waiting: true while a scratch volume whose delete was accepted (or that was deleting already) is still there
+  rt_waiting() { local v; for v in $RT_ALL; do [[ "$RT_REFUSED" == *" $v "* ]] || return 0; done; return 1; }
+  # Wait (at most LAB_DOWN_POLLS polls) until those are gone.
+  rt_vols || true
   n=0
-  while rt_vols && [[ -n "$RT_ALL" ]] && (( n < ${LAB_DOWN_POLLS:-30} )); do
+  while [[ $ARC -eq 0 ]] && rt_waiting && (( n < ${LAB_DOWN_POLLS:-30} )); do
     n=$((n + 1))
     sleep "${LAB_DOWN_SLEEP:-10}"
+    rt_vols || true
   done
   RT_WHY="a locked snapshot on one blocks its delete until the lock runs out"
+  [[ "$RT_REFUSED" == " " ]] || RT_WHY="delete refused for$RT_REFUSED(see above); $RT_WHY"
   [[ $ARC -eq 0 && -z "$RT_ALL" ]] || failed "c2) scratch volumes still present: $(echo $RT_ALL) ($RT_WHY)" c2
 fi
 
@@ -557,6 +580,19 @@ sg_cleanup() {
 sg_cleanup
 
 # f) terraform destroy
+# #222 M5: an AWS Backup job still running on a lab volume can make destroy fail on that volume; name it first.
+if $CAN_AWS && [[ -n "$FSX_IDS" ]]; then
+  aws_try aws backup list-backup-jobs --by-state RUNNING --output json
+  if [[ $ARC -eq 0 ]]; then
+    bjobs="$(jq -r --arg ids "$(paste -sd' ' <<<"$FSX_IDS")" '($ids | split(" ")) as $fs
+      | [.BackupJobs[]? | select(.ResourceArn as $r | any($fs[]; . as $f | $r | contains("/" + $f + "/")))
+         | "\(.BackupJobId) (\(.ResourceArn | split("/") | last))"] | join(", ")' <<<"$AOUT" 2>/dev/null || true)"
+    [[ -z "$bjobs" ]] || skipped "f) AWS Backup job(s) still running on lab volumes: $bjobs; terraform destroy can" \
+      "fail on those volumes until the jobs end (aws backup stop-backup-job --backup-job-id <id>)"
+  else
+    skipped "f) could not list running AWS Backup jobs ($AERR); a running one can make terraform destroy fail"
+  fi
+fi
 err="$(mktemp)"; trc=0
 STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>"$err")" || trc=$?
 if [[ $trc -ne 0 ]] && ! grep -Eiq 'No state file' "$err"; then

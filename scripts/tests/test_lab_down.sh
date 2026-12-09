@@ -356,4 +356,35 @@ reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l]' <<<"$FULL")"; run lab-down.sh 
 [[ $RC -eq 3 ]] && ! grep -q 'disable-rule' "$LOG" && ok "lock without --wait-locks: rule left enabled (nothing changed)" || bad "rule on stop"
 reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p] | .no_rule=true' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q 'skipped: 0) ladder-check rule' "$T/out" && ok "no ladder-check rule (older deployment): noted, teardown goes on" || bad "no rule (rc=$RC)"
+
+# #222: a stop after the release must not claim that nothing was changed
+reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$p,$l]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 3 ]] && grep -q 'lab_release_ladder' "$LOG" && ! grep -q 'nothing was changed' "$T/out" \
+  && grep -q 'ladder.*detached' "$T/out" && ! grep -qE "$MUT" "$LOG" \
+  && ok "lock found after the release: the stop says the ladder was detached" || bad "stop after release (rc=$RC)"
+# #222 (#202 review): the ladder is still released when the rule cannot be disabled; say what that causes
+reset "$(jq -c --arg p "$PAST" '.snap_locks=[$p] | .errors={"events disable-rule":"AccessDeniedException"}' <<<"$FULL")"
+run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'lab_release_ladder' "$LOG" && grep -q 'LADDER DRIFT' "$T/out" \
+  && ok "rule not disabled: the drift alerts it causes are named" || bad "disable-rule failure note (rc=$RC)"
+
+# #222 M6: c2 does not keep polling a scratch volume whose delete was refused
+RT='[["fsvol-0bbbbbbbbbbbbbbb1","drsfsxn_rt_1","vu-rt"]]'
+reset "$(jq -c --argjson r "$RT" '.restored=$r | .errors={"fsx delete-volume":"BadRequest) locked"}' <<<"$FULL")"
+EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q 'FAILED: .*scratch' "$T/out" && [[ $(grep -c '^fsx describe-volumes' "$LOG") -le 2 ]] \
+  && ok "refused scratch delete: reported, not polled (M6)" || bad "c2 polling ($(grep -c '^fsx describe-volumes' "$LOG") describes, rc=$RC)"
+reset "$(jq -c --argjson r "$RT" '.restored=$r' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'delete-volume --volume-id fsvol-0bbbbbbbbbbbbbbb1' "$LOG" \
+  && ok "accepted scratch delete: waited until gone" || bad "c2 accepted delete (rc=$RC)"
+
+# #222 M5: AWS Backup jobs still running on the lab file systems are reported before terraform destroy
+JOB='[{"BackupJobId":"bj-1","State":"RUNNING","ResourceArn":"arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0aaaaaaaaaaaaaaa1"},
+      {"BackupJobId":"bj-2","State":"RUNNING","ResourceArn":"arn:aws:fsx:us-east-1:123456789012:volume/fs-0dddddddddddddddd/fsvol-0ddddddddddddddd1"}]'
+reset "$(jq -c --argjson j "$JOB" '.backup_jobs=$j' <<<"$FULL")"; run lab-down.sh --yes
+b=$(line_of '^backup list-backup-jobs'); f=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$b" && -n "$f" ]] && grep -q 'AWS Backup job.*bj-1' "$T/out" && ! grep -q 'bj-2' "$T/out" && (( b < f )) \
+  && ok "running backup job on a lab volume reported before destroy (M5)" || bad "backup jobs (rc=$RC b=$b f=$f)"
+reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q 'AWS Backup job' "$T/out" && ok "no running backup job: nothing reported" || bad "no backup jobs (rc=$RC)"
 exit $fail

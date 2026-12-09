@@ -67,6 +67,25 @@ PROD="$(volume_json "$VOL_ID")"; [[ -n "$PROD" ]] || die "volume $VOL_ID not fou
 NAME="$(jq -r '.Name' <<<"$PROD")" ARN="$(jq -r '.ResourceARN' <<<"$PROD")"
 PROD_UUID="$(jq -r '.OntapConfiguration.UUID' <<<"$PROD")"
 [[ "$NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "unexpected volume name '$NAME'"
+
+# #222 M2: the LUNs are read, and the result recorded, through the orchestrator deployment of the volume's own file
+# system. A lab with several file systems lists them in the Terraform output host_backends.
+VOL_FS="$(jq -r '.FileSystemId // ""' <<<"$PROD")"
+if [[ -n "$VOL_FS" && -z "${DRS_FSXN_FN:-}" ]]; then
+  backend="$( { [[ -d "$TF_DIR" ]] && tf_out_json host_backends 2>/dev/null; } || true)"
+  backend="$(jq -c --arg f "$VOL_FS" 'select(type == "object") | [.[] | select(.fsx_file_system_id == $f)] | first
+    // empty' <<<"${backend:-null}" 2>/dev/null || true)"
+  if [[ -n "$backend" ]]; then
+    FN="$(jq -r '.function' <<<"$backend")"
+    [[ -n "${DRS_FSXN_PREFIX:-}" ]] || PREFIX="$(jq -r '.param_prefix' <<<"$backend")"
+    log "$VOL_ID is on file system $VOL_FS (orchestrator $FN, prefix $PREFIX)"
+  else
+    primary="$(tf_out_opt fsx_file_system_id)"
+    [[ -z "$primary" || "$primary" == null || "$primary" == "$VOL_FS" ]] \
+      || die "$VOL_ID is on file system $VOL_FS, but orchestrator $FN manages $primary and no other deployment" \
+        "here manages $VOL_FS; set DRS_FSXN_FN and DRS_FSXN_PREFIX to that file system's deployment"
+  fi
+fi
 RP="" RESULT=fail REASON="" SECONDS_TAKEN=0 STARTED="$(date -u +%s)"
 
 RECORDED=false SCRATCH_ID="" SCRATCH_OK=false DELETED=false ERR_LINE=""
@@ -116,7 +135,8 @@ log "restoring $RP"
 SCRATCH="drsfsxn_rt_$(date -u +%s)"
 # #197: the returned metadata also holds FileSystemId, Lifecycle, VolumeId and VolumeType, which start-restore-job
 # refuses ("unknown keys"); keep only the keys it accepts. OntapConfiguration is a JSON string: the scratch volume
-# gets its own junction path inside it.
+# gets its own junction path inside it. The list is fixed on purpose (#222): a key AWS adds later is dropped, and if
+# start-restore-job then requires it, the run fails with its error and records a fail; add the key here then.
 META="$(aws backup get-recovery-point-restore-metadata --backup-vault-name "$VAULT" --recovery-point-arn "$RP" \
   --output json \
   | jq -c --arg n "$SCRATCH" '.RestoreMetadata
@@ -153,11 +173,19 @@ if [[ "$status" != COMPLETED ]]; then
 fi
 
 SCRATCH_ID="$(jq -r '.CreatedResourceArn // ""' <<<"$job")"; SCRATCH_ID="${SCRATCH_ID##*/}"
-RESTORED="$( [[ "$SCRATCH_ID" =~ ^fsvol-[0-9a-f]{17}$ ]] && volume_json "$SCRATCH_ID" || true)"
-if [[ "$(jq -r '.Name // ""' <<<"$RESTORED")" != drsfsxn_rt_* ]]; then
-  REASON="restored resource '$SCRATCH_ID' is not a drsfsxn_rt_* volume; not deleting it, check it by hand"; finish
+if [[ ! "$SCRATCH_ID" =~ ^fsvol-[0-9a-f]{17}$ ]]; then
+  REASON="restore job $JOB names no FSx volume ('$SCRATCH_ID'); check it by hand"; finish
 fi
-SCRATCH="$(jq -r '.Name' <<<"$RESTORED")" SCRATCH_OK=true
+if ! RESTORED="$(volume_json "$SCRATCH_ID")" || [[ -z "$RESTORED" ]]; then
+  REASON="could not describe the restored volume $SCRATCH_ID; not deleting it, check it by hand"
+  REASON+=" (it should be $SCRATCH)"; finish
+fi
+# #222 M3: only the exact name this run asked for, never another run's drsfsxn_rt_* volume.
+got="$(jq -r '.Name // ""' <<<"$RESTORED")"
+if [[ "$got" != "$SCRATCH" ]]; then
+  REASON="restored volume $SCRATCH_ID is named '$got', not $SCRATCH; not deleting it, check it by hand"; finish
+fi
+SCRATCH_OK=true
 
 # pass: the restored volume has the same LUNs (paths inside the volume and sizes) as production, and at least one.
 if want="$(luns_of "$PROD_UUID")" && got="$(luns_of "$(jq -r '.OntapConfiguration.UUID' <<<"$RESTORED")")"; then

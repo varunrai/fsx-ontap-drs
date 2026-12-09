@@ -77,7 +77,9 @@ def preflight_facts(st, p):
             raise AssertionError("preflight_facts must only GET")
         post = patch = delete = records = _no
 
-    return gather(FakeOntap(), p.get("svm") or st.get("configured_svm", "svm_cfg"), p["iqn"], p.get("consistencyGroup") or None)
+    svm = p.get("svm") or st.get("configured_svm", "svm_cfg")
+    facts = gather(FakeOntap(), svm, p["iqn"], p.get("consistencyGroup") or None)
+    return facts if st.get("facts_without_svm") else {**facts, "svm": svm}  # #222: as the handler answers
 
 
 def main(argv):
@@ -95,6 +97,12 @@ def main(argv):
     once = st.get("errors_once", {})  # "svc op" -> error for the next call only
     if not err and once.get(f"{svc} {op}"):
         err = once.pop(f"{svc} {op}")
+    after = st.get("errors_after", {})  # "svc op" -> n: the first n calls succeed, later ones fail
+    if not err and f"{svc} {op}" in after:
+        if after[f"{svc} {op}"] > 0:
+            after[f"{svc} {op}"] -= 1
+        else:
+            err = "InternalServerError"
     if err:
         print(f"An error occurred ({err})", file=sys.stderr)
         rc = 254
@@ -109,31 +117,40 @@ def main(argv):
         arn = "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/"
         vols = [("fsvol-0aaaaaaaaaaaaaaa1", "app01_data", "vu-1"), ("fsvol-0aaaaaaaaaaaaaaa2", "app01_log", "vu-2"),
                 ("fsvol-0aaaaaaaaaaaaaaa9", "other_data", "vu-9")] + [tuple(r) for r in st.get("restored", [])]
+        # #222: the same volume name in another SVM of the file system
+        other_svm = [("fsvol-0aaaaaaaaaaaaaaa8", "app01_data", "vu-8")] if st.get("other_svm_volume") else []
         vols = [v for v in vols if v[0] not in st.get("deleted_vols", [])]
         out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
-                          "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": "svm-0aaaaaaaaaaaaaaaa"},
+                          "FileSystemId": st.get("vol_fs", {}).get(i, "fs-0aaaaaaaaaaaaaaaa"),
+                          "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": svm},
                           "Tags": [{"Key": "drs-fsxn:protect", "Value": "true"}] if i in tagged else []}
-                         for i, n, u in vols]})
+                         for vs, svm in ((vols, "svm-0aaaaaaaaaaaaaaaa"), (other_svm, "svm-0bbbbbbbbbbbbbbbb"))
+                         for i, n, u in vs]})
+    elif (svc, op) == ("fsx", "describe-storage-virtual-machines"):
+        out({"StorageVirtualMachines": st.get("svms", [
+            {"StorageVirtualMachineId": "svm-0aaaaaaaaaaaaaaaa", "Name": "svm_cfg", "FileSystemId": "fs-0aaaaaaaaaaaaaaaa"},
+            {"StorageVirtualMachineId": "svm-0bbbbbbbbbbbbbbbb", "Name": "svm_other", "FileSystemId": "fs-0aaaaaaaaaaaaaaaa"}])})
     elif (svc, op) == ("fsx", "delete-volume"):
         st.setdefault("deleted_vols", []).append(opt(a, "--volume-id"))
         out({"VolumeId": opt(a, "--volume-id"), "Lifecycle": "DELETING"})
-    elif (svc, op) in (("backup", "list-recovery-points-by-resource"), ("backup", "list-recovery-points-by-backup-vault")):
+    elif (svc, op) == ("backup", "list-recovery-points-by-backup-vault"):
+        vol = "arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0aaaaaaaaaaaaaaa"
+        rp = "arn:aws:backup:us-east-1:123456789012:recovery-point:"
         rps = st.get("recovery_points", [
-            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-old", "Status": "COMPLETED",
+            {"RecoveryPointArn": rp + "rp-old", "Status": "COMPLETED", "ResourceArn": vol + "1",
              "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T00:00:00Z"},
-            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-new", "Status": "COMPLETED",
+            {"RecoveryPointArn": rp + "rp-new", "Status": "COMPLETED", "ResourceArn": vol + "1",
              "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T06:00:00Z"},
-            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-other", "Status": "COMPLETED",
+            {"RecoveryPointArn": rp + "rp-other", "Status": "COMPLETED", "ResourceArn": vol + "1",
              "BackupVaultName": "someone-elses", "CreationDate": "2026-12-08T09:00:00Z"},
-            {"RecoveryPointArn": "arn:aws:backup:us-east-1:123456789012:recovery-point:rp-running", "Status": "RUNNING",
-             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T08:00:00Z"}])
-        if op == "list-recovery-points-by-resource":
-            # #197, as seen in the lab for FSx: this call does not return BackupVaultName
-            out({"RecoveryPoints": [{k: v for k, v in r.items() if k != "BackupVaultName"} for r in rps]})
-        else:
-            vault, res = opt(a, "--backup-vault-name"), opt(a, "--by-resource-arn")
-            out({"RecoveryPoints": [r for r in rps if r["BackupVaultName"] == vault
-                                    and (res is None or r.get("ResourceArn", res) == res)]})
+            {"RecoveryPointArn": rp + "rp-running", "Status": "RUNNING", "ResourceArn": vol + "1",
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T08:00:00Z"},
+            # #222: a newer point of another volume in the same vault; the --by-resource-arn filter must drop it
+            {"RecoveryPointArn": rp + "rp-othervol", "Status": "COMPLETED", "ResourceArn": vol + "2",
+             "BackupVaultName": "lab-vault", "CreationDate": "2026-12-08T10:00:00Z"}])
+        vault, res = opt(a, "--backup-vault-name"), opt(a, "--by-resource-arn")
+        out({"RecoveryPoints": [r for r in rps if r["BackupVaultName"] == vault
+                                and (res is None or r["ResourceArn"] == res)]})
     elif (svc, op) == ("backup", "get-recovery-point-restore-metadata"):
         # #197: the keys AWS Backup returns for an FSx for ONTAP volume (lab run 8)
         out({"RestoreMetadata": {"FileSystemId": "fs-0aaaaaaaaaaaaaaaa", "Lifecycle": "CREATED", "Name": "app01_data",
@@ -409,6 +426,9 @@ def main(argv):
         with open(a[-1], "w") as f:
             json.dump(r, f)
         out({"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200})
+    elif (svc, op) == ("backup", "list-backup-jobs"):
+        state = opt(a, "--by-state")
+        out({"BackupJobs": [j for j in st.get("backup_jobs", []) if state is None or j["State"] == state]})
     elif (svc, op) == ("events", "disable-rule"):
         if st.get("no_rule"):
             print("An error occurred (ResourceNotFoundException) when calling the DisableRule operation", file=sys.stderr)

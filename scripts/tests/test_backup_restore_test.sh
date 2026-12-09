@@ -41,6 +41,33 @@ EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
 reset "$(jq -c '.restored_name="app01_data"' <<<"$FULL")"
 EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
 [[ $RC -eq 1 ]] && ! grep -q '^fsx delete-volume' "$LOG" && ok "restored volume not named drsfsxn_rt_*: never deleted" || bad "name guard (rc=$RC)"
+# #222 M3: only the exact scratch name this run asked for, not any drsfsxn_rt_* (another run's scratch volume)
+reset "$(jq -c '.restored_name="drsfsxn_rt_1"' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 1 ]] && ! grep -q '^fsx delete-volume' "$LOG" && jq -e '.reason | test("drsfsxn_rt_1")' <<<"$(param)" >/dev/null \
+  && ok "restored volume with another scratch name: never deleted (M3)" || bad "exact name guard (rc=$RC p=$(param))"
+# #222 M3: a failed describe of the restored volume says so, not "not a drsfsxn_rt_* volume"
+reset "$(jq -c '.restored_name="x" | .errors_after={"fsx describe-volumes":1}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 1 ]] && ! grep -q '^fsx delete-volume' "$LOG" && jq -e '.reason | test("could not describe")' <<<"$(param)" >/dev/null \
+  && ok "describe of the restored volume fails: the reason says so (M3)" || bad "describe failure reason (rc=$RC p=$(param))"
+# #222 W: the newest point of another volume in the vault is never picked
+reset "$FULL"; EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ "$(jq -r .recoveryPoint <<<"$(param)")" == *rp-new ]] && ok "a newer point of another volume is skipped" \
+  || bad "other volume's point $(param)"
+
+# #222 M2: a volume on another lab file system uses that file system's Lambda and prefix
+HB='{"APP02":{"function":"drs-fsxn-b-orchestrator","param_prefix":"/drs-fsxn-b","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
+reset "$(jq -c '.vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0bbbbbbbbbbbbbbbb"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0 FAKE_TF_HOST_BACKENDS=$HB" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 0 ]] && grep -q '^lambda invoke --function-name drs-fsxn-b-orchestrator' "$LOG" \
+  && ! grep -q '^lambda invoke --function-name drs-fsxn-orchestrator ' "$LOG" \
+  && grep -q '^ssm put-parameter --name /drs-fsxn-b/backup/app01_data' "$LOG" \
+  && ok "second file system: its own Lambda and prefix (M2)" || bad "second fs backend (rc=$RC)"
+reset "$(jq -c '.vol_fs={"fsvol-0aaaaaaaaaaaaaaa1":"fs-0cccccccccccccccc"}' <<<"$FULL")"
+EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
+[[ $RC -eq 1 ]] && ! grep -q 'start-restore-job' "$LOG" && grep -q 'fs-0cccccccccccccccc' "$T/out" \
+  && ok "a file system no deployment here manages: refused before any restore (M2)" || bad "unknown fs (rc=$RC)"
 
 reset "$(jq -c '.recovery_points=[]' <<<"$FULL")"
 EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
