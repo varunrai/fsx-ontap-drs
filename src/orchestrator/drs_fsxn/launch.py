@@ -1,4 +1,23 @@
-"""Steps around the guest attach: early trigger, network opening, session gate, containment, finalize."""
+"""Steps around the guest attach: early trigger, network opening, session gate, containment, finalize.
+
+Order for one DRS launch (each step is a Lambda action, see handler.py):
+  early_trigger    The instance is running: start the attach Automation now instead of waiting for DRS (#150).
+  prepare          (workflows.py) Decide drill or recovery; build drill clones, or fence and rotate the IQN.
+  open_network     The guest has switched to its assigned IQN: only now allow iSCSI.
+  verify_sessions  After the guest logs in: only the assigned IQN may be logged in, else contain the instance.
+  finalize         Containment check (also after a failure), mark a passed drill verified-good, notify.
+
+Every instance boots in the isolated security group, which has no iSCSI access. "Contain" or "isolate" means putting
+it back there.
+
+Codes used below:
+  #150  Early trigger: start the attach when the instance reaches `running`, about 6 minutes before DRS would.
+  #180  Locked restore points: a passed drill marks the snapshot it cloned as verified-good.
+  G-01  The DR instance must never log in to production LUNs: isolated SG, unique IQN, session gate.
+  G-11  Drill identity conflicts (hostname, AD, DNS): the drill network allows iSCSI only.
+  L-17  Lab incident: drills logged in to production as the production IQN; hence the session gate.
+  B-22  Only DRS recovery instances are ever isolated, never an instance an Automation was started for by mistake.
+"""
 
 import json
 
@@ -6,14 +25,17 @@ from . import logic
 from .logic import DRILL, NOOP, RECOVERY, FailClosed
 
 
+# Tags that mark an instance DRS launched, or one the orchestrator already tagged with its protected host.
 DRS_MANAGED_TAG, DRS_MANAGED_VALUE = "AWSElasticDisasterRecoveryManaged", "drs.amazonaws.com"
 HOST_TAG = "drs-fsxn:host"
 
 
 def _security_group_ids(instance):
     """Every security group id on the instance, from its interfaces and the instance itself."""
-    ids = {g.get("GroupId") for n in instance.get("NetworkInterfaces") or [] for g in n.get("Groups") or []}
-    ids |= {g.get("GroupId") for g in instance.get("SecurityGroups") or []}
+    ids = {group.get("GroupId")
+           for interface in instance.get("NetworkInterfaces") or []
+           for group in interface.get("Groups") or []}
+    ids |= {group.get("GroupId") for group in instance.get("SecurityGroups") or []}
     return sorted(i for i in ids if i)
 
 
@@ -26,34 +48,43 @@ class LaunchMixin:
         for DRS to register the instance and for its SSM agent, then runs the same PostLaunchTrigger document, whose
         isolated-SG guard and per-instance marker make the later DRS run wait for this one instead of repeating it.
         """
-        doc = self.cfg.early_trigger_document
-        if not doc:
+        document = self.cfg.early_trigger_document
+        if not document:
             return {"instanceId": instance_id, "started": False, "reason": "early trigger disabled"}
-        inst = self.aws.instance(instance_id)
-        if not inst:
+        instance = self.aws.instance(instance_id)
+        if not instance:
             return {"instanceId": instance_id, "started": False, "reason": "instance not found"}
-        groups = _security_group_ids(inst)
+
+        # A DRS launch boots in the isolated security group(s) and nothing else.
+        groups = _security_group_ids(instance)
         if not groups or not self.cfg.isolated_sg_ids or set(groups) != set(self.cfg.isolated_sg_ids):
             return {"instanceId": instance_id, "started": False, "reason": "not in the isolated security group only"}
-        tags = {t.get("Key"): t.get("Value") for t in inst.get("Tags", []) or []}
+
+        # ...and carries the DRS tag or our host tag.
+        tags = {tag.get("Key"): tag.get("Value") for tag in instance.get("Tags", []) or []}
         if tags.get(DRS_MANAGED_TAG) != DRS_MANAGED_VALUE and not tags.get(HOST_TAG):
             return {"instanceId": instance_id, "started": False, "reason": "not a DRS launch of a protected host"}
-        execution = self.aws.start_automation(doc, {"InstanceId": [instance_id]})
+
+        execution = self.aws.start_automation(document, {"InstanceId": [instance_id]})
         self._note(f"#150: early trigger {execution} started for {instance_id}")
         return {"instanceId": instance_id, "started": True, "executionId": execution}
 
     def open_network(self, instance_id, mode_override="auto"):
-        """Allow iSCSI only after prepare + guest IQN change. Mode is re-derived, never trusted from input."""
-        mode, _, ri = self._detect(instance_id, mode_override)
+        """Allow iSCSI only after prepare and the guest's IQN change (G-01/G-11).
+
+        The mode is detected again from DRS, never taken from the input, and the instance must have been prepared:
+        a drill needs its drill igroup, a recovery needs the host record to name this instance.
+        """
+        mode, _, recovery_instance = self._detect(instance_id, mode_override)
         if mode == NOOP:
             return {"mode": NOOP}
-        host, rec, _ = self._host_of(ri)
+        _, record, _ = self._host_of(recovery_instance)
         if mode == DRILL:
             if not self.ontap.igroup(self.cfg.svm, logic.drill_tag(instance_id)):
                 raise FailClosed("drill not prepared for this instance")
             groups = self.cfg.drill_sg_ids
         else:
-            if rec.get("instanceId") != instance_id:
+            if record.get("instanceId") != instance_id:
                 raise FailClosed("recovery not prepared for this instance")
             groups = self.cfg.recovery_sg_ids
         if not groups:
@@ -63,27 +94,32 @@ class LaunchMixin:
         return {"mode": mode, "securityGroups": groups}
 
     def verify_sessions(self, instance_id, mode_override="auto"):
-        """Gate between guest login and disk attach (L-17): only the assigned IQN may be logged in."""
-        mode, _, ri = self._detect(instance_id, mode_override)
+        """Gate between guest login and disk attach (L-17): only the assigned IQN may be logged in.
+
+        A session as any other IQN isolates the instance, sends an alert and fails the run. No session at all also
+        fails the run (the guest did not log in), without isolating.
+        """
+        mode, _, recovery_instance = self._detect(instance_id, mode_override)
         if mode == NOOP:
             return {"mode": NOOP}
-        host, _, _ = self._host_of(ri)
+        host, _, _ = self._host_of(recovery_instance)
         expected = self._expected_iqn(mode, host, instance_id)
         try:
-            ok = self._instance_sessions(instance_id, expected)
+            sessions = self._instance_sessions(instance_id, expected)
         except FailClosed as e:
             self._isolate(instance_id, str(e))
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN CONTAINED {instance_id}", str(e))
             raise
-        if not ok:
+        if not sessions:
             raise FailClosed(f"{instance_id} has no iSCSI session as {expected}")
-        return {"mode": mode, "sessions": len(ok), "iqn": expected}
+        return {"mode": mode, "sessions": len(sessions), "iqn": expected}
 
     def _contain_after_failure(self, instance_id):
         """Failure path: never leave a failed drill with iSCSI access; check recoveries for wrong IQNs.
 
-        Only DRS recovery instances are ever isolated (B-22): an Automation started by mistake for any
-        other instance, e.g. a production server, must not swap that instance's security groups.
+        Only DRS recovery instances are ever isolated (B-22): an Automation started by mistake for any other
+        instance, such as a production server, must not swap that instance's security groups.
+        Returns what was done, for the notification.
         """
         try:
             known = self.aws.recovery_instance(instance_id) is not None
@@ -91,16 +127,18 @@ class LaunchMixin:
             known = True
         if not known:
             return "none: not a DRS recovery instance (left untouched)"
+
         try:
-            mode, _, ri = self._detect(instance_id)
-        except Exception as e:  # cannot classify -> isolate (fail closed)
+            mode, _, recovery_instance = self._detect(instance_id)
+        except Exception as e:  # cannot classify: isolate (fail closed)
             self._isolate(instance_id, f"mode unknown after failure: {e}")
             return "isolated (mode unknown)"
         if mode == DRILL:
             self._isolate(instance_id, "drill failed")
             return "isolated (drill)"
         if mode == RECOVERY:
-            host, _, _ = self._host_of(ri)
+            # A failed recovery is isolated only when a session uses an IQN other than its assigned one.
+            host, _, _ = self._host_of(recovery_instance)
             try:
                 self._assert_no_unexpected_sessions(instance_id, self._expected_iqn(mode, host, instance_id))
             except FailClosed as e:
@@ -109,17 +147,26 @@ class LaunchMixin:
         return "no containment needed"
 
     def finalize(self, instance_id, mode, hostname, status="Success", detail=""):
-        """Containment: any session with an unexpected IQN re-isolates the instance."""
+        """Last step of every run, also after a failure: containment, the verified-good mark, one notification.
+
+        Raises FailClosed when the instance had to be contained after a run that reported success.
+        """
+        # 1. Containment.
         if status != "Success":
             detail = f"{detail}; containment: {self._contain_after_failure(instance_id)}"
         elif mode in (DRILL, RECOVERY):
+            # Any session with an unexpected IQN re-isolates the instance (G-01).
             try:
                 self._assert_no_unexpected_sessions(instance_id, self._expected_iqn(mode, hostname, instance_id))
             except FailClosed as e:
                 self._isolate(instance_id, str(e))
                 status, detail = "Contained", f"{e}; instance re-isolated"
+
+        # 2. A drill that passed marks the snapshot it cloned as verified-good (#180).
         if status == "Success" and mode == DRILL:
             self._mark_verified_or_alert(instance_id, hostname)
+
+        # 3. One notification with the outcome.
         subject = f"DRS-FSxN {mode} {status}: {hostname} {instance_id}"
         self.aws.notify(self.cfg.sns_topic, subject, json.dumps(
             {"instanceId": instance_id, "mode": mode, "host": hostname, "status": status, "detail": detail}))
