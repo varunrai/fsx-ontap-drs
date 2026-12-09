@@ -227,10 +227,19 @@ class LadderDriftLogicTests(unittest.TestCase):
         self._one("locking off", vol=self._vol(snapshot_locking_enabled=False))
 
     def test_stalled_ladder(self):
-        self._one("newest locked", snaps=self._snaps(age_hours=3))
+        self._one("no ladder snapshot within 2 h", snaps=self._snaps(age_hours=3))
 
     def test_no_locked_snapshot_is_a_stall(self):
-        self._one("newest locked", snaps=[])
+        self._one("no ladder snapshot within 2 h", snaps=[])
+
+    def test_retention_shorter_than_the_interval_is_not_a_stall(self):
+        # #202 review: daily:7:12 leaves no locked snapshot for half of each day; the ladder still runs.
+        baseline = [{"schedule": "daily", "count": 7, "retentionHours": 12}]
+        policy = self._policy(schedule={"name": "daily"}, count=7, retention_period="PT12H")
+        created = self.NOW - logic.timedelta(hours=13)
+        snaps = [{"name": "drsfsxn_daily.x", "create_time": logic.iso_utc(created),
+                  "snaplock_expiry_time": logic.iso_utc(created + logic.timedelta(hours=12))}]
+        self.assertEqual(self._problems(policy=policy, baseline=baseline, snaps=snaps), [])
 
     def test_five_minute_ladder_has_a_one_hour_floor(self):
         baseline = [{"schedule": "5min", "count": 12, "retentionHours": 1}]
@@ -1934,8 +1943,8 @@ class LadderDriftTests(unittest.TestCase):
     GIB = 1024 ** 3
     HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
 
-    def _orch(self, ladder=True, rec_extra=None):
-        orch, ontap, aws = build(drill=False, rec_extra=rec_extra)
+    def _orch(self, ladder=True, rec_extra=None, locked=True):
+        orch, ontap, aws = build(drill=False, rec_extra=rec_extra, locked=locked)
         if ladder:
             orch.ensure_ladder("APP01", self.HOURLY)
         ontap.vols["app01_data"]["space"] = {"size": 100 * self.GIB, "snapshot": {"used": 10 * self.GIB}}
@@ -2042,6 +2051,17 @@ class LadderDriftTests(unittest.TestCase):
         out = orch.ladder_check()
         self.assertNotIn("ladderDrift", rec_of(aws))
         self.assertEqual([e.get("host") for e in out["errors"]], ["APP01"])
+
+    def test_a_stalled_ladder_alerts_once_over_several_hours(self):
+        # #202 review: the stall text must not carry the growing age, or every hourly run looks like a new drift.
+        orch, ontap, aws = self._orch(locked=False)  # only the onboarding snapshot, taken now on the test clock
+        ontap.vols["app01_data"]["snapshot_policy"] = {"name": "none"}  # detached: no new snapshots
+        for _ in range(3):
+            orch.sleep(3 * 3600)
+            orch.ladder_check()
+        problems = rec_of(aws)["ladderDrift"]["problems"]
+        self.assertTrue(any("within 2 h" in p for p in problems), problems)
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 1)
 
     def test_hosts_on_latest_are_skipped(self):
         orch, ontap, aws = self._orch(ladder=False, rec_extra={"snapshotSelection": "latest"})

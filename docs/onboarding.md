@@ -190,7 +190,7 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
 - The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
 - **The ladder is watched.** Onboarding stores what the host asked for as its `ladder` baseline. Every hour the
   Lambda checks that the shared policy still covers it, that the volume still uses the policy with locking on, and
-  that new locked snapshots keep coming. If someone shortens a retention, lowers a count, disables or detaches the
+  that new ladder snapshots keep coming. If someone shortens a retention, lowers a count, disables or detaches the
   policy, you get `DRS-FSxN LADDER DRIFT <host>` and the status page shows "Locked snapshots" as critical. Fix it by
   re-running this script with the same `--ladder`: it lengthens the policy again and never shortens a lock
   ([drift check](architecture.md#drift-check-202)). How the ladder works as a whole:

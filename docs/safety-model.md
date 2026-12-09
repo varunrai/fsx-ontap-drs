@@ -97,7 +97,7 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   - **`lab-down.sh` disables the hourly rule** before it waits out the locks, so an anomaly cannot extend one
     during the teardown.
 - **Ladder drift** ([#202](https://github.com/varunrai/fsx-ontap-drs/issues/202)). The same hourly run compares the
-  policy, the volume and its newest locked snapshot with the host's `ladder` baseline
+  policy, the volume and its newest ladder snapshot with the host's `ladder` baseline
   ([checks](./architecture.md#drift-check-202)). Drift is recorded in `ladderDrift` and alerted once until it changes
   or is gone. It never repairs, freezes or blocks anything: existing locks are untouched. A failed read leaves
   `ladderDrift` as it was (no false clear).

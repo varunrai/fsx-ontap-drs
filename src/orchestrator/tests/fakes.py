@@ -165,7 +165,8 @@ class FakeOntap:
 
     def create_snapshot(self, volume_uuid, name, comment=""):
         self.calls.append(("create_snapshot", volume_uuid, name))
-        self.snaps[volume_uuid].append({"uuid": _uuid(), "name": name, "create_time": "2026-11-14T00:00:00Z",
+        # Created now on the test clock, as ONTAP would (#202 review: a far-future time hid the stall check).
+        self.snaps[volume_uuid].append({"uuid": _uuid(), "name": name, "create_time": self.lock_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
                                         "comment": comment})
 
     def purge_recovery_queue(self, svm, volume_glob):

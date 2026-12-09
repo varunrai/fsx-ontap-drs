@@ -256,10 +256,13 @@ compares, for every host with locked restore points, the ladder with the host's 
 - every baseline schedule is still in it, with a count and a retention at least the baseline's;
 - no copy locks longer than `lock_max_hours` (a lock longer than the cap would make the environment undeletable);
 - the volume still uses the policy and still has locking on;
-- the newest locked ladder snapshot is no older than twice the shortest baseline interval, and at least one hour.
+- the ladder still takes snapshots: the newest ladder snapshot, locked or not, is no older than twice the shortest
+  baseline interval, and at least one hour (a retention shorter than its interval, such as `daily:7:12`, leaves
+  hours without a running lock while the ladder works, so that alone is not a stall).
 
-A host onboarded before #202 has no baseline; its first check takes the policy as it is then, marks the baseline
-`assumed` and does not alert. Drift is recorded as `ladderDrift = {since, problems}` with one alert,
+A host onboarded before #202 has no baseline; its first check takes the policy as it is then and marks the baseline
+`assumed`. The policy is then not judged against itself, but the volume, locking and stall checks still run, so a
+detached or stalled ladder alerts on that first check. Drift is recorded as `ladderDrift = {since, problems}` with one alert,
 `DRS-FSxN LADDER DRIFT <host>`, when it appears or its problems change, and one `DRS-FSxN ladder restored <host>` when
 it is gone. The fix is to find out who changed the ladder and re-run onboarding with the host's `--ladder` (the alert
 and the status page give the command). Nothing is repaired automatically, nothing is frozen and drills are not

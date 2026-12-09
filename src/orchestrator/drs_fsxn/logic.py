@@ -352,17 +352,16 @@ def ladder_drift_problems(policy, baseline, volume, snapshots, now, lock_max_hou
     if volume.get("snapshot_locking_enabled") is not True:
         problems.append(f"volume {vol}: snapshot locking off")
 
+    # Is the ladder still taking snapshots? Judged on the newest ladder snapshot whether or not its lock still runs:
+    # a retention shorter than the interval (daily:7:12) leaves hours with no running lock while the ladder works.
+    # The text carries no age, so the same stall stays the same problem from one hourly run to the next.
     intervals = [SCHEDULE_HOURS[w["schedule"]] for w in baseline or [] if w.get("schedule") in SCHEDULE_HOURS]
     if intervals:
         limit = max(2 * min(intervals), LADDER_STALL_FLOOR_HOURS)
         created = [parse_iso(sn["create_time"]) for sn in snapshots or []
-                   if sn.get("name", "").startswith(LADDER_PREFIX) and is_locked(sn, now) and sn.get("create_time")]
-        if not created:
-            problems.append(f"volume {vol}: newest locked ladder snapshot missing, limit {limit:g} h")
-        else:
-            age = (now - max(created)).total_seconds() / 3600
-            if age > limit:
-                problems.append(f"volume {vol}: newest locked ladder snapshot {age:.1f} h old, limit {limit:g} h")
+                   if sn.get("name", "").startswith(LADDER_PREFIX) and sn.get("create_time")]
+        if not created or (now - max(created)).total_seconds() / 3600 > limit:
+            problems.append(f"volume {vol}: no ladder snapshot within {limit:g} h")
     return problems
 
 
