@@ -77,8 +77,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   samples each protected volume's snapshot space (`<prefix>/ladder/<volume>`). Growth of `ANOMALY_GROWTH_PCT`
   (default 20) percent of the volume per hour or more, the pattern of a ransomware rewrite, sets
   `anomaly = {since, volume, signal, pct}` on the host record, where `since` is the previous sample. It then extends
-  the `lastVerifiedGood` lock by `VERIFIED_LOCK_HOURS` (capped) and sends `DRS-FSxN ANOMALY <host>`. While it is
-  set, drills and the verified mark only use snapshots taken before `since`, and the status page shows the host as
+  the lock of the newest verified point taken before `since` by `VERIFIED_LOCK_HOURS` (capped): `lastVerifiedGood`,
+  or an older entry of `verifiedHistory` when `lastVerifiedGood` is not older than `since`. Then it sends
+  `DRS-FSxN ANOMALY <host>`. While it is set, drills and the verified mark only use snapshots taken strictly before
+  `since`, and the status page shows the host as
   drift. A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
   reason, kept in `anomalyHistory`).
   - **This is the "pause" of #180.** Snapshots and backups never overwrite an older point, so nothing is copied over
@@ -90,7 +92,8 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
     compares nor moves the sample.
   - **An error never loses a hit.** The anomaly is written before the freeze. A freeze that fails stays
     `frozen: false` and is retried every hour, and only once it succeeds. A hit whose host record could not be
-    written is kept as `pending` in the volume's sample and raised again on the next run.
+    written is kept as `pending` in the volume's sample and raised again on the next run. Once it is recorded, the
+    pending hit is dropped from the sample, so it never comes back after `clear_anomaly`.
   - **Writers of the host record re-read it just before writing and change only their own keys**, so a drill
     finishing or a recovery at the same moment cannot undo an anomaly. A verified mark is refused if an anomaly
     appeared while the drill finished.

@@ -124,7 +124,8 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
    Nothing is marked for a failed or contained drill, a `latest` drill snapshot (not locked), or a snapshot not
    older than a recorded anomaly. A drill of an older snapshot (`matchDrsPit`) adds it to `verifiedHistory` and
    extends its lock, but `lastVerifiedGood` stays the newer point. A marking error sends an SNS alert and never
-   fails the drill.
+   fails the drill. The drill's `finalize` notification carries `verifiedGood` (the snapshot and its `lockUntil`),
+   or `verifiedGood: null` with `verifiedGoodNotMarked`, the reason nothing was marked.
 
 ### Recovery and failback (`prepare`)
 
@@ -224,7 +225,8 @@ volume for what the workload rewrites in the longest retention ([R-F4](validatio
 2. **Every schedule tick** ONTAP takes a snapshot and locks it. It removes the oldest snapshots beyond a copy's
    `count`, but never one whose lock is still running, so keep `count` × interval close to the retention.
 3. **Drills** clone a locked snapshot by default (`snapshotSelection`): `newestLocked`, or `matchDrsPit` (the newest
-   locked snapshot at or before the DRS point in time). The clone gets policy `none` and locking off at once, so
+   locked snapshot at or before the DRS point in time). With an anomaly recorded, only snapshots taken strictly
+   before its `since` count. The clone gets policy `none` and locking off at once, so
    it never takes locked snapshots of its own ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)).
 4. **A passed drill** marks the snapshot it cloned as `lastVerifiedGood` and extends its lock to
    `verified_lock_hours`. The daily `sweep` alerts when a host has no verified point, when its lock is ending, or
@@ -265,7 +267,10 @@ A host onboarded before #202 has no baseline; its first check takes the policy a
 detached or stalled ladder alerts on that first check. Drift is recorded as `ladderDrift = {since, problems}` with one alert,
 `DRS-FSxN LADDER DRIFT <host>`, when it appears or its problems change, and one `DRS-FSxN ladder restored <host>` when
 it is gone. The fix is to find out who changed the ladder and re-run onboarding with the host's `--ladder` (the alert
-and the status page give the command). Nothing is repaired automatically, nothing is frozen and drills are not
+and the status page give the command). A copy over `lock_max_hours` or with an unreadable retention must first be
+shortened or fixed on ONTAP, because onboarding refuses it, and a host whose LUNs span volumes must first move them
+into one volume or go to `snapshotSelection=latest`; the alert says so. A host switched to `latest` loses its
+`ladderDrift`. Nothing is repaired automatically, nothing is frozen and drills are not
 blocked: drift means new restore points are weaker, not that data is damaged. A read that fails is a run error
 ("ladder check needs attention"), never a drift and never a clear.
 
