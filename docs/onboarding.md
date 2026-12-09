@@ -293,8 +293,11 @@ secret ARNs, never the secrets), for that file system's host-record prefix and F
   default `fsx_file_system_id` never selects one.
 - With several file systems and no name, the script stops before it changes anything and lists the names. It never
   falls back to `default` on its own.
-- With one file system, or a deployment without `file_systems`, nothing changes: no name is needed or sent.
-- `drs-test.sh inspect <instance>` and `terminate` need no name: the Lambda finds the instance's file system itself.
+- With one file system, or a deployment without `file_systems`, no name is needed or sent. The scripts still read
+  `<param_prefix>/backends` to find that out (a missing parameter means one file system), so an operator whose IAM is
+  scoped per parameter needs `ssm:GetParameter` on it in every deployment; an access error stops the script.
+- `drs-test.sh inspect <instance>` and `terminate` never send a name, also when one is set: the Lambda finds the
+  instance's file system itself.
 
 ## Environment overrides
 

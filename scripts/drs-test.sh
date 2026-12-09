@@ -66,10 +66,14 @@ case "${1:-}" in
     [[ "${CONFIRM:-}" == "yes" ]] || die "real recovery modifies production igroups; set CONFIRM=yes"
     start_launch --no-is-drill ;;
   inspect)
-    # With an instance the Lambda finds its file system itself; without one it needs the file system's name.
-    [[ -n "${2:-}" ]] || resolve_backend
-    invoke_lambda "$(with_backend "$(jq -cn --arg i "${2:-}" \
-      'if $i == "" then {action:"inspect"} else {action:"inspect",instanceId:$i} end')")" | jq . ;;
+    # With an instance the Lambda finds its file system itself, and a name would override that (a stale
+    # DRS_FSXN_BACKEND would read another file system), so none is sent; without one it needs the file system's name.
+    if [[ -n "${2:-}" ]]; then
+      invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq .
+    else
+      resolve_backend
+      invoke_lambda "$(with_backend '{"action":"inspect"}')" | jq .
+    fi ;;
   verify)
     [[ -n "${2:-}" ]] || die "instance id required"
     log "security groups: $(aws ec2 describe-instances --instance-ids "$2" \
@@ -96,8 +100,8 @@ case "${1:-}" in
     aws drs terminate-recovery-instances --recovery-instance-ids "$2" >/dev/null
     log "terminating $2; waiting for teardown via EventBridge"
     for i in $(seq 1 40); do
-      left="$(invoke_lambda "$(with_backend "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')")" \
-        | jq '.drillVolumes | length')"
+      # by instance, never with a name: the Lambda finds the drill's file system (see inspect above)
+      left="$(invoke_lambda "$(jq -cn --arg i "$2" '{action:"inspect",instanceId:$i}')" | jq '.drillVolumes | length')"
       if [[ "$left" == "0" ]]; then
         # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal: a failed
         # disconnect or delete is logged and the script still ends with exit 0 (#221).

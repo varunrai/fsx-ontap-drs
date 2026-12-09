@@ -434,6 +434,16 @@ EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend sec
 [[ $RC -eq 0 ]] && grep -q '^ssm get-parameter --name /drs-fsxn-secondary/host/APP01 ' "$LOG" \
   && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
   && ok "drs-test.sh --backend secondary settings: its prefix and name" || bad "drs-test settings backend (rc=$RC)"
+# review #125 phase 3: a name left in the environment must never override the Lambda's routing by instance (a wrong
+# name would make terminate's inspect read another file system, see no clones and report success)
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_FSXN_BACKEND=secondary" run drs-test.sh inspect i-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"}' "$LOG" && ! grep -q '"backend"' "$LOG" \
+  && ok "drs-test.sh inspect <instance> with DRS_FSXN_BACKEND set: no backend sent" || bad "inspect instance with env backend (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
+EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_FSXN_BACKEND=secondary" run drs-test.sh terminate i-0bbbbbbbbbbbbbbbb
+grep -q 'lambda invoke .*"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"' "$LOG" && ! grep -q '"backend"' "$LOG" \
+  && ok "drs-test.sh terminate with DRS_FSXN_BACKEND set: its inspect sends no backend" || bad "terminate with env backend (rc=$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend 'Bad Name' inspect
 [[ $RC -ne 0 ]] && ! grep -q '^lambda invoke' "$LOG" && ok "drs-test.sh invalid --backend: refused" || bad "drs-test bad backend (rc=$RC)"
 
