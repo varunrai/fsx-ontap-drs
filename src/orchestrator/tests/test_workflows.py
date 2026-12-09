@@ -189,6 +189,13 @@ class LadderTests(unittest.TestCase):
         first = ontap.snaps[ontap.vols["app01_data"]["uuid"]][-1]
         self.assertEqual(logic.lock_expiry(first), orch._now() + logic.timedelta(hours=30))
 
+    def test_first_snapshot_missing_after_create_fails_closed(self):
+        # #215: the snapshot just taken cannot be found: a clear FailClosed naming it and the volume, not StopIteration
+        orch, ontap, _ = build(locked=False)
+        ontap.create_snapshot = lambda volume_uuid, name, comment="": None
+        with self.assertRaisesRegex(FailClosed, r"drsfsxn_onboard_\d+ .*app01_data"):
+            orch.ensure_ladder("APP01", self.HOURLY)
+
     def test_ensure_ladder_refuses_retention_over_cap_before_any_write(self):
         orch, ontap, _ = build(locked=False)
         orch.cfg.lock_max_hours = 3
