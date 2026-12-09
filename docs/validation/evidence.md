@@ -2,7 +2,8 @@
 
 What was tested, what it found and what closed it. The solution was validated in a lab (two AWS accounts: drills,
 a real recovery including a network partition with the old source still running, failback, iSCSI path loss and FSxN
-HA failover) and again after the refactor (2026-11, the live runs listed in section 5). Every gap and bug found is fixed and has a
+HA failover), again after the refactor (2026-11, the live runs listed in section 5) and for the locked restore
+points and the AWS Backup copy (2026-12, section 6). Every gap and bug found is fixed and has a
 regression test. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
 each safety control is in [safety-model.md](../safety-model.md) and [architecture.md](../architecture.md).
 
@@ -29,7 +30,7 @@ unit-tested only.
 | <a id="g-09"></a>G-09 | Multi-volume crash consistency | Consistency-group snapshot, fail closed without one ([T-10](#t-10)) | |
 | <a id="g-10"></a>G-10 | Windows disk state and drive letters | Online and writable, letters restored ([T-11](#t-11)) | |
 | <a id="g-11"></a>G-11 | Drill identity conflicts (hostname, AD, DNS) | Isolated, iSCSI-only SG, DNS registration off ([T-12](#t-12)) | [#82](https://github.com/varunrai/fsx-ontap-drs/issues/82) |
-| <a id="g-12"></a>G-12 | DRS point in time vs ONTAP snapshot | `snapshotSelection=matchDrsPit`, single-volume hosts (unit) | [#80](https://github.com/varunrai/fsx-ontap-drs/issues/80) |
+| <a id="g-12"></a>G-12 | DRS point in time vs ONTAP snapshot | `snapshotSelection=matchDrsPit`, single-volume hosts (lab, [R-05](#r-05)) | Multi-volume hosts use `latest` ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)) |
 | <a id="g-13"></a>G-13 | ONTAP credential handling | Secret readable only by the Lambda ([T-14](#t-14)) | [#24](https://github.com/varunrai/fsx-ontap-drs/issues/24), [#83](https://github.com/varunrai/fsx-ontap-drs/issues/83) |
 | <a id="g-14"></a>G-14 | Orphaned clones and snapshots | Teardown on termination plus a daily sweep ([T-15](#t-15)) | |
 | <a id="g-15"></a>G-15 | FSxN capacity used by clones | Thin clones ([T-16](#t-16)) | Monitor SSD and snapshot space |
@@ -69,7 +70,7 @@ Lab: ap-southeast-1, two accounts, 2026-11-14/15. ✅ passed in the lab, 🧪 un
 | <a id="t-10"></a>T-10 | Multi-volume consistency | ✅ both clones end at the same sequence number; without a consistency group the drill fails closed |
 | <a id="t-11"></a>T-11 | Disk state and letters | ✅ |
 | <a id="t-12"></a>T-12 | Isolation and single launch template | ✅ isolated, then drill-iSCSI SG (drill) or production SG (recovery) |
-| <a id="t-13"></a>T-13 | Point-in-time matching | 🧪 needs a single-volume host |
+| <a id="t-13"></a>T-13 | Point-in-time matching | ✅ lab run 9 (2026-12): a `matchDrsPit` drill under an anomaly cloned the newest locked snapshot from before it ([R-05](#r-05)) |
 | <a id="t-14"></a>T-14 | No credentials on guests | ✅ secret absent from 79 SSM records and from guests |
 | <a id="t-15"></a>T-15 | Teardown and sweep | ✅ 6 teardowns, about 40 s each |
 | <a id="t-16"></a>T-16 | Capacity | ✅ a clone grew by exactly what was written |
@@ -184,3 +185,38 @@ Run 3 and 4 details worth keeping:
   needs a temporary security-group rule.
 - Not tested: behaviour during an FSxN failover, the 10 s per-attempt ONTAP timeout on large clusters, other
   FSxN versions, rendering in a browser.
+
+## 6. Locked restore points and the AWS Backup copy (2026-12)
+
+Lab runs 8 and 9 ([#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)) for
+[#180](https://github.com/varunrai/fsx-ontap-drs/issues/180): ap-southeast-1, FSx for ONTAP 9.19.1, one Windows host
+with two LUNs. Run 9 used the one-volume layout ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)), the
+ladder `5min:12:1` (a snapshot every 5 minutes, locked 1 hour), `lock_max_hours = 3`, and AWS Backup with a
+deletable standard vault. Teardown was `lab-down.sh --wait-locks`.
+
+| Test | Covered | Result |
+|------|---------|--------|
+| <a id="r-01"></a>R-01 | Onboarding with the ladder on one volume | Pass: policy attached, locking on, first locked snapshot taken |
+| <a id="r-02"></a>R-02 | Retention floor (test 6), as the ONTAP admin over REST | Pass: deleting a locked snapshot (524481), an earlier expiry (6735178), locking off (524849) and deleting the volume (525058) were all refused. Shortening the policy's retention was accepted for future snapshots only ([R-F3](#r-f3)) |
+| <a id="r-03"></a>R-03 | Drill from the newest locked snapshot and teardown (test 3) | Pass with two bugs, both fixed: [#200](https://github.com/varunrai/fsx-ontap-drs/issues/200) and [#201](https://github.com/varunrai/fsx-ontap-drs/issues/201) ([R-F1](#r-f1), [R-F2](#r-f2)). Teardown never touched the locked parent snapshot |
+| <a id="r-04"></a>R-04 | Ransomware pattern (test 7): 36 GiB random write, then an in-place rewrite of the same 36 GiB | Pass: `ladder_check` measured 32 %/h (threshold 20), set the anomaly, froze the verified point (its lock extended) and published the alert |
+| <a id="r-05"></a>R-05 | `matchDrsPit` drill under the anomaly (test 1c) | Pass: the drill cloned the newest locked snapshot from before the anomaly; its disk had no encrypted file while production did. Nothing after the anomaly was marked verified |
+| <a id="r-06"></a>R-06 | Restore from the verified point (test 1) | Pass: `restore-lun.sh` kept an unlocked `pre_restore_*` snapshot and restored both LUNs in 3.9 s (script 47 s); the encrypted file was gone, disks healthy, four sessions; every locked snapshot unchanged. A first attempt was refused for a closing session of the host itself, which counts as foreign; it passed a minute later |
+| <a id="r-07"></a>R-07 | Accidental delete (test 2) | Pass: a deleted file came back with a 3.0 s restore |
+| <a id="r-08"></a>R-08 | Timing (test 8) | In-place restore: host stop to healthy disks 2 min 40 s to 5 min, the ONTAP restore 3 to 4 s; RPO is the ladder interval (5 min). AWS Backup: backup 9 min, restore 8 min 24 s. Drill attach 87 s |
+| <a id="r-09"></a>R-09 | `clear_anomaly` | Pass: the anomaly moved to `anomalyHistory` with the reason |
+| <a id="r-10"></a>R-10 | AWS Backup copy and `backup-restore-test.sh` | Pass (504 s for restore, LUN compare and scratch delete). A restored volume has locking off and only the unlocked backup snapshot: locks do not carry over, so the scratch volume deletes normally |
+| <a id="r-11"></a>R-11 | Teardown with locked snapshots | Pass after one blocker: `lab-down.sh --wait-locks` waited for the last lock (the verified point, extended by the anomaly freeze, within the 3 h cap) and then found none running. The locks never blocked a delete: FSx deleted the lab volume, offline and with every lock expired, within seconds. `terraform destroy` first failed on two deleted clones still in the recovery queue ([R-F6](#r-f6)); after a purge through a temporary host, `lab-down` exited 0, Terraform state was empty and the Region held nothing from the lab |
+
+| ID | Finding | Status |
+|----|---------|--------|
+| <a id="r-f1"></a>R-F1 | An account-wide `AWS-UpdateSSMAgent` State Manager association restarted the new instance's SSM agent 5 s after the trigger claimed the instance. That killed the trigger, and the once-marker it left made every later trigger wait, so the attach never started | Fixed ([#200](https://github.com/varunrai/fsx-ontap-drs/issues/200)): a marker whose owner is gone or hung is taken over, and the attach starts with an SSM idempotency token, so a takeover cannot start a second one. Windows harness and unit tests; live check in [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205) |
+| <a id="r-f2"></a>R-F2 | A drill FlexClone inherits the parent's snapshot policy and locking. It took its own locked snapshot, and teardown could not delete it until that lock ran out. Turning locking off is refused while a lock runs and accepted afterwards; the clone then deleted | Fixed ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)): policy `none` and locking off right after cloning; teardown retries the delete after the same steps and reports a clone it still cannot delete as held. Unit-tested; live check in [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205) |
+| <a id="r-f3"></a>R-F3 | An admin can shorten the policy's retention for future snapshots without any alert; existing locks stay | Open: a policy drift check ([#202](https://github.com/varunrai/fsx-ontap-drs/issues/202)) |
+| <a id="r-f4"></a>R-F4 | Locked snapshots keep rewritten blocks for their whole retention: after the 36 GiB rewrite, snapshot space was 78 GB of a 150 GiB volume | Documented: [sizing note](../onboarding.md#ladder) |
+| <a id="r-f5"></a>R-F5 | ONTAP refuses snapshot locking on a volume in a consistency group (918636, run 8) | By design: one volume per host for locks ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)); multi-volume hosts rely on the AWS Backup copy |
+| <a id="r-f6"></a>R-F6 | After the last lock ran out, FSx refused to delete the lab volume because it "has one or more clones": a drill clone deleted by hand during the R-F2 check, without a recovery-queue purge, was still in the SVM recovery queue (12 h, [L-16](#l-16)). The orchestrator's teardown purges by drill tag; lab-down had no step that did, and once `terraform destroy` starts the Lambda is gone. The second queued clone was a probe clone made by hand. Both were purged from a temporary instance in the lab VPC (SSM endpoints, port forward to the management endpoint), and the destroy then passed | Fixed ([#210](https://github.com/varunrai/fsx-ontap-drs/issues/210)): `lab_cleanup` purges `drl_*` and `drsfsxn_rt_*` entries before destroy. Unit-tested; live check in [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205) |
+
+Not covered (next lab run, [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)): the #200 and #201 fixes
+live, the air-gapped vault copy, a recovery launch on the ladder, deleting a whole LUN and restoring it, and a
+multi-volume host.

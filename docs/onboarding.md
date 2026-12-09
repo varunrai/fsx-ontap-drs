@@ -183,6 +183,10 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   retention must be within the module's `lock_max_hours` (default 840 hours); `ensure_ladder` refuses anything
   longer before it changes anything. Use small values in test environments; the lab uses `5min:12:1` with
   `lock_max_hours = 3`.
+- **Size the volume for the locks.** A locked snapshot keeps every block that was overwritten after it for its whole
+  retention, and nothing can free that space early. In the lab a 36 GiB in-place rewrite left 78 GB of snapshot
+  space on a 150 GiB volume ([R-F4](validation/evidence.md#r-f4)). Allow for the data the workload rewrites within
+  the longest retention, or turn on volume autosize.
 - The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
 - **One volume per host.** ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). A locked ladder therefore needs all of the host's LUNs in one volume,
   outside any consistency group; a volume snapshot is consistent across the LUNs in it. `onboard.sh` refuses the
@@ -261,7 +265,7 @@ module "backup" {
 - The copy to an air-gapped vault (and to a vault in another account) most likely needs the file system encrypted
   with a customer managed KMS key; FSx for ONTAP is not fully managed by AWS Backup. A file system on the AWS
   managed key may fail every copy job. This is still to be confirmed in a lab run
-  ([#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)); check the copy jobs after the first backup.
+  ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)); check the copy jobs after the first backup.
 - Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes` restores the newest
   recovery point to a scratch volume, compares the LUNs and deletes it. Run it monthly: the status page warns after
   30 days. A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).

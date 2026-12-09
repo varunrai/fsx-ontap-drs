@@ -122,8 +122,11 @@ source server with the same `onboard.sh`.
   The record, the findings and what was not covered are in
   [docs/validation/evidence.md](docs/validation/evidence.md#5-post-refactor-re-validation-2026-11).
 - **Locked restore points and the AWS Backup copy ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180))**
-  are unit-tested and shown on the status page (four readiness checks); their lab run is pending
-  ([#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)). They need the host's LUNs in one volume: ONTAP
+  were validated in lab run 9 (2026-12, [#188](https://github.com/varunrai/fsx-ontap-drs/issues/188)): the
+  retention floor, a drill from the newest locked snapshot, the ransomware anomaly check, restores in 3 to 4 s on
+  ONTAP and the AWS Backup restore test. The run found two bugs, both fixed; the record is in
+  [docs/validation/evidence.md](docs/validation/evidence.md#6-locked-restore-points-and-the-aws-backup-copy-2026-12).
+  They need the host's LUNs in one volume: ONTAP
   cannot lock snapshots on consistency-group members, so a multi-volume host relies on the AWS Backup copy
   ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)).
 - **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
