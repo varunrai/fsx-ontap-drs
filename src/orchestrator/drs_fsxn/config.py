@@ -42,6 +42,9 @@ class Config:
     # #125: whether host records that name no backend are this backend's: true for the only backend on its prefix
     # and for "default"; false for a backend sharing its prefix with others (its records must name it).
     claims_unnamed: bool = True
+    # #125 phase 2: the deployment's own SSM prefix (PARAM_PREFIX). Disk reports stay under it whatever backend a
+    # host belongs to: the guest's DiskReport document knows only this prefix. Empty means param_prefix.
+    deployment_prefix: str = ""
 
     @classmethod
     def from_env(cls, env=None):
@@ -50,9 +53,11 @@ class Config:
         def number(key, default):
             return int(env.get(key, str(default)) or default)  # an empty value means the default
 
+        prefix = env.get("PARAM_PREFIX", "/drs-fsxn").rstrip("/")
         return cls(
-            svm=env["SVM_NAME"],
-            param_prefix=env.get("PARAM_PREFIX", "/drs-fsxn").rstrip("/"),
+            svm=env.get("SVM_NAME", ""),  # #125 phase 2: a registry deployment has no single SVM
+            param_prefix=prefix,
+            deployment_prefix=prefix,
             qos_policy=env.get("QOS_POLICY_NAME", ""),
             qos_max_iops=number("QOS_MAX_IOPS", 0),
             qos_max_mbps=number("QOS_MAX_MBPS", 0),
@@ -73,7 +78,7 @@ class Config:
     def for_backend(self, backend, claims_unnamed=True):
         """#125: this configuration for one backend of the registry (its SVM, SSM prefix and name)."""
         return replace(self, svm=backend.svm, param_prefix=backend.param_prefix, backend=backend.name,
-                       claims_unnamed=claims_unnamed)
+                       claims_unnamed=claims_unnamed, deployment_prefix=self.deployment_prefix or self.param_prefix)
 
     def host_param(self, host):
         return f"{self.param_prefix}/host/{host}"
@@ -86,7 +91,7 @@ class Config:
         return f"{self.param_prefix}/ladder/{volume}"
 
     def disk_report_param(self, instance_id):
-        return f"{self.param_prefix}/disks/{instance_id}"
+        return f"{self.deployment_prefix or self.param_prefix}/disks/{instance_id}"
 
 
 def normalize_host(name):

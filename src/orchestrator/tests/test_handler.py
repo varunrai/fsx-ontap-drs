@@ -160,7 +160,7 @@ class BackendTests(unittest.TestCase):
             client.assert_called_once_with("198.51.100.5", "u", "p", verify_tls=False)
 
     def test_build_with_registry(self):
-        env = {"BACKENDS_PARAM": "/drs-fsxn/backends", "SVM_NAME": "svm1", "PARAM_PREFIX": "/drs-fsxn"}
+        env = {"BACKENDS_PARAM": "/drs-fsxn/backends", "PARAM_PREFIX": "/drs-fsxn"}  # phase 2: no SVM_NAME
         reg = {"a": {"ontapHost": "198.51.100.5", "secretArn": "arn:a", "svm": "svm1"},
                "b": {"ontapHost": "198.51.100.6", "secretArn": "arn:b", "svm": "svm2", "paramPrefix": "/drs-fsxn2"}}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(handler, "AwsAdapter") as adapter, \
