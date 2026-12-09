@@ -467,6 +467,29 @@ class AwsCliOntapGetTest(unittest.TestCase):
         self.assertEqual(seen, [("orch-fn", {"action": "ontap_get", "requests": reqs})])
 
 
+class FunctionCliTest(unittest.TestCase):
+    """#125 phase 3: a registry backend's ONTAP reads name it; any other backend sends no "backend"."""
+
+    class Parent:
+        def __init__(self):
+            self.calls = []
+
+        def invoke(self, function, payload):
+            self.calls.append((function, payload))
+            return []
+
+    def test_function_cli_sends_backend(self):
+        parent = self.Parent()
+        collector.FunctionCli(parent, "fa", registry="secondary").ontap_get([{"path": "/x", "params": {}}])
+        self.assertEqual(parent.calls, [("fa", {"action": "ontap_get", "requests": [{"path": "/x", "params": {}}],
+                                                "backend": "secondary"})])
+
+    def test_function_cli_without_registry_sends_none(self):
+        parent = self.Parent()
+        collector.FunctionCli(parent, "fb").ontap_get([])
+        self.assertEqual(parent.calls, [("fb", {"action": "ontap_get", "requests": []})])
+
+
 class FetchRawTest(unittest.TestCase):
     def test_one_failing_source_is_reported_not_fatal(self):
         class Cli:

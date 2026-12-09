@@ -93,16 +93,21 @@ class AwsCli:
 
 
 class FunctionCli:
-    """A view of one AwsCli (shared credentials) bound to another orchestrator function (one per backend)."""
+    """A view of one AwsCli (shared credentials) bound to one backend's orchestrator function. `registry` is the
+    backend's name in that orchestrator's backend registry (#125): its ONTAP reads name it, so one orchestrator
+    serving several file systems reads the right one. None (a deployment of its own) sends no "backend"."""
 
-    def __init__(self, parent, function):
-        self.parent, self.function = parent, function
+    def __init__(self, parent, function, registry=None):
+        self.parent, self.function, self.registry = parent, function, registry
 
     def call(self, service, op, *args):
         return self.parent.call(service, op, *args)
 
     def ontap_get(self, requests):
-        return self.parent.invoke(self.function, {"action": "ontap_get", "requests": requests})
+        payload = {"action": "ontap_get", "requests": requests}
+        if self.registry:
+            payload["backend"] = self.registry
+        return self.parent.invoke(self.function, payload)
 
 
 class TtlCache:

@@ -79,6 +79,8 @@ def build_config(args):
     if args.backends_file:
         with open(args.backends_file) as fh:
             explicit += [normalise_backend(b) for b in json.load(fh)]
+    if not explicit:
+        explicit = registry_backends(tf, cfg)
     if explicit:
         cfg["backends"] = explicit
         missing = [f"backend {b.get('name') or '?'}: {k}" for b in explicit
@@ -93,9 +95,30 @@ def build_config(args):
     return cfg, missing
 
 
+def registry_backends(tf, cfg):
+    """#125: one backend per entry of the Terraform output `backends` (one orchestrator, several file systems),
+    "default" first; [] when it has fewer than two entries (the single-backend keys already describe it).
+    Every entry shares the orchestrator's function, automation document, launch settings and disk-report prefix."""
+    reg = tf.get("backends")
+    if not isinstance(reg, dict) or len(reg) < 2:
+        return []
+    names = sorted(reg, key=lambda n: (n != "default", n))
+    out = []
+    for name in names:
+        b = reg[name] or {}
+        entry = {"name": name, "registryName": name, "function": cfg["function"], "fsxId": b.get("file_system_id"),
+                 "svm": b.get("svm_name"), "paramPrefix": (b.get("param_prefix") or "").rstrip("/"),
+                 "diskPrefix": cfg["paramPrefix"], "automationDoc": cfg["automationDoc"],
+                 "isolatedSg": (cfg["securityGroups"]["isolated"] or [None])[0], "recoveryProfile": cfg.get("recoveryProfile"),
+                 "postLaunchDoc": cfg.get("postLaunchDoc"), "drSubnetId": cfg.get("drSubnetId")}
+        out.append({k: v for k, v in entry.items() if v})
+    return out
+
+
 _BACKEND_FLAG_KEYS = {"name": "name", "function": "function", "fsx-id": "fsxId", "svm": "svm",
                       "prefix": "paramPrefix", "doc": "automationDoc", "isolated-sg": "isolatedSg",
-                      "recovery-profile": "recoveryProfile", "post-launch-doc": "postLaunchDoc", "dr-subnet": "drSubnetId"}
+                      "recovery-profile": "recoveryProfile", "post-launch-doc": "postLaunchDoc", "dr-subnet": "drSubnetId",
+                      "registry": "registryName"}
 
 
 def parse_backend(text):
@@ -131,8 +154,12 @@ class Cache:
     def _cli_for(self, backend):
         name = backend.get("name")
         if name not in self._clis:
-            self._clis[name] = (self.cli if backend.get("function") == self.cfg.get("function")
-                                else collector.FunctionCli(self.cli, backend["function"]))
+            if backend.get("registryName"):  # #125: one orchestrator, several file systems: name the file system
+                self._clis[name] = collector.FunctionCli(self.cli, backend["function"], registry=backend["registryName"])
+            elif backend.get("function") == self.cfg.get("function"):
+                self._clis[name] = self.cli
+            else:
+                self._clis[name] = collector.FunctionCli(self.cli, backend["function"])
         return self._clis[name]
 
     def _readiness_for(self, backend):
@@ -229,7 +256,8 @@ def make_parser():
     p.add_argument("--readiness-ttl", type=int, default=300, help="launch settings cache seconds (default 300)")
     p.add_argument("--backend", action="append",
                    help="another file system's orchestrator deployment: "
-                        "name=N,function=F,fsx-id=fs-..,svm=S,prefix=/P,doc=D (repeatable)")
+                        "name=N,function=F,fsx-id=fs-..,svm=S,prefix=/P,doc=D[,registry=R] (repeatable; "
+                        "registry: its name in that orchestrator's backend registry, #125)")
     p.add_argument("--backends-file", help="JSON list of backends (keys: name, function, fsxId, svm, paramPrefix, "
                                            "automationDoc)")
     p.add_argument("--discover", action="store_true",
