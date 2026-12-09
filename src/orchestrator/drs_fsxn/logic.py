@@ -293,6 +293,78 @@ def hours_duration(hours):
     return f"PT{int(hours)}H"
 
 
+# #202: how often each ONTAP schedule the ladder may use takes a snapshot, in hours.
+SCHEDULE_HOURS = {"5min": 5 / 60, "8hour": 8, "hourly": 1, "daily": 24, "weekly": 168}
+
+# A ladder whose newest locked snapshot is older than twice its shortest interval has stopped; never less than 1 h,
+# because ladder_check runs hourly and a 5-minute ladder would otherwise flap.
+LADDER_STALL_FLOOR_HOURS = 1
+
+
+def ladder_baseline(policy_copies):
+    """#202: the host's ladder as [{"schedule", "count", "retentionHours"}], from ONTAP policy copies."""
+    out = []
+    for copy in policy_copies or []:
+        name = dig(copy, "schedule", "name")
+        if name:
+            out.append({"schedule": name, "count": int(copy.get("count") or 0),
+                        "retentionHours": duration_hours(copy.get("retention_period"))})
+    return out
+
+
+def ladder_drift_problems(policy, baseline, volume, snapshots, now, lock_max_hours):
+    """#202: why the ladder no longer gives the host what it was onboarded with. [] when it still does.
+
+    policy     the shared ONTAP snapshot policy LADDER_POLICY, or None when it is gone
+    baseline   the host's ladder (ladder_baseline shape): every copy must still be there, at least as strong
+    volume     the host's volume with snapshot_policy and snapshot_locking_enabled
+    snapshots  the volume's LADDER_PREFIX* snapshots
+    """
+    problems = []
+    if policy is None:
+        problems.append(f"snapshot policy {LADDER_POLICY} is missing")
+    else:
+        if policy.get("enabled") is False:
+            problems.append(f"snapshot policy {LADDER_POLICY} is disabled")
+        copies = {dig(c, "schedule", "name"): c for c in policy.get("copies") or []}
+        for want in baseline or []:
+            name, copy = want["schedule"], copies.get(want["schedule"])
+            if copy is None:
+                problems.append(f"{name}: missing from {LADDER_POLICY}")
+                continue
+            count = int(copy.get("count") or 0)
+            if count < want["count"]:
+                problems.append(f"{name}: count {count}, baseline {want['count']}")
+            hours = duration_hours(copy.get("retention_period"))
+            if hours is None:
+                problems.append(f"{name}: retention {copy.get('retention_period')!r} unreadable")
+            elif want.get("retentionHours") is not None and hours < want["retentionHours"]:
+                problems.append(f"{name}: retention {hours:g} h, baseline {want['retentionHours']:g} h")
+        for name, copy in copies.items():  # owner rule: no lock may outlive the cap, whichever host asked for it
+            hours = duration_hours(copy.get("retention_period"))
+            if hours is not None and hours > lock_max_hours:
+                problems.append(f"{name}: retention {hours:g} h, longer than lock_max_hours {lock_max_hours:g}")
+
+    vol = volume.get("name")
+    current = dig(volume, "snapshot_policy", "name")
+    if current != LADDER_POLICY:
+        problems.append(f"volume {vol} is not on {LADDER_POLICY} (policy {current or 'none'})")
+    if volume.get("snapshot_locking_enabled") is not True:
+        problems.append(f"volume {vol}: snapshot locking off")
+
+    # Is the ladder still taking snapshots? Judged on the newest ladder snapshot whether or not its lock still runs:
+    # a retention shorter than the interval (daily:7:12) leaves hours with no running lock while the ladder works.
+    # The text carries no age, so the same stall stays the same problem from one hourly run to the next.
+    intervals = [SCHEDULE_HOURS[w["schedule"]] for w in baseline or [] if w.get("schedule") in SCHEDULE_HOURS]
+    if intervals:
+        limit = max(2 * min(intervals), LADDER_STALL_FLOOR_HOURS)
+        created = [parse_iso(sn["create_time"]) for sn in snapshots or []
+                   if sn.get("name", "").startswith(LADDER_PREFIX) and sn.get("create_time")]
+        if not created or (now - max(created)).total_seconds() / 3600 > limit:
+            problems.append(f"volume {vol}: no ladder snapshot within {limit:g} h")
+    return problems
+
+
 def pick_locked_snapshot(snapshots_by_volume, now, not_after=None):
     """#180: newest snapshot name present on every volume and locked on every volume, created at or before
     not_after when given. Drill snapshots (drl_*) never count. None when there is no such restore point.

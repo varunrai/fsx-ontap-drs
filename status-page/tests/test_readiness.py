@@ -533,6 +533,16 @@ class RestorePointChecksTest(unittest.TestCase):
         self.assertEqual(c["status"], "pass")
         self.assertIn("20 min", c["text"])
 
+    def test_ladder_drift_is_critical_with_the_problems_and_the_onboard_fix(self):
+        # #202: ladder_check recorded that the shared policy no longer gives the host its baseline.
+        inp = ready_inputs()
+        inp["record"]["ladderDrift"] = {"since": iso(dt.timedelta(hours=2)),
+                                        "problems": ["hourly: retention 1 h, baseline 24 h"]}
+        c = check(run(inp), "ladder")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("hourly: retention 1 h, baseline 24 h", c["text"])
+        self.assertIn("onboard.sh", c.get("fix") or "")
+
     def test_ladder_older_than_the_stale_limit_warns(self):
         inp = ready_inputs()
         inp["snapshots"]["app01_data"] = [locked_snap("drsfsxn_ladder.2", dt.timedelta(hours=3))]

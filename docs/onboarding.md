@@ -188,6 +188,13 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
   space on a 150 GiB volume ([R-F4](validation/evidence.md#r-f4)). Allow for the data the workload rewrites within
   the longest retention, or turn on volume autosize.
 - The volume's previous snapshot policy is replaced (it is reported in the output). Snapshots it already made stay.
+- **The ladder is watched.** Onboarding stores what the host asked for as its `ladder` baseline. Every hour the
+  Lambda checks that the shared policy still covers it, that the volume still uses the policy with locking on, and
+  that new ladder snapshots keep coming. If someone shortens a retention, lowers a count, disables or detaches the
+  policy, you get `DRS-FSxN LADDER DRIFT <host>` and the status page shows "Locked snapshots" as critical. Fix it by
+  re-running this script with the same `--ladder`: it lengthens the policy again and never shortens a lock
+  ([drift check](architecture.md#drift-check-202)). How the ladder works as a whole:
+  [architecture](architecture.md#locked-restore-points-the-ladder).
 - **One volume per host.** ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). A locked ladder therefore needs all of the host's LUNs in one volume,
   outside any consistency group; a volume snapshot is consistent across the LUNs in it. `onboard.sh` refuses the
   ladder, before it changes anything, when the LUNs span volumes or `--cg` is given, and `ensure_ladder` refuses a

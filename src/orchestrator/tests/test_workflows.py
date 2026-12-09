@@ -165,6 +165,95 @@ class LockedSnapshotSafetyTests(unittest.TestCase):
         self.assertEqual(Config.from_env({"SVM_NAME": "s"}).verified_warn_hours, 48)
         self.assertEqual(Config.from_env({"SVM_NAME": "s", "VERIFIED_WARN_HOURS": "1"}).verified_warn_hours, 1)
 
+class LadderDriftLogicTests(unittest.TestCase):
+    """#202: what counts as a weakened, detached or stalled ladder."""
+    NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+
+    def _policy(self, **copy):
+        c = {"schedule": {"name": "hourly"}, "count": 24, "retention_period": "PT24H", **copy}
+        return {"name": logic.LADDER_POLICY, "enabled": True, "copies": [c]}
+
+    def _vol(self, **kw):
+        return {"name": "app01_data", "snapshot_policy": {"name": logic.LADDER_POLICY},
+                "snapshot_locking_enabled": True, **kw}
+
+    def _snaps(self, age_hours=0.5):
+        created = self.NOW - logic.timedelta(hours=age_hours)
+        return [{"name": "drsfsxn_hourly.x", "create_time": logic.iso_utc(created),
+                 "snaplock_expiry_time": logic.iso_utc(created + logic.timedelta(hours=24))}]
+
+    def _problems(self, policy=None, baseline=None, vol=None, snaps=None, cap=840):
+        return logic.ladder_drift_problems(self._policy() if policy is None else policy,
+                                           self.HOURLY if baseline is None else baseline,
+                                           vol or self._vol(), self._snaps() if snaps is None else snaps,
+                                           self.NOW, cap)
+
+    def _one(self, fragment, **kw):
+        problems = self._problems(**kw)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(fragment, problems[0])
+
+    def test_healthy_ladder_has_no_problem(self):
+        self.assertEqual(self._problems(), [])
+
+    def test_missing_policy(self):
+        problems = logic.ladder_drift_problems(None, self.HOURLY, self._vol(), self._snaps(), self.NOW, 840)
+        self.assertTrue(any("missing" in p for p in problems), problems)
+
+    def test_disabled_policy(self):
+        self._one("disabled", policy={**self._policy(), "enabled": False})
+
+    def test_baseline_schedule_missing(self):
+        self._one("hourly: missing", policy=self._policy(schedule={"name": "daily"}),
+                  baseline=self.HOURLY)
+
+    def test_lowered_count(self):
+        self._one("count 12", policy=self._policy(count=12))
+
+    def test_shortened_retention(self):
+        self._one("retention 1 h", policy=self._policy(retention_period="PT1H"))
+
+    def test_unreadable_retention(self):
+        self._one("unreadable", policy=self._policy(retention_period="P1Y"))
+
+    def test_retention_over_the_cap(self):
+        self._one("longer than", policy=self._policy(retention_period="PT48H"), cap=30)
+
+    def test_volume_detached_from_the_policy(self):
+        self._one("not on", vol=self._vol(snapshot_policy={"name": "none"}))
+
+    def test_locking_off(self):
+        self._one("locking off", vol=self._vol(snapshot_locking_enabled=False))
+
+    def test_stalled_ladder(self):
+        self._one("no ladder snapshot within 2 h", snaps=self._snaps(age_hours=3))
+
+    def test_no_locked_snapshot_is_a_stall(self):
+        self._one("no ladder snapshot within 2 h", snaps=[])
+
+    def test_retention_shorter_than_the_interval_is_not_a_stall(self):
+        # #202 review: daily:7:12 leaves no locked snapshot for half of each day; the ladder still runs.
+        baseline = [{"schedule": "daily", "count": 7, "retentionHours": 12}]
+        policy = self._policy(schedule={"name": "daily"}, count=7, retention_period="PT12H")
+        created = self.NOW - logic.timedelta(hours=13)
+        snaps = [{"name": "drsfsxn_daily.x", "create_time": logic.iso_utc(created),
+                  "snaplock_expiry_time": logic.iso_utc(created + logic.timedelta(hours=12))}]
+        self.assertEqual(self._problems(policy=policy, baseline=baseline, snaps=snaps), [])
+
+    def test_five_minute_ladder_has_a_one_hour_floor(self):
+        baseline = [{"schedule": "5min", "count": 12, "retentionHours": 1}]
+        policy = self._policy(schedule={"name": "5min"}, count=12, retention_period="PT1H")
+        self.assertEqual(self._problems(policy=policy, baseline=baseline, snaps=self._snaps(age_hours=50 / 60)), [])
+
+    def test_baseline_from_policy_copies(self):
+        copies = [{"schedule": {"name": "hourly"}, "count": 24, "retention_period": "PT24H"},
+                  {"schedule": {"name": "daily"}, "count": 7, "retention_period": "P7D"}, {"count": 1}]
+        self.assertEqual(logic.ladder_baseline(copies),
+                         [{"schedule": "hourly", "count": 24, "retentionHours": 24},
+                          {"schedule": "daily", "count": 7, "retentionHours": 168}])
+
+
 class LadderTests(unittest.TestCase):
     """#180: ensure_ladder sets a locked snapshot policy on the host's volumes, never lowering one."""
     HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
@@ -316,6 +405,24 @@ class LadderTests(unittest.TestCase):
         ontap.enable_snapshot_policy = lambda uuid: None
         with self.assertRaisesRegex(FailClosed, "disabled"):
             orch.ensure_ladder("APP01", self.HOURLY)
+
+    def test_ensure_ladder_records_the_baseline(self):
+        # #202: ladder_check compares the policy with what the host was onboarded with.
+        orch, ontap, aws = build(locked=False)
+        orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertEqual(rec_of(aws)["ladder"], {"copies": self.HOURLY, "setAt": logic.iso_utc(orch._now())})
+        daily = [{"schedule": "daily", "count": 7, "retentionHours": 168}]
+        orch.ensure_ladder("APP01", daily)
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], daily)
+
+    def test_a_ladder_that_did_not_take_keeps_the_old_baseline(self):
+        orch, ontap, aws = build(locked=False)
+        orch.ensure_ladder("APP01", self.HOURLY)
+        ontap.policies[logic.LADDER_POLICY]["enabled"] = False
+        ontap.enable_snapshot_policy = lambda uuid: None
+        with self.assertRaises(FailClosed):
+            orch.ensure_ladder("APP01", [{"schedule": "daily", "count": 7, "retentionHours": 168}])
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], self.HOURLY)
 
     def test_ladder_reads_volumes_with_the_locking_fields(self):
         orch, ontap, _ = build(locked=False)
@@ -1831,12 +1938,145 @@ class TeardownTests(unittest.TestCase):
         self.assertTrue(any("needs attention" in subject for subject, _ in aws.notifications))
 
 
+class LadderDriftTests(unittest.TestCase):
+    """#202: ladder_check records a weakened, detached or stalled ladder, alerts once, and clears it with a notice."""
+    GIB = 1024 ** 3
+    HOURLY = [{"schedule": "hourly", "count": 24, "retentionHours": 24}]
+
+    def _orch(self, ladder=True, rec_extra=None, locked=True):
+        orch, ontap, aws = build(drill=False, rec_extra=rec_extra, locked=locked)
+        if ladder:
+            orch.ensure_ladder("APP01", self.HOURLY)
+        ontap.vols["app01_data"]["space"] = {"size": 100 * self.GIB, "snapshot": {"used": 10 * self.GIB}}
+        return orch, ontap, aws
+
+    def _shorten(self, ontap, retention="PT1H"):
+        ontap.policies[logic.LADDER_POLICY]["copies"][0]["retention_period"] = retention
+
+    def _subjects(self, aws, word):
+        return [subject for subject, _ in aws.notifications if word in subject]
+
+    def test_healthy_ladder_is_quiet(self):
+        orch, ontap, aws = self._orch()
+        out = orch.ladder_check()
+        self.assertEqual((out["drift"], out["driftCleared"], out["assumedBaselines"]), ([], [], []))
+        self.assertEqual(aws.notifications, [])
+        self.assertNotIn("ladderDrift", rec_of(aws))
+
+    def test_shortened_retention_is_recorded_and_alerted_once(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        out = orch.ladder_check()
+        drift = rec_of(aws)["ladderDrift"]
+        self.assertEqual(drift["since"], logic.iso_utc(orch._now()))
+        self.assertEqual(drift["problems"], ["hourly: retention 1 h, baseline 24 h"])
+        self.assertEqual([d["host"] for d in out["drift"]], ["APP01"])
+        self.assertEqual(self._subjects(aws, "LADDER DRIFT"), ["DRS-FSxN LADDER DRIFT APP01"])
+        self.assertIn("onboard.sh", aws.notifications[-1][1])
+        self.assertIn("hourly:24:24", aws.notifications[-1][1])
+        orch.sleep(3600)
+        orch.ladder_check()
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 1)
+        self.assertEqual(rec_of(aws)["ladderDrift"]["since"], drift["since"])
+
+    def test_a_changed_drift_alerts_again_and_keeps_since(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        since = rec_of(aws)["ladderDrift"]["since"]
+        orch.sleep(3600)
+        ontap.vols["app01_data"]["snapshot_policy"] = {"name": "none"}
+        orch.ladder_check()
+        drift = rec_of(aws)["ladderDrift"]
+        self.assertEqual(drift["since"], since)
+        self.assertEqual(len(drift["problems"]), 2)
+        self.assertTrue(any("not on" in p for p in drift["problems"]))
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 2)
+
+    def test_repaired_ladder_clears_with_a_notice(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        orch.ensure_ladder("APP01", self.HOURLY)  # the fix: re-run onboarding, which lengthens the policy again
+        out = orch.ladder_check()
+        self.assertNotIn("ladderDrift", rec_of(aws))
+        self.assertEqual(out["driftCleared"], ["APP01"])
+        self.assertEqual(self._subjects(aws, "restored"), ["DRS-FSxN ladder restored APP01"])
+
+    def test_a_record_without_a_baseline_gets_an_assumed_one_without_an_alert(self):
+        orch, ontap, aws = self._orch()
+        rec = rec_of(aws)
+        del rec["ladder"]  # onboarded before #202
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        out = orch.ladder_check()
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], self.HOURLY)
+        self.assertIs(rec_of(aws)["ladder"]["assumed"], True)
+        self.assertEqual(out["assumedBaselines"], ["APP01"])
+        self.assertEqual(aws.notifications, [])
+
+    def test_no_baseline_and_no_policy_is_drift_without_a_baseline(self):
+        orch, ontap, aws = self._orch(ladder=False)
+        orch.ladder_check()
+        problems = rec_of(aws)["ladderDrift"]["problems"]
+        self.assertTrue(any("missing" in p for p in problems), problems)
+        self.assertNotIn("ladder", rec_of(aws))
+
+    def test_a_policy_read_error_neither_records_nor_clears(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        orch.ladder_check()
+        before = rec_of(aws)["ladderDrift"]
+        orch.ensure_ladder("APP01", self.HOURLY)  # repaired, but the next check cannot read the policy
+
+        def broken(svm, name):
+            raise OntapError("HTTP 500")
+        ontap.snapshot_policy = broken
+        out = orch.ladder_check()
+        self.assertEqual(rec_of(aws)["ladderDrift"], before)
+        self.assertEqual(out["driftCleared"], [])
+        self.assertEqual(self._subjects(aws, "restored"), [])
+        self.assertTrue(any("policy" in e for e in out["errors"]))
+        self.assertTrue(self._subjects(aws, "needs attention"))
+
+    def test_a_volume_read_error_is_a_run_error_for_that_host(self):
+        orch, ontap, aws = self._orch()
+        self._shorten(ontap)
+        real = ontap.volume
+
+        def volume(svm, name, fields=None):
+            if fields == orch.DRIFT_FIELDS:
+                raise OntapError("HTTP 500")
+            return real(svm, name, fields)
+        ontap.volume = volume
+        out = orch.ladder_check()
+        self.assertNotIn("ladderDrift", rec_of(aws))
+        self.assertEqual([e.get("host") for e in out["errors"]], ["APP01"])
+
+    def test_a_stalled_ladder_alerts_once_over_several_hours(self):
+        # #202 review: the stall text must not carry the growing age, or every hourly run looks like a new drift.
+        orch, ontap, aws = self._orch(locked=False)  # only the onboarding snapshot, taken now on the test clock
+        ontap.vols["app01_data"]["snapshot_policy"] = {"name": "none"}  # detached: no new snapshots
+        for _ in range(3):
+            orch.sleep(3 * 3600)
+            orch.ladder_check()
+        problems = rec_of(aws)["ladderDrift"]["problems"]
+        self.assertTrue(any("within 2 h" in p for p in problems), problems)
+        self.assertEqual(len(self._subjects(aws, "LADDER DRIFT")), 1)
+
+    def test_hosts_on_latest_are_skipped(self):
+        orch, ontap, aws = self._orch(ladder=False, rec_extra={"snapshotSelection": "latest"})
+        out = orch.ladder_check()
+        self.assertEqual((out["drift"], aws.notifications), ([], []))
+
+
 class AnomalyTests(unittest.TestCase):
     """#180 phase 7: an hourly ladder_check flags fast snapshot growth, freezes the verified point and alerts."""
     GIB = 1024 ** 3
 
     def _orch(self, rec_extra=None, size=100, used=10):
         orch, ontap, aws = build(drill=False, rec_extra=rec_extra)
+        if (rec_extra or {}).get("snapshotSelection") != "latest":
+            orch.ensure_ladder("APP01", LadderTests.HOURLY)  # a real ladder, so the #202 drift check stays quiet
         self._space(ontap, size, used)
         return orch, ontap, aws
 
