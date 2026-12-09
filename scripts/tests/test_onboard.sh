@@ -18,6 +18,7 @@ case "${@: -1}" in
   svm_name) [[ "${FAKE_TF_SVM:-}" == 1 ]] && printf svm1 || exit 1 ;;
   source_instance_id) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf i-0123456789abcdef0 || exit 1 ;;
   source_hostname) [[ "${FAKE_TF_LAB:-}" == 1 ]] && printf APP01 || exit 1 ;;
+  host_backends) [[ -n "${FAKE_TF_HOST_BACKENDS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_HOST_BACKENDS" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -444,6 +445,18 @@ reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"
 EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_FSXN_BACKEND=secondary" run drs-test.sh terminate i-0bbbbbbbbbbbbbbbb
 grep -q 'lambda invoke .*"action":"inspect","instanceId":"i-0bbbbbbbbbbbbbbbb"' "$LOG" && ! grep -q '"backend"' "$LOG" \
   && ok "drs-test.sh terminate with DRS_FSXN_BACKEND set: its inspect sends no backend" || bad "terminate with env backend (rc=$RC)"
+# deferred minor (#125 phase 3): the lab's primary host (no DRS_FSXN_HOST) takes its file system from host_backends,
+# so settings and inspect work in a lab with several file systems without --backend
+HBL='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn"}}'
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="FAKE_TF_LAB=1 FAKE_TF_HOST_BACKENDS=$HBL" run drs-test.sh inspect
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","backend":"default"}' "$LOG" \
+  && ok "drs-test.sh inspect for the lab's primary host: its file system from host_backends" || bad "drs-test primary inspect (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="FAKE_TF_LAB=1 FAKE_TF_HOST_BACKENDS=$HBL" run drs-test.sh settings '{"allowFenceStop":true}'
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"register_source".*"backend":"default"' "$LOG" \
+  && ok "drs-test.sh settings for the lab's primary host: its file system from host_backends" || bad "drs-test primary settings (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="FAKE_TF_LAB=1 FAKE_TF_HOST_BACKENDS=$HBL DRS_FSXN_BACKEND=secondary" run drs-test.sh inspect
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"inspect","backend":"secondary"}' "$LOG" \
+  && ok "drs-test.sh: DRS_FSXN_BACKEND beats the primary host's host_backends" || bad "drs-test primary env backend (rc=$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend 'Bad Name' inspect
 [[ $RC -ne 0 ]] && ! grep -q '^lambda invoke' "$LOG" && ok "drs-test.sh invalid --backend: refused" || bad "drs-test bad backend (rc=$RC)"
 

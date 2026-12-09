@@ -63,6 +63,12 @@ drive "FSX_ID=fs-0bbbbbbbbbbbbbbbb; $RESOLVE" DRS_FSXN_BACKEND=default; expect_d
 drive "$RESOLVE" DRS_FSXN_HOST=APP03 FAKE_TF_HOST_BACKENDS="$HB"; expect "host_backends names the backend" "secondary|/drs-fsxn-secondary|"
 drive "$RESOLVE" DRS_FSXN_HOST=APP03 FAKE_TF_HOST_BACKENDS="$HB" DRS_FSXN_BACKEND=default; expect "DRS_FSXN_BACKEND beats host_backends" "default|/drs-fsxn|"
 
+# deferred minor (#125 phase 3): an FSx id that no entry has is named as such, not as "name one with --backend"
+state "$TWO"
+drive "FSX_ID=fs-0cccccccccccccccc; $RESOLVE"; expect_die "FSX_ID in no entry: says so" "file system fs-0cccccccccccccccc is not in /drs-fsxn/backends"
+[[ "$OUT" != *"several file systems"* && "$OUT" == *"default=fs-0aaaaaaaaaaaaaaaa"* ]] && echo "PASS FSX_ID in no entry: lists each name's file system" \
+  || { echo "FAIL FSX_ID in no entry wording: $OUT"; fail=1; }
+
 state "$ONE"
 drive "$RESOLVE"; expect "one entry, none named" "secondary|/drs-fsxn-secondary|fs-0bbbbbbbbbbbbbbbb"
 

@@ -308,33 +308,34 @@ latest_lock() {
 # exits 3 on a failed check unless --ignore-lock-check. Each Lambda is looked up once, each file system checked.
 lock_check() {
   local t f lf v rc ef err
-  local -A fn_ok=()
+  local -A fn_seen=() fn_bad=()
   lab_targets
   LOCK_UNTIL=0 LOCK_UNVERIFIED=() LOCK_NO_FN=()
   for t in "${TARGETS[@]}"; do
     f="${t%%|*}"; lf="$(target_label "$t")"
     [[ -n "$f" ]] || continue
-    [[ " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " == *" $f "* ]] && { LOCK_UNVERIFIED+=("$lf"); continue; }
-    [[ -n "${fn_ok[$f]:-}" ]] || {
-    aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
-    if [[ $ARC -ne 0 ]]; then
-      if is_notfound; then
-        skipped "0) lock check: Lambda $f does not exist, so the snapshot ladder may still be attached and keep" \
-          "locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP" \
-          "CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any" \
-          "consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
-        LOCK_UNVERIFIED+=("$lf") LOCK_NO_FN+=("$f")
-        continue
+    # Each Lambda is looked up once per check; a failed lookup (skipped with --ignore-lock-check) marks every file
+    # system it serves as not verified without asking again.
+    if [[ -z "${fn_seen[$f]:-}" ]]; then
+      fn_seen["$f"]=1
+      aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
+      if [[ $ARC -ne 0 ]]; then
+        if is_notfound; then
+          skipped "0) lock check: Lambda $f does not exist, so the snapshot ladder may still be attached and keep" \
+            "locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP" \
+            "CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any" \
+            "consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
+          LOCK_NO_FN+=("$f")
+        else
+          $IGNORE_LOCKS || lock_stop "lock check on $f failed ($AERR); pass --ignore-lock-check to go on anyway"
+          skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"
+          fn_bad["$f"]=1
+        fi
       fi
-      if $IGNORE_LOCKS; then
-        skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"
-        LOCK_UNVERIFIED+=("$lf")
-        continue
-      fi
-      lock_stop "lock check on $f failed ($AERR); pass --ignore-lock-check to go on anyway"
     fi
-    fn_ok["$f"]=1
-    }
+    if [[ -n "${fn_bad[$f]:-}" || " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " == *" $f "* ]]; then
+      LOCK_UNVERIFIED+=("$lf"); continue
+    fi
     ef="$(mktemp)"; rc=0; v="$(latest_lock "$t" "$ef")" || rc=$?
     err="$(tr '\n' ' ' <"$ef" | cut -c1-300)"; rm -f "$ef"
     if [[ $rc -ne 0 ]]; then
@@ -357,20 +358,20 @@ release_ladder() {
     [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
     if [[ -z "${rule_done[$f]:-}" ]]; then
     rule_done["$f"]=1
-    # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
-    # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
-    local rule="${f%-orchestrator}-ladder-check"
-    aws_try aws events disable-rule --name "$rule"
-    if [[ $ARC -eq 0 ]]; then
-      ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
-      STEP0_CHANGED+=("ladder-check rule $rule disabled")
-    else
-      # #222 (#202 review): the ladder is still released below (the locks must run out), so the rule that keeps
-      # running reports the detached ladder as drift.
-      skipped "0) ladder-check rule $rule not disabled ($AERR);" \
-        "an anomaly could extend a lock by up to lock_max_hours, and once the ladder is detached each hourly" \
-        "ladder_check sends a LADDER DRIFT alert for every lab host until terraform destroy removes the Lambda"
-    fi
+      # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
+      # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
+      local rule="${f%-orchestrator}-ladder-check"
+      aws_try aws events disable-rule --name "$rule"
+      if [[ $ARC -eq 0 ]]; then
+        ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
+        STEP0_CHANGED+=("ladder-check rule $rule disabled")
+      else
+        # #222 (#202 review): the ladder is still released below (the locks must run out), so the rule that keeps
+        # running reports the detached ladder as drift.
+        skipped "0) ladder-check rule $rule not disabled ($AERR);" \
+          "an anomaly could extend a lock by up to lock_max_hours, and once the ladder is detached each hourly" \
+          "ladder_check sends a LADDER DRIFT alert for every lab host until terraform destroy removes the Lambda"
+      fi
     fi
     if err="$(invoke_target "$t" '{"action":"lab_release_ladder"}' 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $lf: snapshot ladder detached (no new locked snapshots)"

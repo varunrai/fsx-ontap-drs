@@ -92,6 +92,10 @@ resolve_backend() {
   if [[ -z "$BACKEND" && -n "${FSX_ID:-}" ]]; then
     BACKEND="$(jq -r --arg f "$FSX_ID" '[to_entries[] | select(.value.fsxId == $f) | .key]
       | if length == 1 then .[0] else empty end' <<<"$reg")"
+    # An FSx id that selects nothing is the error to name, not the missing --backend (one entry: the check below).
+    [[ -n "$BACKEND" || "$(jq 'length' <<<"$reg")" == 1 ]] \
+      || die "file system $FSX_ID is not in $param ($(jq -r 'to_entries | map("\(.key)=\(.value.fsxId // "?")")
+        | join(", ")' <<<"$reg")); check the FSx id or name the file system with --backend NAME"
   fi
   if [[ -z "$BACKEND" ]]; then
     [[ "$(jq 'length' <<<"$reg")" == 1 ]] \

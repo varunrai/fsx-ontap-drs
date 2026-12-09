@@ -187,6 +187,12 @@ variable "additional_status_ontap" {
     condition     = alltrue([for k in keys(var.additional_status_ontap) : contains(keys(var.additional_file_systems), k)])
     error_message = "additional_status_ontap keys must be names in additional_file_systems."
   }
+  validation {
+    condition = !var.enable_status_page || alltrue([
+      for k in keys(var.additional_file_systems) : try(var.additional_status_ontap[k].secret_arn, "") != ""
+    ])
+    error_message = "enable_status_page needs a read-only ONTAP user on every file system: set additional_status_ontap.<name>.secret_arn for each additional_file_systems name (status_ontap_secret_arn covers the primary)."
+  }
 }
 
 variable "manage_drs_replication_template" {

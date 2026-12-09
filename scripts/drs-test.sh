@@ -27,6 +27,11 @@ elif [[ -n "${DRS_FSXN_HOST:-}" ]]; then   # another lab source: look its instan
   [[ -n "$SRC" ]] \
     || die "no instance for $HOST: set DRS_FSXN_SRC (it is not a lab source in Terraform output sources)"
 else SRC="$(tf_out source_instance_id)"; fi
+# The lab's primary source (no DRS_FSXN_HOST): its file system from host_backends too, as common.sh does for a named
+# host, so inspect and settings need no --backend in a lab with several file systems.
+if [[ -z "$BACKEND" && -z "${DRS_FSXN_HOST:-}" ]]; then
+  BACKEND="$(jq -r '.backend // empty' <<<"$(host_backend "$HOST")" 2>/dev/null || true)"
+fi
 
 # start_launch <--is-drill|--no-is-drill>: start the launch, wait for the job and the post-launch actions,
 # print the recovery instance id.

@@ -257,9 +257,9 @@ run "registry_form" {
   }
   assert {
     condition = output.backends == {
-      default = { param_prefix = "/drs-fsxn", file_system_id = "fs-0aaaaaaaaaaaaaaaa", svm_name = "svm1" }
-      fs2     = { param_prefix = "/drs-fsxn-fs2", file_system_id = "", svm_name = "svm2" }
-      fs3     = { param_prefix = "/legacy-fs3", file_system_id = "", svm_name = "svm3" }
+      default = { param_prefix = "/drs-fsxn", file_system_id = "fs-0aaaaaaaaaaaaaaaa", svm_name = "svm1", security_group_id = "sg-0cccccccccccccccc" }
+      fs2     = { param_prefix = "/drs-fsxn-fs2", file_system_id = "", svm_name = "svm2", security_group_id = "sg-0dddddddddddddddd" }
+      fs3     = { param_prefix = "/legacy-fs3", file_system_id = "", svm_name = "svm3", security_group_id = "sg-0eeeeeeeeeeeeeeee" }
     }
     error_message = "registry form: backends output"
   }
