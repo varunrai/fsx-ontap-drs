@@ -225,7 +225,8 @@ any consistency group), wait out the last lock (at most `lock_max_hours`) and re
 `CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
 terminates the DRS recovery instances of the lab source,
 disconnects and deletes its DRS source server, runs the Lambda `lab_cleanup` (a consistency group would block FSx
-volume deletion), deletes the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`, deletes the DRS default
+volume deletion, and so would a deleted drill clone still in the recovery queue, so it purges `drl_*` and
+`drsfsxn_rt_*` entries, [#210](https://github.com/varunrai/fsx-ontap-drs/issues/210)), deletes the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`, deletes the DRS default
 replication and conversion security groups in the lab VPC (polling while replication network interfaces drain),
 runs `terraform destroy` (on failure it repeats the security-group step and retries once), deletes the EBS
 snapshots DRS made for the lab source, and lists leftovers. Every step tolerates "not found", so it can be rerun.

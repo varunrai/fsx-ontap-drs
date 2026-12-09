@@ -10,7 +10,7 @@ Actions (event["action"]):
   sweep           - scheduled cleanup of drills whose instance is gone (alerts on expired ones)
   register_source - onboarding: create/update the host record after validating its LUNs
   lab_setup       - lab only (ENABLE_LAB_ACTIONS=true): create LUNs, prod igroup, maps and optional consistency group
-  lab_cleanup     - lab only (ENABLE_LAB_ACTIONS=true): delete the consistency group before `terraform destroy`
+  lab_cleanup     - lab only (ENABLE_LAB_ACTIONS=true): delete the consistency group and purge deleted drill clones from the recovery queue before `terraform destroy`
   lab_release_ladder - lab only (ENABLE_LAB_ACTIONS=true): detach the locked snapshot ladder so lab-down can wait
                     out the existing locks (#180)
   inspect         - test helper: iSCSI LIFs/sessions and drill resources

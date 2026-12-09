@@ -2,7 +2,10 @@
 
 Kept out of the production Orchestrator; the handler gates it behind ENABLE_LAB_ACTIONS=true."""
 
-from .logic import LADDER_POLICY
+from .logic import DRILL_PREFIX, LADDER_POLICY
+
+# Deleted volumes the lab must not leave in the SVM recovery queue: drill clones and backup-restore-test scratch volumes.
+LAB_QUEUE_GLOBS = (DRILL_PREFIX + "*", "drsfsxn_rt_*")
 
 
 class LabTools:
@@ -43,8 +46,11 @@ class LabTools:
         return {"released": released}
 
     def lab_cleanup(self, consistency_group):
-        """Lab only, before `terraform destroy`: a consistency group blocks FSx volume deletion."""
-        cg = self.ontap.cg(self.cfg.svm, consistency_group)
+        """Lab only, before `terraform destroy`: a consistency group blocks FSx volume deletion, and so does a
+        deleted clone still in the SVM recovery queue (12 h on FSxN, #210), which counts as a clone of its parent."""
+        svm = self.cfg.svm
+        cg = self.ontap.cg(svm, consistency_group)
         if cg:
             self.ontap.delete_cg(cg["uuid"])
-        return {"deletedConsistencyGroup": bool(cg)}
+        purged = [glob for glob in LAB_QUEUE_GLOBS if self.ontap.purge_recovery_queue(svm, glob)]
+        return {"deletedConsistencyGroup": bool(cg), "purgedRecoveryQueue": purged}

@@ -10,7 +10,7 @@
 #      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
-#   c) Lambda lab_cleanup (a consistency group blocks FSx volume deletion)
+#   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue, blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
 #   d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder (ladder_check samples) and /backup
 #   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
@@ -368,7 +368,7 @@ else
       ARC=0; AERR="$( ( FN="$cfn"; invoke_lambda "$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
       # invoke_lambda dies with ERROR: on failure; success leaves only log noise
       if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
-      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn (a remaining consistency group would block terraform destroy)" || true
+      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn (a remaining consistency group or a queued drill clone would block terraform destroy)" || true
     done
   done
 fi
