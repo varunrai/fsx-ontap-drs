@@ -1,7 +1,9 @@
 """Orchestrator configuration (environment) and host-name normalisation."""
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from .logic import DEFAULT_BACKEND
 
 
 def _ids(value):
@@ -35,6 +37,8 @@ class Config:
     # #180: sweep warns when a verified-good restore point's lock ends within this many hours.
     verified_warn_hours: int = 48
     anomaly_growth_pct: int = 20  # ladder_check: snapshot growth, percent of the volume per hour (#180)
+    # #125: the backend (file system) this orchestrator acts on; host records of other backends are not its own.
+    backend: str = DEFAULT_BACKEND
 
     @classmethod
     def from_env(cls, env=None):
@@ -62,6 +66,10 @@ class Config:
             verified_warn_hours=number("VERIFIED_WARN_HOURS", 48),
             anomaly_growth_pct=number("ANOMALY_GROWTH_PCT", 20),
         )
+
+    def for_backend(self, backend):
+        """#125: this configuration for one backend of the registry (its SVM, SSM prefix and name)."""
+        return replace(self, svm=backend.svm, param_prefix=backend.param_prefix, backend=backend.name)
 
     def host_param(self, host):
         return f"{self.param_prefix}/host/{host}"

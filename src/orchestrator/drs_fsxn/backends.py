@@ -11,7 +11,8 @@ A missing or invalid registry is an error; it never falls back to the environmen
 import re
 from dataclasses import dataclass
 
-DEFAULT = "default"
+from .logic import DEFAULT_BACKEND as DEFAULT
+
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 PREFIX_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 REQUIRED = ("ontapHost", "secretArn", "svm")

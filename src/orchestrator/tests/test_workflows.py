@@ -2521,5 +2521,70 @@ class OntapConnectWaitTests(unittest.TestCase):
         self.assertEqual(calls, ["DELETE"])
 
 
+class BackendOwnershipTests(unittest.TestCase):
+    """#125: one orchestrator per backend; a host record names its backend (absent: "default")."""
+
+    def _set_backend(self, aws, host_param, backend):
+        rec = json.loads(aws.params[host_param])
+        aws.params[host_param] = json.dumps({**rec, "backend": backend})
+
+    def test_prepare_refuses_a_host_of_another_backend(self):
+        orch, ontap, aws = build()
+        self._set_backend(aws, HOST_PARAM, "b")
+        with self.assertRaisesRegex(FailClosed, "backend 'b'.*'default'"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] != "get"])  # nothing written to ONTAP
+
+    def test_host_record_refuses_another_backend(self):
+        orch, _, aws = build()
+        self._set_backend(aws, HOST_PARAM, "b")
+        with self.assertRaisesRegex(FailClosed, "backend 'b'"):
+            orch.restore_luns("app01", confirm_hostname="APP01", dry_run=True)
+
+    def test_a_record_of_this_backend_is_accepted(self):
+        orch, _, aws = build()
+        orch.cfg.backend = "b"
+        self._set_backend(aws, HOST_PARAM, "b")
+        self.assertEqual(orch.prepare(DR)["mode"], logic.DRILL)
+
+    def test_walks_skip_other_backends(self):
+        # Two backends may share a prefix: APP02 belongs to "b" and has no LUNs on this ONTAP.
+        orch, _, aws = build()
+        aws.params["/drs-fsxn/host/APP02"] = json.dumps({"hostname": "APP02", "iqn": "iqn.x:app02",
+                                                         "instanceId": "i-0cccccccccccccccc", "backend": "b"})
+        self.assertNotIn("APP02", json.dumps(orch.ladder_check()))
+        self.assertNotIn("APP02", json.dumps(orch.sweep()))
+        aws.params["/drs-fsxn/host/APP02"] = json.dumps({"hostname": "APP02", "iqn": "iqn.x:app02",
+                                                         "instanceId": "i-0cccccccccccccccc"})
+        self.assertIn("APP02", json.dumps(orch.sweep()))  # the same record on this backend is checked
+
+    def test_register_writes_backend_only_when_not_default(self):
+        orch, _, aws = build()
+        orch.register_source("app01", SRC)
+        self.assertNotIn("backend", json.loads(aws.params[HOST_PARAM]))
+        orch.cfg.backend = "b"
+        self._set_backend(aws, HOST_PARAM, "b")
+        orch.register_source("app01", SRC)
+        self.assertEqual(json.loads(aws.params[HOST_PARAM])["backend"], "b")
+        aws.params.pop(HOST_PARAM)
+        orch.register_source("app01", SRC)
+        self.assertEqual(json.loads(aws.params[HOST_PARAM])["backend"], "b")
+
+    def test_register_refuses_record_of_another_backend(self):
+        orch, _, aws = build()
+        self._set_backend(aws, HOST_PARAM, "b")
+        with self.assertRaisesRegex(ValueError, "backend 'b'"):
+            orch.register_source("app01", SRC)
+        self.assertEqual(json.loads(aws.params[HOST_PARAM])["backend"], "b")
+
+    def test_config_for_backend(self):
+        from drs_fsxn.backends import Backend
+        cfg = Config(svm="svm1", param_prefix="/drs-fsxn", sns_topic="arn:sns")
+        copy = cfg.for_backend(Backend("b", "198.51.100.6", "arn:s", "svm2", "", "/drs-fsxn2"))
+        self.assertEqual((copy.svm, copy.param_prefix, copy.backend, copy.sns_topic),
+                         ("svm2", "/drs-fsxn2", "b", "arn:sns"))
+        self.assertEqual((cfg.svm, cfg.backend), ("svm1", "default"))
+
+
 if __name__ == "__main__":
     unittest.main()

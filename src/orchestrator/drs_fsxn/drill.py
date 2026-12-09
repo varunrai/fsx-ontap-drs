@@ -461,6 +461,8 @@ class DrillMixin:
             except ValueError:
                 out["expired"].append(host)  # an unreadable record cannot show a held restore point
                 continue
+            if isinstance(record, dict) and not self._own_record(record):
+                continue  # #125: another backend's host (backends may share a prefix)
             if record.get("snapshotSelection") == "latest":
                 continue
             mark = record.get("lastVerifiedGood") or {}
