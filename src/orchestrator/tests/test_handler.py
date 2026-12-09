@@ -31,8 +31,8 @@ class LabActionGateTests(unittest.TestCase):
             orch, res = self._call(ev, None)
             self.assertIsInstance(res, ValueError)
             self.assertIn("lab actions are disabled", str(res))
-            orch.lab.lab_setup.assert_not_called()
-            orch.lab.lab_cleanup.assert_not_called()
+            orch.backend.return_value.lab.lab_setup.assert_not_called()
+            orch.backend.return_value.lab.lab_cleanup.assert_not_called()
 
     def test_refused_unless_exactly_true(self):
         for flag in ("false", "", "True", "1"):
@@ -42,9 +42,10 @@ class LabActionGateTests(unittest.TestCase):
 
     def test_allowed_when_enabled(self):
         orch, _ = self._call(LAB_EVENTS[0], "true")
-        orch.lab.lab_setup.assert_called_once()
+        orch.backend.return_value.lab.lab_setup.assert_called_once()
         orch, _ = self._call(LAB_EVENTS[1], "true")
-        orch.lab.lab_cleanup.assert_called_once_with("cg_app01")
+        orch.backend.return_value.lab.lab_cleanup.assert_called_once_with("cg_app01")
+        orch.backend.assert_called_once_with(None)
 
     def test_other_actions_unaffected(self):
         orch, _ = self._call({"action": "sweep"}, None)
@@ -112,11 +113,65 @@ class DispatchTests(unittest.TestCase):
 
     def test_ontap_get_single_and_batch(self):
         orch, _ = self._call({"action": "ontap_get", "path": "/x", "params": {"a": 1}})
-        orch.ontap.get.assert_called_once_with("/x", a=1)
+        orch.backend.return_value.ontap.get.assert_called_once_with("/x", a=1)
         orch = mock.MagicMock()
-        orch.ontap.get.side_effect = ["r1", "r2"]
+        orch.backend.return_value.ontap.get.side_effect = ["r1", "r2"]
         _, res = self._call({"action": "ontap_get", "requests": [{"path": "/x"}, {"path": "/y"}]}, orch)
         self.assertEqual(res, ["r1", "r2"])
+
+
+class BackendTests(unittest.TestCase):
+    """#125: the Lambda builds a Router over the backend registry; events may name a backend."""
+
+    def _call(self, event):
+        orch = mock.MagicMock()
+        with mock.patch.dict(os.environ, {"ENABLE_LAB_ACTIONS": "true"}), \
+                mock.patch.object(handler, "_build", return_value=orch):
+            handler.lambda_handler(event, None)
+        return orch
+
+    def test_backend_is_passed(self):
+        orch = self._call({"action": "lab_cleanup", "consistencyGroup": "c", "backend": "b"})
+        orch.backend.assert_called_once_with("b")
+        orch.backend.return_value.lab.lab_cleanup.assert_called_once_with("c")
+        orch = self._call({"action": "ontap_get", "path": "/x", "backend": "b"})
+        orch.backend.assert_called_once_with("b")
+        orch = self._call({"action": "preflight_facts", "iqn": "iqn.1991-05.com.microsoft:app01", "backend": "b"})
+        orch.backend.assert_called_once_with("b")
+        orch = self._call({"action": "register_source", "hostname": "APP01", "instanceId": "i-0aaaaaaaaaaaaaaaa",
+                           "backend": "b"})
+        orch.register_source.assert_called_once_with("APP01", "i-0aaaaaaaaaaaaaaaa", None, None, backend="b")
+        orch = self._call({"action": "inspect", "backend": "b"})
+        orch.inspect.assert_called_once_with(None, backend="b")
+
+    def test_build_without_registry(self):
+        env = {"ONTAP_HOST": "198.51.100.5", "ONTAP_SECRET_ARN": "arn:secret:a", "SVM_NAME": "svm1",
+               "PARAM_PREFIX": "/drs-fsxn"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(handler, "AwsAdapter") as adapter, \
+                mock.patch.object(handler, "OntapClient") as client:
+            adapter.return_value.secret_json.return_value = {"username": "u", "password": "p"}
+            router = handler._build()
+            self.assertIsInstance(router, handler.Router)
+            self.assertEqual(sorted(router.backends), ["default"])
+            adapter.return_value.secret_json.assert_not_called()  # no secret read until ONTAP is needed
+            adapter.return_value.get_json_param.assert_not_called()
+            self.assertEqual(router.backend().cfg.svm, "svm1")
+            adapter.return_value.secret_json.assert_called_once_with("arn:secret:a")
+            client.assert_called_once_with("198.51.100.5", "u", "p", verify_tls=False)
+
+    def test_build_with_registry(self):
+        env = {"BACKENDS_PARAM": "/drs-fsxn/backends", "SVM_NAME": "svm1", "PARAM_PREFIX": "/drs-fsxn"}
+        reg = {"a": {"ontapHost": "198.51.100.5", "secretArn": "arn:a", "svm": "svm1"},
+               "b": {"ontapHost": "198.51.100.6", "secretArn": "arn:b", "svm": "svm2", "paramPrefix": "/drs-fsxn2"}}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(handler, "AwsAdapter") as adapter, \
+                mock.patch.object(handler, "OntapClient"):
+            adapter.return_value.get_json_param.return_value = reg
+            router = handler._build()
+            self.assertEqual(sorted(router.backends), ["a", "b"])
+            self.assertEqual(router.backend("b").cfg.param_prefix, "/drs-fsxn2")
+            adapter.return_value.get_json_param.return_value = None
+            with self.assertRaisesRegex(ValueError, "/drs-fsxn/backends"):
+                handler._build()
 
 
 if __name__ == "__main__":

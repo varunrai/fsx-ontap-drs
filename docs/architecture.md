@@ -295,6 +295,7 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 | Module | Role |
 |---|---|
 | [handler.py](../src/orchestrator/drs_fsxn/handler.py) | Lambda entry point: a table from action name to function, the EventBridge translation, the fail-closed notification, the lab-action gate |
+| [backends.py](../src/orchestrator/drs_fsxn/backends.py), [router.py](../src/orchestrator/drs_fsxn/router.py) | The backend registry and the `Router` that sends each action to the backend (file system) of its host ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125)) |
 | [workflows.py](../src/orchestrator/drs_fsxn/workflows.py) | `Orchestrator`, the mixins below on `OrchestratorBase`, and `prepare` |
 | [base.py](../src/orchestrator/drs_fsxn/base.py) | Shared state and helpers: mode detection, the session check, plan building |
 | [drill.py](../src/orchestrator/drs_fsxn/drill.py) | Drill preparation and snapshot selection, `teardown`, `sweep` |
@@ -304,6 +305,37 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 | [lab.py](../src/orchestrator/drs_fsxn/lab.py) | `LabTools` (`lab_setup`, `lab_cleanup`), reachable only with `ENABLE_LAB_ACTIONS=true` |
 | [config.py](../src/orchestrator/drs_fsxn/config.py), [logic.py](../src/orchestrator/drs_fsxn/logic.py) | Environment settings; the pure rules (mode, naming, ownership guards) |
 | [ontap.py](../src/orchestrator/drs_fsxn/ontap.py), [aws.py](../src/orchestrator/drs_fsxn/aws.py), [preflight_facts.py](../src/orchestrator/drs_fsxn/preflight_facts.py) | The ONTAP REST client, the boto3 adapter, the read-only preflight facts |
+
+### Several file systems: backends ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125), phase 1)
+
+One orchestrator Lambda can serve several FSx for ONTAP file systems ("backends"). The registry is one JSON object in
+the SSM parameter that `BACKENDS_PARAM` names:
+
+```json
+{
+  "fs1": { "ontapHost": "198.51.100.10", "secretArn": "arn:aws:secretsmanager:…", "svm": "svm1", "fsxId": "fs-…" },
+  "fs2": { "ontapHost": "198.51.100.20", "secretArn": "arn:aws:secretsmanager:…", "svm": "svm2", "paramPrefix": "/drs-fsxn2" }
+}
+```
+
+Without `BACKENDS_PARAM` the Lambda has one backend, `default`, built from `ONTAP_HOST`, `ONTAP_SECRET_ARN`,
+`SVM_NAME` and `PARAM_PREFIX`, and behaves exactly as before. A missing or invalid registry fails every action.
+
+- A host record names its backend (`"backend": "fs2"`; absent means `default`) and lives under that backend's
+  `paramPrefix` (default: `PARAM_PREFIX`). `register_source` takes an optional `backend`.
+- Launch actions (`prepare`, `open_network`, `verify_sessions`, `finalize`) follow the instance to its DRS source
+  server, its hostname and its host record. `ensure_ladder`, `restore_luns` and `clear_anomaly` follow the hostname.
+  Routing **fails closed** when no backend, an unknown backend or several backends claim the host, or when a record
+  sits under another backend's prefix.
+- `teardown`, `sweep` and `ladder_check` run on every backend. One unreachable backend fails only its own part: the
+  others still run, and the failure is notified (teardown raises after all backends ran, so the event is retried).
+- Each backend's orchestrator acts only on its own host records, also when backends share a prefix.
+- `inspect`, `ontap_get`, `preflight_facts` and the lab actions take an optional `backend` (default: the only backend,
+  else the one named `default`).
+
+Phase 1 is the orchestrator code only. The Terraform input, the IAM allow-list of exactly the registry's secrets, the
+status page and `--backend` in the scripts follow in later phases. One Lambda that can read every backend's ONTAP
+secret has a wider blast radius than one deployment per file system; the owner chose that trade-off (#125).
 
 ### Host record `<prefix>/host/<HOST>`
 
