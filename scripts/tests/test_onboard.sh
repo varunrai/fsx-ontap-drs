@@ -391,6 +391,33 @@ reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"] | .reco
 [[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" \
   && ok "multi-volume host whose stored record has the CG and latest: onboards with --no-ladder" || bad "stored CG and latest (rc=$RC)"
 
+# #125 phase 3: several file systems in the registry (<deployment prefix>/backends); the script names one
+REG='{"default":{"ontapHost":"198.51.100.10","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:a","svm":"svm1","paramPrefix":"/drs-fsxn","fsxId":"fs-0aaaaaaaaaaaaaaaa"},"secondary":{"ontapHost":"198.51.100.20","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:b","svm":"svm2","paramPrefix":"/drs-fsxn-secondary","fsxId":"fs-0bbbbbbbbbbbbbbbb"}}'
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}" --backend secondary
+if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"preflight_facts".*"backend":"secondary"' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+   && grep -q '^ssm get-parameter --name /drs-fsxn-secondary/host/APP01' "$LOG" \
+   && grep -q '^ssm put-parameter --name /drs-fsxn-secondary/onboarding/APP01' "$LOG" \
+   && ! grep -q '^ssm put-parameter --name /drs-fsxn/onboarding/' "$LOG" \
+   && grep -q "^ssm list-associations .*drs-fsxn-DiskReport" "$LOG"
+then ok "--backend secondary: requests name it, records under its prefix, DiskReport of the deployment"
+else bad "--backend secondary (rc=$RC)"; fi
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 1 ]] && grep -q 'default, secondary' "$T/out" && grep -q -- '--backend' "$T/out" && no_mutations \
+  && ! grep -q 'put-parameter' "$LOG" \
+  && ok "several file systems, none named (Terraform fsx id is not a choice): refused before any change" \
+  || bad "onboard refuses (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; run onboard.sh "${ARGS[@]}" --fsx-id fs-0bbbbbbbbbbbbbbbb
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"register_source".*"backend":"secondary"' "$LOG" \
+  && ok "--fsx-id selects the file system's backend" || bad "--fsx-id selects (rc=$RC)"
+reset "$(jq -c '.registry_error = "An error occurred (AccessDeniedException) when calling the GetParameter operation"' <<<"$FRESH")"
+run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 1 ]] && grep -q 'ssm:GetParameter' "$T/out" && no_mutations && ! grep -q 'put-parameter' "$LOG" \
+  && ok "registry unreadable: refused before any change" || bad "registry unreadable (rc=$RC)"
+check_usage "--backend with an invalid name" "${ARGS[@]}" --backend 'Bad Name'
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "single form: no backend in any request" || bad "single form backend (rc=$RC)"
+
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi

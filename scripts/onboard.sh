@@ -15,13 +15,16 @@ Usage: $0 --instance-id <i-...> --hostname <HOST> --iqn <iqn...> [options]
   --iqn               host iSCSI initiator IQN (must start with "iqn.")
   --cg                ONTAP consistency group (required when the LUNs span several volumes; not with the ladder, #196)
   --settings          extra host-record settings as a JSON object, e.g. '{"allowFenceStop":true}'
-  --fsx-id            FSx for ONTAP file system id         (default: Terraform output fsx_file_system_id)
+  --backend NAME      the file system's name in the orchestrator's backend registry (#125; also DRS_FSXN_BACKEND).
+                      Needed when the deployment serves several file systems, unless --fsx-id names one: the
+                      script reads <param-prefix>/backends (ssm:GetParameter) for its prefix and FSx id
+  --fsx-id            FSx for ONTAP file system id         (default: the backend's, else Terraform fsx_file_system_id)
   --dr-subnet-id      DR subnet for staging and launch     (default: dr_subnet_id)
   --isolated-sg-id    isolated security group for launch   (default: isolated_security_group_id)
   --instance-profile  recovery instance profile name       (default: recovery_instance_profile)
   --post-launch-doc   post-launch SSM document name        (default: post_launch_document)
   --function-name     orchestrator Lambda function name    (default: orchestrator_function)
-  --param-prefix      SSM parameter prefix                 (default: param_prefix)
+  --param-prefix      deployment SSM parameter prefix      (default: param_prefix)
   --region            AWS region                           (default: REGION, Terraform output, AWS_REGION)
   --boot-login        log in from a startup task instead of saved logins, so a DRS copy needs no reboot while
                       isolated (#153); sets bootLogin in the host record. Services that need the LUN drives must
@@ -44,7 +47,7 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 INSTANCE="" HOST="" IQN="" CG="" SETTINGS="{}" FSX_ID="" DRILL=false BOOT_LOGIN=false VERIFY_REBOOT=false
 LADDER="hourly:24:24,daily:7:168" USE_LADDER=true
-O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX="" O_BL_DOC=""
+O_SUBNET="" O_SG="" O_PROF="" O_DOC="" O_FN="" O_PREFIX="" O_BL_DOC="" O_BACKEND=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -53,7 +56,7 @@ while [[ $# -gt 0 ]]; do
     --verify-reboot) VERIFY_REBOOT=true; shift; continue ;;
     --no-ladder) USE_LADDER=false; shift; continue ;;
     --instance-id|--hostname|--iqn|--cg|--settings|--fsx-id|--dr-subnet-id|--isolated-sg-id|--instance-profile|\
-    --post-launch-doc|--function-name|--param-prefix|--region|--boot-login-doc|--ladder)
+    --post-launch-doc|--function-name|--param-prefix|--region|--boot-login-doc|--ladder|--backend)
       [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) bad "unknown argument '$1'" ;;
   esac
@@ -62,7 +65,7 @@ while [[ $# -gt 0 ]]; do
     --settings) SETTINGS="$2" ;; --fsx-id) FSX_ID="$2" ;; --dr-subnet-id) O_SUBNET="$2" ;;
     --isolated-sg-id) O_SG="$2" ;; --instance-profile) O_PROF="$2" ;; --post-launch-doc) O_DOC="$2" ;;
     --function-name) O_FN="$2" ;; --param-prefix) O_PREFIX="$2" ;; --region) REGION="$2" ;;
-    --boot-login-doc) O_BL_DOC="$2" ;; --ladder) LADDER="$2" ;;
+    --boot-login-doc) O_BL_DOC="$2" ;; --ladder) LADDER="$2" ;; --backend) O_BACKEND="$2" ;;
   esac
   shift 2
 done
@@ -81,14 +84,20 @@ LADDER_JSON="$(jq -cn --arg l "$LADDER" '$l | split(",") | map(split(":") | {sch
   retentionHours: (.[2] | tonumber)})')"
 [[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
 [[ -n "$O_PREFIX" ]] && export DRS_FSXN_PREFIX="$O_PREFIX"
+[[ -z "$O_BACKEND" ]] || [[ "$O_BACKEND" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+  || bad "invalid --backend '$O_BACKEND' (a registry name: ^[a-z0-9][a-z0-9_-]{0,31}\$)"
+[[ -n "$O_BACKEND" ]] && export DRS_FSXN_BACKEND="$O_BACKEND"
 
 . "$(dirname "$0")/common.sh"
 require_region
+# #125: the file system to onboard on (its registry name, host-record prefix and FSx id). Before the Terraform
+# default for FSX_ID: only an --fsx-id the operator gave may choose the file system.
+resolve_backend
 DR_SUBNET_ID="${O_SUBNET:-$(tf_out_opt dr_subnet_id)}"
 ISOLATED_SG_ID="${O_SG:-$(tf_out_opt isolated_security_group_id)}"
 RECOVERY_INSTANCE_PROFILE="${O_PROF:-$(tf_out_opt recovery_instance_profile)}"
 POST_LAUNCH_DOC="${O_DOC:-$(tf_out_opt post_launch_document)}"
-FSX_ID="${FSX_ID:-$(tf_out_opt fsx_file_system_id)}"
+[[ -n "$BACKEND" ]] || FSX_ID="${FSX_ID:-$(tf_out_opt fsx_file_system_id)}"   # the single form
 BOOT_LOGIN_DOC=""
 $BOOT_LOGIN && BOOT_LOGIN_DOC="${O_BL_DOC:-$(tf_out_opt source_boot_login_document)}"
 required=(FN PREFIX DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC FSX_ID)
@@ -98,8 +107,9 @@ for v in "${required[@]}"; do
   [[ -n "${!v}" ]] || missing+=" $v"
 done
 [[ -z "$missing" ]] || die "unresolved:$missing (pass the matching option or set TF_DIR to a deployed example)"
-# Child scripts read the same values (env beats their Terraform defaults).
-export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$PREFIX" DRS_FSXN_HOST="$HOST" DRS_FSXN_SRC="$INSTANCE" \
+# Child scripts read the same values (env beats their Terraform defaults); they resolve the same backend again.
+export REGION DRS_FSXN_FN="$FN" DRS_FSXN_PREFIX="$DEPLOY_PREFIX" DRS_FSXN_BACKEND="$BACKEND" DRS_FSXN_HOST="$HOST" \
+  DRS_FSXN_SRC="$INSTANCE" \
   DR_SUBNET_ID ISOLATED_SG_ID RECOVERY_INSTANCE_PROFILE POST_LAUNCH_DOC
 HOST_KEY="$(host_key "$HOST")"   # the Lambda stores records under the upper-case short name
 
@@ -162,7 +172,7 @@ PREFLIGHT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # #196: ONTAP cannot lock snapshots on a volume in a consistency group, so the ladder needs all of the host's LUNs
 # in one volume and no --cg; a multi-volume host needs a consistency group (G-09) and snapshotSelection=latest.
 # Checked before anything changes; the volumes are also the AWS Backup tag targets.
-FACTS="$(invoke_lambda "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn: $i}')")" \
+FACTS="$(invoke_lambda "$(with_backend "$(jq -cn --arg i "$IQN" '{action: "preflight_facts", iqn: $i}')")")" \
   || die "could not read the host's volumes from ONTAP (Lambda preflight_facts); nothing was changed"
 HOST_VOLS="$(jq -c '.volumes' <<<"$FACTS" 2>/dev/null || echo null)"
 jq -e 'type == "array" and length > 0' <<<"$HOST_VOLS" >/dev/null \
@@ -294,9 +304,9 @@ want="$(jq -cn --argjson r "$rec" --argjson s "$settings" --arg h "$HOST_KEY" --
 if jq -en --argjson a "$rec" --argjson b "$want" '$a == $b' >/dev/null; then
   log "host record unchanged; skipping register_source"
 else
-  invoke_lambda "$(jq -cn --arg h "$HOST" --arg i "$INSTANCE" --arg q "$IQN" --argjson s "$settings" \
+  invoke_lambda "$(with_backend "$(jq -cn --arg h "$HOST" --arg i "$INSTANCE" --arg q "$IQN" --argjson s "$settings" \
     '{action: "register_source", hostname: $h, instanceId: $i, iqn: $q}
-     + (if $s == {} then {} else {settings: $s} end)')" | jq .
+     + (if $s == {} then {} else {settings: $s} end)')")" | jq .
 fi
 
 if $USE_LADDER; then
@@ -328,7 +338,7 @@ bash "$SCRIPT_DIR/configure-drs.sh"
 
 # The DiskReport association runs every 30 minutes; run it once now so the disks parameter (drive letters,
 # status page) exists straight away. Best effort: a failure here never fails the onboarding.
-DR_ASSOC="$(aws ssm list-associations --query "Associations[?Name=='${PREFIX#/}-DiskReport'].AssociationId | [0]" \
+DR_ASSOC="$(aws ssm list-associations --query "Associations[?Name=='${DEPLOY_PREFIX#/}-DiskReport'].AssociationId | [0]" \
   --output text 2>/dev/null || true)"
 if [[ -n "$DR_ASSOC" && "$DR_ASSOC" != "None" ]]; then
   aws ssm start-associations-once --association-ids "$DR_ASSOC" >/dev/null 2>&1 \

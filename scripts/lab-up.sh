@@ -40,7 +40,7 @@ if $DRY; then
   echo "1) terraform init"
   echo "2) terraform apply$($YES && echo ' -auto-approve' || echo ' (asks for confirmation)')"
   echo "3) $LAB_BOOTSTRAP --host <HOST>, for every host in the Terraform output sources, in parallel"
-  echo "   (a host on a second file system, Terraform output host_backends, uses that file system's orchestrator)"
+  echo "   (a host on a second file system, Terraform output host_backends, is onboarded with --backend <its name>)"
   boot_login_flags="" other_sources="; the other sources are left prepared and their onboard command is printed"
   $BOOT_LOGIN && boot_login_flags=" --boot-login --verify-reboot"
   $ONBOARD_ALL && other_sources=" and every other source"
@@ -92,10 +92,11 @@ for h in "${HOSTS[@]}"; do
   args=(--instance-id "$iid" --hostname "$h" --iqn "iqn.1991-05.com.microsoft:$lc"
     --region "$REGION" --settings "$settings" --ladder "${LAB_LADDER:-5min:12:1}")
   $BOOT_LOGIN && args+=(--boot-login --verify-reboot)
-  # a source on another file system is onboarded against that file system's orchestrator deployment
+  # #125: every source is onboarded on its file system by registry name (one orchestrator; the Terraform outputs
+  # give its function and the deployment prefix)
   hb="$(host_backend "$h")"
   if [[ -n "$hb" ]]; then
-    args+=(--function-name "$(jq -r '.function' <<<"$hb")" --param-prefix "$(jq -r '.param_prefix' <<<"$hb")"
+    args+=(--backend "$(jq -r '.backend' <<<"$hb")"
       --fsx-id "$(jq -r '.fsx_file_system_id' <<<"$hb")" --post-launch-doc "$(jq -r '.post_launch_document' <<<"$hb")"
       --isolated-sg-id "$(jq -r '.isolated_security_group_id' <<<"$hb")"
       --instance-profile "$(jq -r '.recovery_instance_profile' <<<"$hb")")
