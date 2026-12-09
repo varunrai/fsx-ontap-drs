@@ -2,7 +2,7 @@
 
 import itertools
 from datetime import datetime, timezone
-from drs_fsxn.ontap import OntapError  # noqa: E402
+from drs_fsxn.ontap import OntapError
 
 _ids = itertools.count(1)
 
@@ -146,14 +146,28 @@ class FakeOntap:
         cg["snapshot_policy"] = {"name": policy}
 
     # volumes
+    # Like OntapClient: a lookup returns only the fields asked for (its defaults when none are given), so code that
+    # reads a field it did not ask for fails here as it would on ONTAP (#222).
+    VOLUME_DEFAULT_FIELDS = "uuid,name,comment,clone,state,space"
+    VOLUMES_DEFAULT_FIELDS = "uuid,name,comment,clone,state"
+
+    @staticmethod
+    def _only(record, fields):
+        keep = {f.split(".")[0] for f in fields.split(",")} | {"uuid", "name"}
+        return {k: v for k, v in record.items() if k in keep}
+
     def volume(self, svm, name, fields=None):
         v = self.vols.get(name)
+        if v is None:
+            return None
         cg = next((c["name"] for c in self.cgs.values() if name in c["volumes"]), None)
-        return v if v is None or cg is None else {**v, "consistency_group": {"name": cg}}
+        v = v if cg is None else {**v, "consistency_group": {"name": cg}}
+        return self._only(v, fields or self.VOLUME_DEFAULT_FIELDS)
 
     def volumes(self, svm, name_glob, fields=None):
         prefix = "" if name_glob == "*" else name_glob.rstrip("*")
-        return [v for n, v in self.vols.items() if n.startswith(prefix)]
+        return [self._only(v, fields or self.VOLUMES_DEFAULT_FIELDS)
+                for n, v in self.vols.items() if n.startswith(prefix)]
 
     def snapshots(self, volume_uuid, name_glob="*"):
         s = self.snaps.get(volume_uuid, [])
@@ -162,6 +176,15 @@ class FakeOntap:
         if name_glob.endswith("*"):
             return [x for x in s if x["name"].startswith(name_glob[:-1])]
         return [x for x in s if x["name"] == name_glob]
+
+    def run_ladder_schedule(self, lock_until):
+        """What ONTAP's schedule does (#222): every volume on the ladder policy with locking on takes a locked
+        snapshot. A drill clone that kept its parent's ladder then holds a lock that blocks its teardown."""
+        from drs_fsxn import logic
+        for name, v in self.vols.items():
+            if logic.dig(v, "snapshot_policy", "name") == logic.LADDER_POLICY and v.get("snapshot_locking_enabled"):
+                self.add_snapshot(name, f"{logic.LADDER_PREFIX}hourly.scheduled", self.lock_now().strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"), lock=lock_until)
 
     def create_snapshot(self, volume_uuid, name, comment=""):
         self.calls.append(("create_snapshot", volume_uuid, name))

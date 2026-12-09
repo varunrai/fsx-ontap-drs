@@ -88,10 +88,6 @@ class WaitAndPurgeTests(unittest.TestCase):
         self.assertTrue(t.sleeps)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SnapshotLockTests(unittest.TestCase):
     """#180: a lock can only be extended, never shortened."""
     def test_set_snapshot_expiry_refuses_shortening(self):
@@ -134,3 +130,7 @@ class SnapshotLockTests(unittest.TestCase):
         c.volume("svm1", "app01_data")
         self.assertNotIn("snapshot_locking_enabled", seen["fields"])
         self.assertNotIn("snapshot_policy", seen["fields"])
+
+
+if __name__ == "__main__":
+    unittest.main()

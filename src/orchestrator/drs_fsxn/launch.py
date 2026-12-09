@@ -162,23 +162,33 @@ class LaunchMixin:
                 self._isolate(instance_id, str(e))
                 status, detail = "Contained", f"{e}; instance re-isolated"
 
-        # 2. A drill that passed marks the snapshot it cloned as verified-good (#180).
+        # 2. A drill that passed marks the snapshot it cloned as verified-good (#180), and says why when it cannot.
+        outcome = {}
         if status == "Success" and mode == DRILL:
-            self._mark_verified_or_alert(instance_id, hostname)
+            outcome = self._mark_verified_or_alert(instance_id, hostname)
 
         # 3. One notification with the outcome.
         subject = f"DRS-FSxN {mode} {status}: {hostname} {instance_id}"
         self.aws.notify(self.cfg.sns_topic, subject, json.dumps(
-            {"instanceId": instance_id, "mode": mode, "host": hostname, "status": status, "detail": detail}))
+            {"instanceId": instance_id, "mode": mode, "host": hostname, "status": status, "detail": detail,
+             **outcome}))
         if status == "Contained":
             raise FailClosed(detail)
         return {"status": status}
 
     def _mark_verified_or_alert(self, instance_id, hostname):
-        """#180: marking a verified-good restore point never fails the drill; a failure is noted and alerted."""
+        """#180: marking a verified-good restore point never fails the drill; a failure is noted and alerted.
+
+        Returns the fields finalize adds to its notification: verifiedGood (snapshot and lockUntil, or None) and,
+        when nothing was marked, verifiedGoodNotMarked with the reason (#222).
+        """
         try:
-            self._mark_verified(instance_id, hostname)
+            mark, why = self._mark_verified(instance_id, hostname)
         except Exception as e:  # noqa: BLE001 - the drill itself passed
             self._note(f"#180: verified-good not marked: {e}")
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN verified-good not marked: {hostname} {instance_id}",
                             json.dumps({"instanceId": instance_id, "host": hostname, "error": str(e)}))
+            return {"verifiedGood": None, "verifiedGoodNotMarked": f"{type(e).__name__}: {e}"}
+        if mark is None:
+            return {"verifiedGood": None, "verifiedGoodNotMarked": why}
+        return {"verifiedGood": {"snapshot": mark["snapshot"], "lockUntil": mark["lockUntil"]}}

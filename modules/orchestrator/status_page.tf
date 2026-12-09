@@ -81,9 +81,10 @@ resource "aws_lambda_function" "status" {
         postLaunchDoc      = aws_ssm_document.post_launch_trigger.name
         drillMaxAgeDays    = var.status_drill_max_age_days
         progressStaleHours = var.status_progress_stale_hours
-        # (#180) restore point checks; the verified window is the drill sweep's
+        # (#180) restore point checks; the verified window is the drill sweep's, clipped the same way: never wider
+        # than half the verified lock, or every fresh mark would warn (#222)
         ladderStaleHours     = var.status_ladder_stale_hours
-        verifiedWarnHours    = var.verified_warn_hours
+        verifiedWarnHours    = min(var.verified_warn_hours, min(var.verified_lock_hours, var.lock_max_hours) / 2)
         backupTestMaxAgeDays = var.status_backup_test_max_age_days
         readinessTtl         = var.status_readiness_ttl_seconds
         discover             = true

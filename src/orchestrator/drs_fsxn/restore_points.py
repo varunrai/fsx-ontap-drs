@@ -171,16 +171,23 @@ class RestorePointsMixin:
     def _first_snapshot(self, volumes, vols, hours):
         """Take one locked snapshot now, so a drill works before the first scheduled ladder snapshot.
 
-        Skipped (returns None) when every volume already holds a locked ladder snapshot; otherwise returns the new
-        snapshot's name. Its lock lasts `hours`, clipped to lock_max_hours.
+        Skipped (returns None) when every volume already holds a locked ladder snapshot; otherwise returns the
+        snapshot's name. Its lock lasts `hours`, clipped to lock_max_hours. An onboard snapshot that an earlier run
+        took but could not lock is locked now instead of taking another one (#222).
         """
         now = self._now()
         if all(self._has_locked_ladder_snapshot(vol, now) for vol in vols.values()):
             return None
-        name = f"{logic.LADDER_PREFIX}onboard_{int(self.clock())}"
         expiry, clipped = logic.capped_expiry(now, hours * 3600, self.cfg.lock_max_hours)
         # ensure_ladder accepts a single volume only (#196), so volumes[0] is the host's volume.
-        self.ontap.create_snapshot(vols[volumes[0]]["uuid"], name, "drs-fsxn ladder: first locked restore point")
+        uuid = vols[volumes[0]]["uuid"]
+        unlocked = [s for s in self.ontap.snapshots(uuid, f"{logic.LADDER_PREFIX}onboard_*") if logic.never_locked(s)]
+        if unlocked:
+            name = max(unlocked, key=lambda s: s.get("create_time") or "")["name"]
+            self._note(f"#180: {name} was taken by an earlier run but not locked; locking it now")
+        else:
+            name = f"{logic.LADDER_PREFIX}onboard_{int(self.clock())}"
+            self.ontap.create_snapshot(uuid, name, "drs-fsxn ladder: first locked restore point")
         for volume, vol in vols.items():
             snap = self._find_snapshot(vol["uuid"], name)
             if snap is None:  # #215
@@ -236,8 +243,8 @@ class RestorePointsMixin:
         """A drill passed: record the snapshot its clones came from as the host's lastVerifiedGood.
 
         The snapshot's lock is extended to verified_lock_hours (capped, never shortened) and the mark is added to
-        verifiedHistory (five newest). Returns the mark, or None with a note when the snapshot cannot count as a
-        verified restore point.
+        verifiedHistory (five newest). Returns (mark, None), or (None, why) with a note when the snapshot cannot
+        count as a verified restore point; finalize puts the why in its notification (#222).
         """
         svm, tag = self.cfg.svm, logic.drill_tag(instance_id)
         host, record = self._host_record(hostname)
@@ -249,9 +256,7 @@ class RestorePointsMixin:
             parent_snapshot[parent_volume] = logic.dig(clone, "clone", "parent_snapshot", "name")
         names = set(parent_snapshot.values())
         if not parent_snapshot or None in parent_snapshot or None in names or len(names) != 1:
-            self._note(f"#180: verified-good not marked: the drill clones of {instance_id} name no common snapshot "
-                       f"({parent_snapshot})")
-            return None
+            return self._not_marked(f"the drill clones of {instance_id} name no common snapshot ({parent_snapshot})")
         name = names.pop()
         now = self._now()
 
@@ -261,16 +266,13 @@ class RestorePointsMixin:
             vol = self.ontap.volume(svm, volume)
             snap = self._find_snapshot(vol["uuid"], name)
             if not snap or not logic.is_locked(snap, now):
-                self._note(f"#180: verified-good not marked: {volume}@{name} is not a locked restore point")
-                return None
+                return self._not_marked(f"{volume}@{name} is not a locked restore point")
             found[volume] = (vol["uuid"], snap)
 
         # 3. It must be older than any anomaly: a snapshot taken after the damage started is not a good point.
         anomaly = self._anomaly_since(record)
         if anomaly is not None and any(logic.parse_iso(snap["create_time"]) >= anomaly for _, snap in found.values()):
-            self._note(f"#180: verified-good not marked: {name} is not older than the anomaly at "
-                       f"{logic.iso_utc(anomaly)}")
-            return None
+            return self._not_marked(f"{name} is not older than the anomaly at {logic.iso_utc(anomaly)}")
 
         # 4. Extend the locks, then build the mark.
         held, clipped = self._hold_verified(found.values(), now)
@@ -282,9 +284,7 @@ class RestorePointsMixin:
         record = self.aws.get_json_param(self.cfg.host_param(host)) or record
         anomaly = self._anomaly_since(record)
         if anomaly is not None and created >= anomaly:
-            self._note(f"#180: verified-good not marked: an anomaly since {logic.iso_utc(anomaly)} was recorded "
-                       f"while the drill finished")
-            return None
+            return self._not_marked(f"an anomaly since {logic.iso_utc(anomaly)} was recorded while the drill finished")
 
         # 6. Record it. lastVerifiedGood never moves back to an older snapshot; a re-run of the same drill replaces
         #    its history entry instead of adding a second one.
@@ -298,7 +298,12 @@ class RestorePointsMixin:
             latest = mark
         self._update_host_record(host, {"lastVerifiedGood": latest, "verifiedHistory": history[:5]})
         self._note(f"#180: verified-good {name}, locked until {mark['lockUntil']}" + (" (capped)" if clipped else ""))
-        return mark
+        return mark, None
+
+    def _not_marked(self, why):
+        """_mark_verified's answer when the drilled snapshot cannot count as a verified restore point."""
+        self._note(f"#180: verified-good not marked: {why}")
+        return None, why
 
     def _hold_verified(self, vol_snaps, now):
         """Extend each (volume uuid, snapshot) lock to verified_lock_hours (capped, never shortened).
@@ -341,6 +346,9 @@ class RestorePointsMixin:
 
     # A re-delivered event or a Lambda retry minutes later must not divide the growth by minutes.
     MIN_SAMPLE_HOURS = 0.75
+    # #222: growth averaged over a longer gap hides a burst (50 % in one hour reads 2 %/h over a day), so such a
+    # comparison is reported.
+    GAP_HOURS = 2
 
     def ladder_check(self):
         """#180, hourly: look for a sudden growth of snapshot space on every protected volume.
@@ -362,12 +370,14 @@ class RestorePointsMixin:
           - An anomaly already set is never overwritten; only clear_anomaly removes it.
           - Hosts on snapshotSelection=latest have no locked restore points and are skipped.
           - One failing host or volume never stops the rest; all errors go out in one SNS message per run.
+          - A comparison over more than GAP_HOURS (missed runs) is listed in report["gaps"] and sent the same way:
+            the averaged rate can hide a burst (#222).
 
         Then (#202) it checks that the ladder still gives each host what it was onboarded with; see _ladder_drift.
         """
         now = self._now()
         report = {"checked": 0, "anomalies": [], "drift": [], "driftCleared": [], "assumedBaselines": [],
-                  "errors": []}
+                  "gaps": [], "errors": []}
         hosts = self._ladder_hosts(report)
         samples, hits = self._ladder_samples(hosts, now, report)
 
@@ -395,7 +405,7 @@ class RestorePointsMixin:
 
         self._ladder_drift(hosts, now, report)
 
-        if report["errors"]:
+        if report["errors"] or report["gaps"]:
             self.aws.notify(self.cfg.sns_topic, "DRS-FSxN: ladder check needs attention", json.dumps(report))
         return report
 
@@ -453,19 +463,16 @@ class RestorePointsMixin:
                 if problem not in problems:
                     problems.append(problem)
 
-        old = record.get("ladderDrift") or {}
+        # #222: compare with the record as it is now: an overlapping run may have recorded the same drift.
+        old = (self.aws.get_json_param(self.cfg.host_param(host)) or record).get("ladderDrift") or {}
         if problems:
             changed = sorted(old.get("problems") or []) != sorted(problems)
             report["drift"].append({"host": host, "problems": problems, "alerted": changed})
             if changed:
                 drift = {"since": old.get("since") or logic.iso_utc(now), "problems": problems}
                 self._update_host_record(host, {"ladderDrift": drift})
-                spec = ",".join(f"{c['schedule']}:{c['count']}:{c['retentionHours']:g}" for c in baseline
-                                if c.get("retentionHours") is not None)
                 message = {"host": host, **drift, "baseline": baseline,
-                           "fix": f"check who changed the ladder, then re-run scripts/onboard.sh for {host} with "
-                                  f"--ladder {spec or '<schedule:count:retentionHours>'}: it lengthens the policy "
-                                  "again, re-attaches it and turns locking on; existing locks are not touched",
+                           "fix": self._ladder_drift_fix(host, volumes, baseline, problems),
                            "effect": "existing locked snapshots keep their locks; new ones are weaker or missing"}
                 self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN LADDER DRIFT {host}", json.dumps(message))
                 self._note(f"#202 ladder_check: LADDER DRIFT {host}: {problems}")
@@ -475,6 +482,22 @@ class RestorePointsMixin:
             message = {"host": host, "driftSince": old.get("since"), "problemsWere": old.get("problems")}
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN ladder restored {host}", json.dumps(message))
             self._note(f"#202 ladder_check: ladder of {host} matches its baseline again")
+
+    def _ladder_drift_fix(self, host, volumes, baseline, problems):
+        """What the drift alert tells the operator to do. Re-running onboard.sh is only offered when ensure_ladder
+        would accept it (#222): it refuses a host whose LUNs span volumes, and a policy copy over the cap."""
+        if len(volumes) > 1:
+            return (f"the LUNs of {host} span volumes {volumes}: move them into one volume, then re-run "
+                    f"scripts/onboard.sh, or set snapshotSelection=latest (no locked restore points)")
+        spec = ",".join(f"{c['schedule']}:{c['count']}:{c['retentionHours']:g}" for c in baseline or []
+                        if c.get("retentionHours") is not None)
+        rerun = (f"re-run scripts/onboard.sh for {host} with --ladder {spec or '<schedule:count:retentionHours>'}: "
+                 "it lengthens the policy again, re-attaches it and turns locking on; existing locks are not touched")
+        blocking = [p for p in problems if "longer than lock_max_hours" in p or "unreadable" in p]
+        if blocking:
+            return (f"shorten or fix the retention on ONTAP first ({'; '.join(blocking)}): onboarding refuses a "
+                    f"policy copy it cannot hold within lock_max_hours ({self.cfg.lock_max_hours:g} h); then {rerun}")
+        return f"check who changed the ladder, then {rerun}"
 
     def _ladder_hosts(self, report):
         """{host: (host record, its volumes)} for every host with locked restore points."""
@@ -488,6 +511,9 @@ class RestorePointsMixin:
                     raise FailClosed("host record unreadable or without an iqn")
                 if record.get("snapshotSelection") != "latest":
                     hosts[host] = (record, self._host_volumes(record))
+                elif record.get("ladderDrift"):  # #222: a host on latest has no ladder, so no drift to keep
+                    self._update_host_record(host, {}, drop=("ladderDrift",))
+                    self._note(f"#202 ladder_check: {host} is on snapshotSelection=latest; its ladder drift dropped")
             except Exception as e:  # noqa: BLE001
                 self._ladder_error(report, host, e)
         return hosts
@@ -497,7 +523,8 @@ class RestorePointsMixin:
 
         Returns (samples, hits):
           samples  {volume: new sample to store}. A volume whose previous sample is too recent is left out, so the
-                   older sample (and any pending hit in it) is kept.
+                   older sample is kept; if that sample carries a pending hit, it is stored again without it, and
+                   ladder_check puts the hit back only when it is still not recorded (#222).
           hits     {volume: (since, pct)} for growth at or over the threshold, and for pending hits that an earlier
                    run could not record.
         """
@@ -532,9 +559,14 @@ class RestorePointsMixin:
                 previous_at = None
             hours = (now - previous_at).total_seconds() / 3600 if previous_at else None
             if hours is not None and hours < self.MIN_SAMPLE_HOURS:
-                continue  # too soon: keep the older sample (and its pending hit) for the next run
+                if "pending" in previous:  # #222: else a hit recorded now would be raised again after a clear
+                    samples[volume] = {k: v for k, v in previous.items() if k != "pending"}
+                continue  # too soon: keep the older sample for the next run
 
             samples[volume] = {"used": used, "at": logic.iso_utc(now)}
+            if hours is not None and hours > self.GAP_HOURS:
+                report["gaps"].append({"volume": volume, "hours": round(hours, 1)})
+                self._note(f"#222 ladder_check: {volume} compared over {hours:.1f} h; a burst may be averaged out")
             # Compare. A pending hit is kept as it is: its `since` is earlier.
             if hours is not None and volume not in hits and logic.growth_anomaly(
                     previous["used"], used, size, hours, self.cfg.anomaly_growth_pct):
@@ -568,7 +600,7 @@ class RestorePointsMixin:
         frozen, freeze_error = None, None
         if isinstance(anomaly, dict) and anomaly.get("frozen") is False:
             try:
-                frozen = self._freeze_verified(host, record, now)
+                frozen = self._freeze_verified(host, record, now, self._freeze_since(anomaly))
             except Exception as e:  # noqa: BLE001 - the anomaly stays recorded; the freeze is retried next run
                 freeze_error = e
                 self._ladder_error(report, host, e)
@@ -583,23 +615,55 @@ class RestorePointsMixin:
             self._note(f"#180 ladder_check: ANOMALY {host}: {new}")
         return new
 
-    def _freeze_verified(self, host, record, now):
-        """Keep the last verified-good point: extend its lock (capped) on every volume that holds it, then mark the
-        anomaly frozen. Returns the new lockUntil, or None when the host has no verified point left."""
-        mark = record.get("lastVerifiedGood") or {}
-        name, until = mark.get("snapshot"), None
-        if name:
+    def _freeze_since(self, anomaly):
+        """The anomaly's `since` for the freeze, or None when it cannot be read (the freeze then keeps
+        lastVerifiedGood, as before #222, rather than failing every hour)."""
+        try:
+            return self._anomaly_since({"anomaly": anomaly})
+        except FailClosed:
+            return None
+
+    def _freeze_candidates(self, record, since):
+        """Verified points the freeze may keep, newest first: lastVerifiedGood, then verifiedHistory. A point not
+        older than `since` may hold damage and is skipped (#222); one without a readable createTime is kept."""
+        marks = [record.get("lastVerifiedGood") or {}]
+        marks += sorted(record.get("verifiedHistory") or [], key=lambda m: str(m.get("createTime") or ""),
+                        reverse=True)
+        names = []
+        for mark in marks:
+            name = mark.get("snapshot")
+            if not name or name in names:
+                continue
+            try:
+                created = logic.parse_iso(mark.get("createTime") or "")
+            except ValueError:
+                created = None
+            if since is not None and created is not None and created.tzinfo is not None and created >= since:
+                self._note(f"#180: verified point {name} is not older than the anomaly at {logic.iso_utc(since)}; "
+                           "not frozen")
+                continue
+            names.append(name)
+        return names
+
+    def _freeze_verified(self, host, record, now, since=None):
+        """Keep the newest verified-good point older than the anomaly: extend its lock (capped) on every volume that
+        holds it, then mark the anomaly frozen. Returns the new lockUntil, or None when there is no such point left.
+        """
+        name, until = None, None
+        for candidate in self._freeze_candidates(record, since):
             found = []  # (volume uuid, snapshot record) for every volume that still holds the snapshot
             for volume in self._host_volumes(record):
                 vol = self.ontap.volume(self.cfg.svm, volume)
-                snap = self._find_snapshot(vol["uuid"], name)
+                snap = self._find_snapshot(vol["uuid"], candidate)
                 if snap:
                     found.append((vol["uuid"], snap))
             if found:
+                name = candidate
                 held, _ = self._hold_verified(found, now)
                 until = logic.iso_utc(min(held))
-            else:
-                self._note(f"#180: verified-good {name} is gone; nothing to freeze")
+                self._note(f"#180: froze verified point {name} until {until}")
+                break
+            self._note(f"#180: verified-good {candidate} is gone; nothing to freeze")
 
         # Write only the keys this step owns, onto the freshest record.
         fresh = self.aws.get_json_param(self.cfg.host_param(host)) or {}
@@ -713,11 +777,22 @@ class RestorePointsMixin:
         last = {"snapshot": name, "preRestoreSnapshot": pre, "at": logic.iso_utc(self._now()), "seconds": seconds}
         try:
             self._update_host_record(host, {"lastRestore": last})
+            self._resample_ladder(volumes)
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN restore done: {host}",
                             json.dumps({**plan, "preRestoreSnapshot": pre, "seconds": seconds}))
         except Exception as e:  # noqa: BLE001
             self._note(f"#180: restore done, but recording it failed ({type(e).__name__}: {e})")
         return {**plan, "preRestoreSnapshot": pre, "seconds": seconds, "notes": self.log}
+
+    def _resample_ladder(self, volumes):
+        """#222: after a restore, store a new snapshot-space sample for each volume. pre_restore_* now holds the
+        replaced blocks, and compared with the sample from before the restore that reads as an anomaly."""
+        now = logic.iso_utc(self._now())
+        for volume in volumes:
+            space = (self.ontap.volume(self.cfg.svm, volume, fields=self.ANOMALY_FIELDS) or {}).get("space") or {}
+            used = logic.dig(space, "snapshot", "used")
+            if isinstance(used, int):
+                self.aws.put_param(self.cfg.ladder_param(volume), json.dumps({"used": used, "at": now}))
 
     def _assert_only_host_initiators(self, host, iqn, luns):
         """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN)."""

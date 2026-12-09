@@ -112,7 +112,7 @@ class DrillMixin:
 
         #180, by snapshotSelection:
           newestLocked (default)  the newest locked restore point, older than any anomaly;
-          matchDrsPit             the newest one not later than the DRS point in time (G-12) or the anomaly;
+          matchDrsPit             the newest one not later than the DRS point in time (G-12), older than any anomaly;
           lastVerifiedGood        the host's recorded verified point, again;
           latest                  the old behaviour: a fresh, unlocked drill snapshot of now.
         No matching restore point: fail closed, nothing is cloned.
@@ -139,11 +139,9 @@ class DrillMixin:
             limit = logic.parse_iso(pit) if pit else None
             if limit is None:
                 raise FailClosed("G-12: matchDrsPit needs the DRS point in time, which DRS did not report")
-            if anomaly is not None and anomaly < limit:
-                limit = anomaly
-            name = logic.pick_locked_snapshot(snapshots, now, limit)
+            name = logic.pick_locked_snapshot(snapshots, now, not_after=limit, before=anomaly)
         else:  # newestLocked
-            name = logic.pick_locked_snapshot(snapshots, now, anomaly)
+            name = logic.pick_locked_snapshot(snapshots, now, before=anomaly)
 
         if not name:
             raise FailClosed(f"#180: no locked restore point ({selection}) on {volumes}"
@@ -204,16 +202,24 @@ class DrillMixin:
 
         So: set the policy to none (fail closed if it does not take), then turn locking off. ONTAP refuses the second
         step if a scheduled snapshot already landed on the clone; that only delays its teardown until that one lock
-        expires, so it is a warning.
+        expires, so it is a warning. What the note says follows the read-back, not the error: a lost connection can
+        come after ONTAP made the change (#222).
         """
         uuid = self.ontap.volume(svm, clone)["uuid"]
         self.ontap.set_volume_snapshot_policy(uuid, "none", enable_locking=False)
+        unlock_error = None
         try:
             self.ontap.disable_snapshot_locking(uuid)
         except OntapError as e:
-            self._note(f"#201: WARNING snapshot locking stays on for {clone} ({e}); its teardown waits until the "
-                       "locked snapshot expires")
+            unlock_error = e
         vol = self.ontap.volume(svm, clone, fields=self.CLONE_LADDER_FIELDS) or {}
+        if unlock_error is not None:
+            if vol.get("snapshot_locking_enabled") is False:
+                self._note(f"#201: turning snapshot locking off for {clone} reported an error ({unlock_error}), but "
+                           "locking is off")
+            else:
+                self._note(f"#201: WARNING snapshot locking stays on for {clone} ({unlock_error}); its teardown "
+                           "waits until the locked snapshot expires")
         policy = logic.dig(vol, "snapshot_policy", "name")
         if policy != "none":
             raise FailClosed(f"#201: drill clone {clone} still has snapshot policy {policy!r}; it would take locked "

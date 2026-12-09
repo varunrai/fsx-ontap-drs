@@ -85,7 +85,7 @@ variable "ontap_verify_tls" {
 }
 
 variable "enable_lab_actions" {
-  description = "Enable the mutating lab-only Lambda actions lab_setup and lab_cleanup (they map LUNs to arbitrary initiators and delete consistency groups). Must stay false outside the lab; only examples/lab sets it true."
+  description = "Enable the mutating lab-only Lambda actions lab_setup, lab_cleanup and lab_release_ladder (they map LUNs to arbitrary initiators, delete consistency groups and take the locked snapshot ladder off the lab volumes). Must stay false outside the lab; only examples/lab sets it true."
   type        = bool
   default     = false
 }
