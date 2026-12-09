@@ -10,10 +10,15 @@ Each action goes to the backend of the host it concerns:
   teardown, sweep, ladder_check                      every backend in turn; one failing backend never stops the others
   early_trigger                                      the fallback backend (it reads no ONTAP and no host record)
 
-A host record lives under its backend's SSM prefix and names its backend ("backend", absent = "default"). Routing fails
-closed when no backend, an unknown one, or several claim the host, or when a record sits under another backend's
-prefix. With one backend every action goes straight to its orchestrator: no lookup, no extra call.
+A host record lives under its backend's SSM prefix and may name its backend ("backend"). A record that names none
+belongs to the only backend on its prefix, else to "default" when "default" uses that prefix, else to nobody. Routing
+fails closed when no backend, an unknown one, or several claim the host, when a record sits under another backend's
+prefix, or when it is unreadable. sweep and ladder_check report (and notify) records no backend owns. A routing failure
+after the network may have been opened (verify_sessions, finalize) puts the instance back in the isolated security
+group. With one backend every action goes straight to its orchestrator: no lookup, no extra call.
 """
+
+import json
 
 from . import logic
 from .backends import DEFAULT
@@ -52,6 +57,13 @@ class Router:
         self.aws = _MemoAws(aws) if self.multi else aws
         self._make_ontap, self._make_orchestrator = make_ontap, make_orchestrator
         self._orchestrators = {}
+        # The backend that owns records naming no backend, per prefix (None: nobody, the prefix is shared).
+        users = {}
+        for b in self.backends.values():
+            users.setdefault(b.param_prefix, []).append(b.name)
+        self._unnamed_owner = {p: (names[0] if len(names) == 1 else DEFAULT if DEFAULT in names else None)
+                               for p, names in users.items()}
+        self._prefix_users = {p: sorted(names) for p, names in users.items()}
         # Non-DRS instances and early_trigger: "default" when there is one, else the first name.
         self.fallback = DEFAULT if DEFAULT in self.backends else sorted(self.backends)[0]
 
@@ -59,7 +71,8 @@ class Router:
     def _get(self, name):
         if name not in self._orchestrators:
             b = self.backends[name]
-            self._orchestrators[name] = self._make_orchestrator(self.cfg.for_backend(b), self._make_ontap(b), self.aws)
+            cfg = self.cfg.for_backend(b, claims_unnamed=self._unnamed_owner.get(b.param_prefix) == name)
+            self._orchestrators[name] = self._make_orchestrator(cfg, self._make_ontap(b), self.aws)
         return self._orchestrators[name]
 
     def backend(self, name=None):
@@ -77,24 +90,37 @@ class Router:
     def _owner(self, hostname):
         """The backend that holds the host's record, or None when no backend has one. Fails closed on doubt."""
         host = normalize_host(hostname)
-        found = []
-        for prefix in sorted({b.param_prefix for b in self.backends.values()}):
-            record = self.aws.get_json_param(f"{prefix}/host/{host}")
-            if record:
-                found.append((prefix, record))
         owners = []
-        for prefix, record in found:
-            name = logic.record_backend(record)
-            if name not in self.backends:
-                raise FailClosed(f"host {host}: its record under {prefix} names backend {name!r}, which is not in "
-                                 f"the registry {sorted(self.backends)}")
-            if self.backends[name].param_prefix != prefix:
-                raise FailClosed(f"host {host}: its record under {prefix} names backend {name!r}, whose records "
-                                 f"live under {self.backends[name].param_prefix}")
-            owners.append(name)
+        for prefix in sorted(self._prefix_users):
+            try:
+                record = self.aws.get_json_param(f"{prefix}/host/{host}")
+            except Exception as e:  # noqa: BLE001 - an unreadable record or SSM error: fail closed (and alert)
+                raise FailClosed(f"host {host}: its record under {prefix} is unreadable ({type(e).__name__}: {e})") \
+                    from e
+            if record:
+                owners.append(self._resolve(f"host {host}", prefix, record))
         if len(owners) > 1:
             raise FailClosed(f"host {host} is registered on several backends {owners}")
         return owners[0] if owners else None
+
+    def _resolve(self, what, prefix, record):
+        """The backend that owns a host record found under `prefix`; FailClosed when none does."""
+        if not isinstance(record, dict):
+            raise FailClosed(f"{what}: its record under {prefix} is not a JSON object")
+        name = record.get("backend")
+        if not name:
+            owner = self._unnamed_owner.get(prefix)
+            if owner is None:
+                raise FailClosed(f"{what}: its record under {prefix} names no backend, and {prefix} is shared by "
+                                 f"backends {self._prefix_users.get(prefix)}; set \"backend\" on the record")
+            return owner
+        if name not in self.backends:
+            raise FailClosed(f"{what}: its record under {prefix} names backend {name!r}, which is not in the "
+                             f"registry {sorted(self.backends)}")
+        if self.backends[name].param_prefix != prefix:
+            raise FailClosed(f"{what}: its record under {prefix} names backend {name!r}, whose records live under "
+                             f"{self.backends[name].param_prefix}")
+        return name
 
     def for_host(self, hostname):
         if not self.multi:
@@ -140,10 +166,24 @@ class Router:
         return self.for_instance(instance_id, mode_override).open_network(instance_id, mode_override)
 
     def verify_sessions(self, instance_id, mode_override="auto"):
-        return self.for_instance(instance_id, mode_override).verify_sessions(instance_id, mode_override)
+        return self._route_or_contain(instance_id, "verify_sessions", mode_override).verify_sessions(
+            instance_id, mode_override)
 
     def finalize(self, instance_id, mode, hostname, status="Success", detail=""):
-        return self.for_instance(instance_id).finalize(instance_id, mode, hostname, status, detail)
+        return self._route_or_contain(instance_id, "finalize").finalize(instance_id, mode, hostname, status, detail)
+
+    def _route_or_contain(self, instance_id, action, mode_override="auto"):
+        """for_instance for the steps after open_network: the instance may hold the drill or recovery network by
+        now, so a routing failure puts it back in the isolated security group before it fails closed (G-01). Only a
+        DRS recovery instance gets here with an error (others go to the fallback), so B-22 holds."""
+        try:
+            return self.for_instance(instance_id, mode_override)
+        except Exception as e:  # noqa: BLE001 - contain first, then fail closed with the cause
+            groups = self.cfg.isolated_sg_ids
+            if groups:
+                self.aws.set_security_groups(instance_id, groups)
+            done = f"instance isolated in {groups}" if groups else "no isolated security group configured"
+            raise FailClosed(f"{action} {instance_id}: routing failed ({type(e).__name__}: {e}); {done}") from e
 
     def early_trigger(self, instance_id):
         return self._get(self.fallback).early_trigger(instance_id)
@@ -210,4 +250,29 @@ class Router:
         for name, e in sorted(errors.items()):
             self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN {action} failed on backend {name}",
                             f"{type(e).__name__}: {e}")
-        return {"backends": results}
+        unowned = self._unowned()
+        if unowned:
+            self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN {action}: host records not owned by any backend",
+                            json.dumps(unowned, indent=1))
+        return {"backends": results, "unowned": sorted(unowned)}
+
+    def _unowned(self):
+        """{parameter: why} for host records no backend owns. Each backend's walk skips them, so without this they
+        would drop out of monitoring silently. Unreadable records are left to the walks, which report them."""
+        out = {}
+        for prefix in sorted(self._prefix_users):
+            try:
+                params = self.aws.list_params(f"{prefix}/host")
+            except Exception as e:  # noqa: BLE001 - reported, the walk itself already ran
+                out[f"{prefix}/host"] = f"could not list ({type(e).__name__}: {e})"
+                continue
+            for name, value in sorted(params.items()):
+                try:
+                    record = json.loads(value)
+                except ValueError:
+                    continue
+                try:
+                    self._resolve(name, prefix, record)
+                except FailClosed as e:
+                    out[name] = str(e)
+        return out

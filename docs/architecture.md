@@ -321,12 +321,18 @@ the SSM parameter that `BACKENDS_PARAM` names:
 Without `BACKENDS_PARAM` the Lambda has one backend, `default`, built from `ONTAP_HOST`, `ONTAP_SECRET_ARN`,
 `SVM_NAME` and `PARAM_PREFIX`, and behaves exactly as before. A missing or invalid registry fails every action.
 
-- A host record names its backend (`"backend": "fs2"`; absent means `default`) and lives under that backend's
-  `paramPrefix` (default: `PARAM_PREFIX`). `register_source` takes an optional `backend`.
+- A host record lives under its backend's `paramPrefix` (default: `PARAM_PREFIX`) and may name its backend
+  (`"backend": "fs2"`). A record that names none belongs to the only backend on its prefix, else to `default` when
+  `default` shares that prefix; on a prefix shared without `default`, every record must name its backend. So a
+  deployment that ran one copy per file system migrates without moving or rewriting records, by giving each backend
+  its old prefix. `register_source` takes an optional `backend`.
+- `sweep` and `ladder_check` report (and notify) host records that no backend owns, which would otherwise drop out of
+  monitoring. ladder_check samples of a backend other than `default` live under `<prefix>/ladder/<backend>/`.
 - Launch actions (`prepare`, `open_network`, `verify_sessions`, `finalize`) follow the instance to its DRS source
   server, its hostname and its host record. `ensure_ladder`, `restore_luns` and `clear_anomaly` follow the hostname.
-  Routing **fails closed** when no backend, an unknown backend or several backends claim the host, or when a record
-  sits under another backend's prefix.
+  Routing **fails closed** when no backend, an unknown backend or several backends claim the host, when a record
+  sits under another backend's prefix, or when it is unreadable. A routing failure in `verify_sessions` or
+  `finalize`, after the network may have been opened, first puts the instance back in the isolated security group.
 - `teardown`, `sweep` and `ladder_check` run on every backend. One unreachable backend fails only its own part: the
   others still run, and the failure is notified (teardown raises after all backends ran, so the event is retried).
 - Each backend's orchestrator acts only on its own host records, also when backends share a prefix.

@@ -39,7 +39,7 @@ def backend(name, prefix="/drs-fsxn", host=None):
                    prefix)
 
 
-def router(names=("a", "b"), owner="b", prefixes=None, ontap_fails=()):
+def router(names=("a", "b"), owner="b", prefixes=None, ontap_fails=(), named=True):
     """A Router over backends `names`; the host APP01 (record, LUNs, DRS launch DR) lives on `owner`.
 
     Returns (router, ontaps by name, the shared fake aws, CountingAws, made: names whose ONTAP client was built)."""
@@ -49,7 +49,7 @@ def router(names=("a", "b"), owner="b", prefixes=None, ontap_fails=()):
     ontaps = {n: (built_ontap if n == owner else FakeOntap()) for n in names}
     if owner in backends:
         rec = json.loads(aws.params.pop(HOST_PARAM))
-        if owner != logic.DEFAULT_BACKEND:
+        if owner != logic.DEFAULT_BACKEND and named:
             rec["backend"] = owner
         aws.params[f"{backends[owner].param_prefix}/host/APP01"] = json.dumps(rec)
     made = []
@@ -205,6 +205,68 @@ class RouterTests(unittest.TestCase):
         r.prepare(DR)
         self.assertEqual(counting.calls.count("recovery_instance"), 1)
         self.assertEqual(counting.calls.count("source_server"), 1)
+
+
+
+class ReviewFixTests(unittest.TestCase):
+    """Final review of #125 phase 1."""
+
+    # Critical 1: backends sharing a prefix must not share ladder_check samples (volume names repeat across SVMs).
+    def test_ladder_samples_are_per_backend(self):
+        from drs_fsxn.config import Config
+        self.assertEqual(Config(svm="s").ladder_param("data"), "/drs-fsxn/ladder/data")  # default: unchanged
+        self.assertEqual(Config(svm="s", backend="b").ladder_param("data"), "/drs-fsxn/ladder/b/data")
+        r, ontaps, aws, _, _ = router()
+        ontaps["b"].vols["app01_data"]["space"] = {"size": 100 * 2 ** 30, "snapshot": {"used": 10 * 2 ** 30}}
+        r.ladder_check()
+        written = [k for k in aws.params if "/ladder/" in k]
+        self.assertTrue(written)
+        self.assertTrue(all(k.startswith("/drs-fsxn/ladder/b/") for k in written), written)
+
+    # Important 2: a record without "backend" under a prefix only one backend uses belongs to that backend.
+    def test_unnamed_record_on_its_own_prefix_belongs_to_that_backend(self):
+        r, ontaps, _, _, _ = router(prefixes={"b": "/drs-fsxn2"}, named=False)
+        self.assertEqual(r.prepare(DR)["mode"], logic.DRILL)
+        self.assertTrue([v for v in ontaps["b"].vols if v.startswith("drl_")])
+        self.assertIn("APP01", json.dumps(r.sweep()["backends"]["b"]))  # its walk sees it too
+
+    def test_unnamed_record_on_a_shared_prefix_without_default_fails_closed_and_is_reported(self):
+        r, _, aws, _, _ = router(named=False)  # a and b share /drs-fsxn, no "default"
+        with self.assertRaisesRegex(FailClosed, "names no backend"):
+            r.prepare(DR)
+        out = r.sweep()
+        self.assertIn("/drs-fsxn/host/APP01", out["unowned"])
+        self.assertTrue(any("not owned by any backend" in n[0] for n in aws.notifications))
+
+    def test_record_of_an_unknown_backend_is_reported_by_the_walks(self):
+        r, _, aws, _, _ = router()
+        rec = json.loads(aws.params[HOST_PARAM])
+        aws.params[HOST_PARAM] = json.dumps({**rec, "backend": "c"})
+        self.assertIn(HOST_PARAM, r.ladder_check()["unowned"])
+        self.assertIn(HOST_PARAM, r.sweep()["unowned"])
+
+    def test_owned_records_are_not_reported(self):
+        r, _, _, _, _ = router()
+        self.assertEqual(r.sweep()["unowned"], [])
+
+    # Important 3: a routing failure after the network was opened must still contain the instance and alert.
+    def test_finalize_routing_failure_isolates_and_fails_closed(self):
+        for call in (lambda r: r.finalize(DR, logic.DRILL, "APP01", "Failed", "x"),
+                     lambda r: r.finalize(DR, logic.DRILL, "APP01"),
+                     lambda r: r.verify_sessions(DR)):
+            r, _, aws, _, _ = router()
+            aws.sgs[DR] = ["sg-iso", "sg-drill-iscsi"]
+            rec = json.loads(aws.params[HOST_PARAM])
+            aws.params[HOST_PARAM] = json.dumps({**rec, "backend": "c"})
+            with self.assertRaisesRegex(FailClosed, "isolated"):
+                call(r)
+            self.assertEqual(aws.sgs[DR], ["sg-iso"])
+
+    def test_unreadable_record_fails_closed(self):
+        r, _, aws, _, _ = router()
+        aws.params[HOST_PARAM] = "{not json"
+        with self.assertRaisesRegex(FailClosed, "unreadable"):
+            r.prepare(DR)
 
 
 if __name__ == "__main__":
