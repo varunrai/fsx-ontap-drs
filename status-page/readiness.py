@@ -380,6 +380,16 @@ def _ladder(rec, volumes, snapshots, cfg, now, fix):
                                     "(ONTAP cannot lock snapshots in a consistency group, #196) and drills fail "
                                     "closed until the host is on snapshotSelection=latest",
                   fix["latest"])
+    drift = rec.get("ladderDrift")
+    if isinstance(drift, dict) and drift.get("problems"):  # #202, recorded by the hourly ladder_check
+        copies = (rec.get("ladder") or {}).get("copies") or []
+        spec = ",".join(f"{c.get('schedule')}:{c.get('count')}:{c.get('retentionHours'):g}" for c in copies
+                        if isinstance(c, dict) and isinstance(c.get("retentionHours"), (int, float)))
+        since = _time(drift.get("since"))
+        when = f" for {_age((now - since).total_seconds())}" if since else ""
+        return _c("ladder", "crit", f"ladder weakened{when}: {'; '.join(map(str, drift['problems']))}. New snapshots "
+                                    "are weaker or missing; existing locks are unchanged",
+                  fix["onboard"] + (f" --ladder {spec}" if spec else ""))
     if snapshots is None or any(snapshots.get(v) is None for v in volumes):
         return _c("ladder", "unknown", "could not read the snapshots")
     stale_h = float(cfg.get("ladderStaleHours", LADDER_STALE_HOURS))
