@@ -14,6 +14,7 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
 USAGE
 }
+bad() { echo "$(basename "$0"): $*" >&2; usage >&2; exit 2; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -ge 1 && "$1" != -* ]] || { usage >&2; exit 2; }
 INSTANCE="$1"; shift
@@ -21,14 +22,15 @@ INSTANCE="$1"; shift
 FSX_ID="" CG="" IQN="" SVM=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fsx-id) FSX_ID="${2:-}"; shift 2 ;;
-    --cg)     CG="${2:-}"; shift 2 ;;
-    --svm)    SVM="${2:-}"; shift 2 ;;
-    --iqn)    IQN="${2:-}"; shift 2 ;;
-    --region) REGION="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
+    # #216: check the value first; a `shift 2` with one argument left would fail and loop forever.
+    --fsx-id|--cg|--svm|--iqn|--region) [[ $# -ge 2 && -n "$2" ]] || bad "$1 needs a value" ;;
     *) usage >&2; exit 2 ;;
   esac
+  case "$1" in
+    --fsx-id) FSX_ID="$2" ;; --cg) CG="$2" ;; --svm) SVM="$2" ;; --iqn) IQN="$2" ;; --region) REGION="$2" ;;
+  esac
+  shift 2
 done
 [[ -n "$FSX_ID" ]] || { usage >&2; exit 2; }
 
