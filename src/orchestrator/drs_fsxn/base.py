@@ -110,6 +110,15 @@ class OrchestratorBase:
         plan.update(extra or {})
         return plan
 
+    def _find_snapshot(self, volume_uuid, name):
+        """The snapshot called exactly `name` on the volume, or None. The ONTAP name filter also takes patterns, so
+        the exact match is checked here."""
+        return next((s for s in self.ontap.snapshots(volume_uuid, name) if s["name"] == name), None)
+
+    def _has_snapshot(self, volume, name):
+        """True when the volume (an ONTAP volume record) holds a snapshot called exactly `name`."""
+        return self._find_snapshot(volume["uuid"], name) is not None
+
     def _igroup_members(self, name):
         return self._members(self.ontap.igroup(self.cfg.svm, name))
 

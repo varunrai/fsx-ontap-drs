@@ -158,6 +158,17 @@ def lun_volume(lun):
     return lun["location"]["volume"]["name"]
 
 
+def dig(record, *keys):
+    """A value nested in an ONTAP or AWS record, or None when any level is missing or empty.
+
+    dig(vol, "clone", "parent_volume", "name") is ((vol.get("clone") or {}).get("parent_volume") or {}).get("name").
+    """
+    value = record
+    for key in keys:
+        value = (value or {}).get(key)
+    return value
+
+
 # ---------------------------------------------------------------- guards
 def assert_drill_owned_volume(volume, instance_id=None):
     """Only FlexClones named drl_* with our marker comment may be deleted."""
