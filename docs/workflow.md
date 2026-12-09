@@ -189,11 +189,18 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
 2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
 3. Disconnect and delete the DRS source server, then remove the post-launch action id that `configure-drs.sh` saved
    for it (`scripts/.launch-action-id-<source-server-id>`).
-4. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
-5. Delete the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`.
-6. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
-7. Run `terraform destroy`, retried once after step 6.
-8. Delete the collected snapshots. Other DRS volumes and snapshots are listed, never deleted, unless you pass a
+4. Tear down the drills still in the SVM ([#145](https://github.com/varunrai/fsx-ontap-drs/issues/145)). The
+   orchestrator removes a drill when its instance terminates, but asynchronously, and a drill clone left in the SVM
+   makes `terraform destroy` fail on the SVM ("non-root volumes"). For each drill clone `drl_*` on the lab file
+   systems whose instance is gone, the script invokes the orchestrator `teardown` on that file system's Lambda, then
+   waits (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`) until FSx no longer lists the clones. A clone that is still there
+   (its instance still runs, a snapshot lock holds it, or the teardown failed) is named, and step 8 does not run.
+5. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
+6. Delete the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`.
+7. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
+8. List the non-root volumes left in the lab file systems, then run `terraform destroy`, retried once after step 7.
+   If the SVM delete is rejected for non-root volumes, the retry first waits for the drill clones again.
+9. Delete the collected snapshots. Other DRS volumes and snapshots are listed, never deleted, unless you pass a
    `--purge-*` flag. Without `--yes` the script prints the plan and exits.
 
 ## 4. What happens when DRS launches an instance

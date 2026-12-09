@@ -370,10 +370,13 @@ run lab-down.sh --yes
 
 # #222 M6: c2 does not keep polling a scratch volume whose delete was refused
 RT='[["fsvol-0bbbbbbbbbbbbbbb1","drsfsxn_rt_1","vu-rt"]]'
+# (#145: a2 and the volume list before f describe too, so compare with one poll: polling would add describes)
+reset "$(jq -c --argjson r "$RT" '.restored=$r | .errors={"fsx delete-volume":"BadRequest) locked"}' <<<"$FULL")"
+EXTRA_ENV="LAB_DOWN_POLLS=1" run lab-down.sh --yes; d1=$(grep -c '^fsx describe-volumes' "$LOG")
 reset "$(jq -c --argjson r "$RT" '.restored=$r | .errors={"fsx delete-volume":"BadRequest) locked"}' <<<"$FULL")"
 EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
-[[ $RC -eq 1 ]] && grep -q 'FAILED: .*scratch' "$T/out" && [[ $(grep -c '^fsx describe-volumes' "$LOG") -le 2 ]] \
-  && ok "refused scratch delete: reported, not polled (M6)" || bad "c2 polling ($(grep -c '^fsx describe-volumes' "$LOG") describes, rc=$RC)"
+[[ $RC -eq 1 ]] && grep -q 'FAILED: .*scratch' "$T/out" && [[ $(grep -c '^fsx describe-volumes' "$LOG") -eq $d1 ]] \
+  && ok "refused scratch delete: reported, not polled (M6)" || bad "c2 polling ($(grep -c '^fsx describe-volumes' "$LOG") describes vs $d1, rc=$RC)"
 reset "$(jq -c --argjson r "$RT" '.restored=$r' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && grep -q 'delete-volume --volume-id fsvol-0bbbbbbbbbbbbbbb1' "$LOG" \
   && ok "accepted scratch delete: waited until gone" || bad "c2 accepted delete (rc=$RC)"
@@ -387,4 +390,70 @@ b=$(line_of '^backup list-backup-jobs'); f=$(line_of '^terraform .*destroy')
   && ok "running backup job on a lab volume reported before destroy (M5)" || bad "backup jobs (rc=$RC b=$b f=$f)"
 reset "$FULL"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q 'AWS Backup job' "$T/out" && ok "no running backup job: nothing reported" || bad "no backup jobs (rc=$RC)"
+# --- #145: drill clones still in the SVM make terraform destroy's SVM delete fail; a2 tears them down and waits
+DI=i-0eeeeeeeeeeeeeeee; DV=fsvol-0ddddddddddddddd1; DN=drl_0eeeeeeeeeeeeeeee_app01_data
+DRILL() { jq -c --arg v "$DV" --arg n "$DN" '.drill_clones=[[$v,$n,"vu-d"]]' <<<"$FULL"; }
+TD='lambda invoke.*"action":"teardown","instanceId":"i-0eeeeeeeeeeeeeeee"'
+reset "$FULL"; run lab-down.sh --dry-run
+b=$(grep -n -m1 '^b) ' "$T/out" | cut -d: -f1); a2=$(grep -n -m1 '^a2) ' "$T/out" | cut -d: -f1); c=$(grep -n -m1 '^c) ' "$T/out" | cut -d: -f1)
+[[ -n "$b" && -n "$a2" && -n "$c" ]] && (( b < a2 && a2 < c )) && grep -q 'non-root volumes' "$T/out" && [[ ! -s "$LOG" ]] \
+  && ok "#145 dry-run: a2 between b and c, f names the non-root volumes" || bad "#145 dry-run order (b=$b a2=$a2 c=$c)"
+# an active drill: torn down through the orchestrator after b and before c, waited for, then destroy runs
+reset "$(jq -c '.drill_lag=2' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+x=$(line_of '^drs delete-source-server'); td=$(line_of "$TD"); c=$(line_of '^lambda invoke.*lab_cleanup'); f=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$x" && -n "$td" && -n "$c" && -n "$f" ]] && (( x < td && td < c && c < f )) \
+  && [[ $(grep -c '^fsx describe-volumes' "$LOG") -ge 4 ]] && ! grep -q "fsx delete-volume --volume-id $DV" "$LOG" \
+  && grep -q '^ok: a2) the drill clones are gone' "$T/out" \
+  && ok "#145 active drill: teardown after b, waited until FSx no longer lists the clone, then destroy" \
+  || bad "#145 active drill (rc=$RC x=$x td=$td c=$c f=$f)"
+# an instance already gone from EC2 (not found) is torn down too
+reset "$(jq -c --arg i "$DI" '.instance_states={($i):"not-found"}' <<<"$(DRILL)")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q "$TD" "$LOG" && ok "#145 drill instance not found: torn down" || bad "#145 not found (rc=$RC)"
+# the clone is still listed after the wait: FAILED, named, and terraform destroy is not run
+reset "$(jq -c '.drill_lag=100' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=2" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q "^FAILED: a2) drill clone volumes still present: $DN ($DV)" "$T/out" \
+  && grep -q '^FAILED: f) terraform destroy not run' "$T/out" && ! grep -q '^terraform .*destroy' "$LOG" \
+  && [[ $(grep -c '^fsx describe-volumes' "$LOG") -eq 5 ]] \
+  && ok "#145 clone still listed after LAB_DOWN_POLLS: named, destroy not run, rc 1" || bad "#145 timeout (rc=$RC)"
+# a drill whose instance still runs is not torn down (and not waited for); destroy is not run
+reset "$(jq -c --arg i "$DI" '.instance_states={($i):"running"}' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && ! grep -q '"action":"teardown"' "$LOG" && grep -q "^skipped: a2) drill of $DI: its instance is running" "$T/out" \
+  && [[ $(grep -c '^fsx describe-volumes' "$LOG") -eq 3 ]] && ! grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#145 running drill instance: not torn down, not polled, destroy not run" || bad "#145 running (rc=$RC)"
+# a clone held by a snapshot lock (#201): reported, not waited for, destroy not run
+reset "$(jq -c --arg i "$DI" '.drill_held=[$i]' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^skipped: a2) teardown of the drill.*held by a snapshot lock' "$T/out" \
+  && [[ $(grep -c '^fsx describe-volumes' "$LOG") -eq 3 ]] && ! grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#145 clone held by a lock: reported, destroy not run" || bad "#145 held (rc=$RC)"
+# teardown fails (FunctionError): FAILED, destroy not run
+reset "$(jq -c --arg i "$DI" '.teardown_fails=[$i]' <<<"$(DRILL)")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: a2) teardown of the drill.*ONTAP unreachable' "$T/out" && ! grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#145 teardown fails: FAILED with the reason, destroy not run" || bad "#145 teardown fails (rc=$RC)"
+# FSx cannot be read: FAILED, destroy still attempted (as before)
+reset "$(jq -c '.fsx_describe_err="AccessDenied"' <<<"$(DRILL)")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: a2) drill clones: fsx describe-volumes' "$T/out" && grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#145 FSx unreadable: a2 FAILED, destroy still attempted" || bad "#145 fsx unreadable (rc=$RC)"
+# two file systems: the drill is torn down on the Lambda of the file system that holds its clone
+HB4='{"APP01":{"function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"},"APP02":{"function":"drs-fsxn2-orchestrator","param_prefix":"/drs-fsxn2","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
+reset "$(jq -c --arg v "$DV" '.vol_fs={($v):"fs-0bbbbbbbbbbbbbbbb"}' <<<"$(EXTRA_STATE | jq -c --arg v "$DV" --arg n "$DN" '.drill_clones=[[$v,$n,"vu-d"]]')")"
+EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB4 FAKE_TF_FSX_IDS={\"a\":\"fs-0aaaaaaaaaaaaaaaa\",\"b\":\"fs-0bbbbbbbbbbbbbbbb\"}" \
+  run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke --function-name drs-fsxn2-orchestrator .*"action":"teardown"' "$LOG" \
+  && ! grep -q 'lambda invoke --function-name drs-fsxn-orchestrator .*"action":"teardown"' "$LOG" \
+  && ok "#145 two file systems: teardown on the clone's own file system's Lambda" || bad "#145 two file systems (rc=$RC)"
+# no drill: no teardown call, one ok line, the rest unchanged
+reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '"action":"teardown"' "$LOG" && grep -q '^ok: a2) no drill clones' "$T/out" \
+  && ok "#145 no drill: no teardown call" || bad "#145 no drill (rc=$RC)"
+# before destroy the non-root volumes are named (the SVM root is not)
+reset "$(jq -c '.with_root=true' <<<"$FULL")"; run lab-down.sh --yes
+n=$(grep -n -m1 '^f) non-root volumes in the lab file systems:' "$T/out" | cut -d: -f1); o=$(grep -n -m1 '^ok: f) terraform destroy' "$T/out" | cut -d: -f1)
+[[ -n "$n" && -n "$o" ]] && (( n < o )) && grep -q '^f) non-root volumes.*app01_data (fsvol-0aaaaaaaaaaaaaaa1)' "$T/out" \
+  && ! grep -q '^f) non-root volumes.*svm_cfg_root' "$T/out" && ok "#145 non-root volumes named before destroy, root left out" || bad "#145 volume note (n=$n o=$o)"
+# destroy rejected for non-root volumes: wait for the drill clones, name the volumes, retry once
+reset "$FULL"; : >"$T/failonce"
+EXTRA_ENV="FAKE_TF_FAIL_ONCE=$T/failonce FAKE_TF_FAIL_MSG=Cannot_delete_storage_virtual_machine_while_it_has_non-root_volumes" run lab-down.sh --yes
+[[ $RC -eq 0 ]] && [[ $(grep -c '^terraform .*destroy' "$LOG") -eq 2 ]] && grep -q 'SVM still has non-root volumes' "$T/out" \
+  && [[ $(grep -c '^f) non-root volumes in the lab file systems' "$T/out") -eq 2 ]] && grep -q '^ok: f) terraform destroy (after retry)' "$T/out" \
+  && ok "#145 destroy rejected for non-root volumes: waited, named, retried once" || bad "#145 non-root retry (rc=$RC)"
 exit $fail

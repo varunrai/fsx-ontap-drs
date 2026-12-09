@@ -242,6 +242,8 @@ snapshots DRS made for the lab source, and lists leftovers. Every step tolerates
 - `--extra-host <instance-id>[:<consistency-group>]` (repeatable) also tears down another onboarded server: its
   recovery instances, source server, snapshots and consistency group. Only the instances you name are touched.
   FSx volumes you created outside Terraform must be deleted by hand first, or `terraform destroy` stops at the SVM.
+  Drill clones (`drl_*`) are the exception: `lab-down.sh` tears down each drill whose instance is gone through the
+  orchestrator and waits for its clones, and does not run `terraform destroy` while one is still there.
 - Without Terraform outputs and without a Region the AWS steps are skipped; pass `--region`.
 - After a failback, a **reversed AZ-B recovery instance** may remain; terminate it in EC2.
 - If a security-group delete still reports "retry later" after polling (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`),
