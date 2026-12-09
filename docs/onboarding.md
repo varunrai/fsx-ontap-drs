@@ -277,8 +277,24 @@ module "backup" {
   ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)); check the copy jobs after the first backup.
 - Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes` restores the newest
   recovery point to a scratch volume, compares the LUNs and deletes it (only the scratch volume of that run, by its
-  exact name). Run it monthly: the status page warns after 30 days. In a lab with several file systems it uses the
-  orchestrator of the volume's own file system (Terraform output `host_backends`). A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
+  exact name). Run it monthly: the status page warns after 30 days. With several file systems on one orchestrator
+  it reads the LUNs and records the result through the volume's own file system (the registry entry with its FSx
+  id). A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
+
+### Several file systems on one orchestrator
+
+When the module serves several file systems (`file_systems`, [#125](https://github.com/varunrai/fsx-ontap-drs/issues/125)),
+the scripts need to know which one a server is on. Name it with `--backend <name>` (`onboard.sh`, `preflight.sh`,
+`backup-restore-test.sh`; `drs-test.sh --backend <name> <command>`) or `DRS_FSXN_BACKEND=<name>`. The scripts read
+the backend registry, `<param_prefix>/backends` (the operator needs `ssm:GetParameter` on it; it holds the ONTAP
+secret ARNs, never the secrets), for that file system's host-record prefix and FSx id.
+
+- An `--fsx-id` you pass selects the file system with that id, so `--backend` can be left out then. The Terraform
+  default `fsx_file_system_id` never selects one.
+- With several file systems and no name, the script stops before it changes anything and lists the names. It never
+  falls back to `default` on its own.
+- With one file system, or a deployment without `file_systems`, nothing changes: no name is needed or sent.
+- `drs-test.sh inspect <instance>` and `terminate` need no name: the Lambda finds the instance's file system itself.
 
 ## Environment overrides
 
@@ -290,7 +306,8 @@ them, or to run without Terraform state:
 | `TF_DIR` | Directory whose Terraform outputs are read (`examples/existing` for your own server) |
 | `REGION` | Region (otherwise a Terraform output `region`, then `AWS_REGION` / `AWS_DEFAULT_REGION`) |
 | `DRS_FSXN_FN` | Orchestrator Lambda function name |
-| `DRS_FSXN_PREFIX` | SSM parameter prefix |
+| `DRS_FSXN_PREFIX` | Deployment SSM parameter prefix (`/<name_prefix>`; the backend registry and disk reports live there) |
+| `DRS_FSXN_BACKEND` | The file system's registry name when the orchestrator serves several ([above](#several-file-systems-on-one-orchestrator)) |
 | `DRS_FSXN_HOST` | Host name, for `drs-test.sh`, `configure-drs.sh`, `install-drs-agent.sh` |
 | `DRS_FSXN_SRC` | Source EC2 instance id, for the same scripts |
 

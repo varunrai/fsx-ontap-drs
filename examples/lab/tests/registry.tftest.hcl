@@ -90,7 +90,7 @@ run "status_secret_for_unknown_name" {
   command = plan
 
   variables {
-    additional_status_ontap = { nope = { secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:x" } }
+    additional_status_ontap = { nope = { secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x" } }
   }
 
   expect_failures = [var.additional_status_ontap]
