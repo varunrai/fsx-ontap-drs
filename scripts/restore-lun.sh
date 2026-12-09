@@ -56,7 +56,8 @@ require_region
 
 payload() { # payload <dryRun true|false>
   jq -cn --arg h "$HOST_KEY" --arg s "$SNAP" --argjson d "$1" \
-    '{action: "restore_luns", hostname: $h, confirmHostname: $h, dryRun: $d} + (if $s == "" then {} else {snapshot: $s} end)'
+    '{action: "restore_luns", hostname: $h, confirmHostname: $h, dryRun: $d}
+     + (if $s == "" then {} else {snapshot: $s} end)'
 }
 
 plan="$(invoke_lambda "$(payload true)")"
@@ -72,6 +73,9 @@ fi
 
 log "restoring $HOST_KEY (the current state is kept first)"
 res="$(invoke_lambda "$(payload false)")"
-echo "Kept the state before the restore as: $(jq -r '.preRestoreSnapshot' <<<"$res") (unlocked; delete it when no longer needed)"
-echo "Restored $(jq -r '.luns | length' <<<"$res") LUN(s) from $(jq -r '.snapshot' <<<"$res") in $(jq -r '.seconds' <<<"$res") s."
-echo "Start the instance when ready: aws ec2 start-instances --instance-ids $(jq -r '.instanceId // "<instance-id>"' <<<"$res")"
+echo "Kept the state before the restore as: $(jq -r '.preRestoreSnapshot' <<<"$res")" \
+  "(unlocked; delete it when no longer needed)"
+echo "Restored $(jq -r '.luns | length' <<<"$res") LUN(s) from $(jq -r '.snapshot' <<<"$res")" \
+  "in $(jq -r '.seconds' <<<"$res") s."
+echo "Start the instance when ready:" \
+  "aws ec2 start-instances --instance-ids $(jq -r '.instanceId // "<instance-id>"' <<<"$res")"

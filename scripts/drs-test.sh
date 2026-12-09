@@ -11,16 +11,22 @@
 
 # DRS_FSXN_HOST/DRS_FSXN_SRC (existing servers, scripts/onboard.sh) or the lab Terraform outputs.
 # Generic HOST/SRC from the environment are ignored: a stray exported HOST must never pick the server.
-# Another lab source: DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill (its file system's orchestrator is used, see common.sh).
+# Another lab source: DRS_FSXN_HOST=APP03 scripts/drs-test.sh drill
+# (its file system's orchestrator is used, see common.sh).
 HOST="${DRS_FSXN_HOST:-$(tf_out source_hostname)}"
 if [[ -n "${DRS_FSXN_SRC:-}" ]]; then SRC="$DRS_FSXN_SRC"
 elif [[ -n "${DRS_FSXN_HOST:-}" ]]; then   # another lab source: look its instance up (Terraform output sources)
   SRC="$(tf_out_json sources 2>/dev/null | jq -r --arg h "$(host_key "$HOST")" '.[$h] // empty' 2>/dev/null || true)"
-  [[ -n "$SRC" ]] || die "no instance for $HOST: set DRS_FSXN_SRC (it is not a lab source in Terraform output sources)"
+  [[ -n "$SRC" ]] \
+    || die "no instance for $HOST: set DRS_FSXN_SRC (it is not a lab source in Terraform output sources)"
 else SRC="$(tf_out source_instance_id)"; fi
 
-start_launch() { # $1 = --is-drill | --no-is-drill
-  local sid job iid status i
+# start_launch <--is-drill|--no-is-drill>: start the launch, wait for the job and the post-launch actions,
+# print the recovery instance id.
+start_launch() {
+  local sid job iid status i runs_query
+  runs_query='items[0].participatingServers[0].launchActionsStatus.runs[]'
+  runs_query+='.{action:action.name,status:status,failure:failureReason}'
   sid="$(source_server_id "$HOST")"
   job="$(aws drs start-recovery $1 --source-servers "sourceServerID=$sid" --query job.jobID --output text)"
   log "job $job started ($1)"
@@ -30,13 +36,14 @@ start_launch() { # $1 = --is-drill | --no-is-drill
     sleep 20
   done
   # participatingServers carries no instance ID; LAUNCH_END in the job log does.
-  iid="$(aws drs describe-job-log-items --job-id "$job" --query "items[?event=='LAUNCH_END'] | [0].eventData.targetInstanceID" --output text)"
+  iid="$(aws drs describe-job-log-items --job-id "$job" \
+    --query "items[?event=='LAUNCH_END'] | [0].eventData.targetInstanceID" --output text)"
   log "job $job $status, recovery instance $iid"
   log "waiting for post-launch actions"
   for i in $(seq 1 120); do
     local runs
-    runs="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" \
-      --query 'items[0].participatingServers[0].launchActionsStatus.runs[].{action:action.name,status:status,failure:failureReason}' --output json)"
+    runs="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" --query "$runs_query" --output json)"
+    # done when there is at least one run and none is still in progress
     if ! jq -e 'map(select(.status=="IN_PROGRESS" or .status==null)) | length > 0' <<<"$runs" >/dev/null \
       && jq -e 'length > 0' <<<"$runs" >/dev/null; then
       jq . <<<"$runs" >&2; break
@@ -52,7 +59,8 @@ case "${1:-}" in
     [[ "${CONFIRM:-}" == "yes" ]] || die "real recovery modifies production igroups; set CONFIRM=yes"
     start_launch --no-is-drill ;;
   inspect)
-    invoke_lambda "$(jq -cn --arg i "${2:-}" 'if $i == "" then {action:"inspect"} else {action:"inspect",instanceId:$i} end')" | jq . ;;
+    invoke_lambda "$(jq -cn --arg i "${2:-}" \
+      'if $i == "" then {action:"inspect"} else {action:"inspect",instanceId:$i} end')" | jq . ;;
   verify)
     [[ -n "${2:-}" ]] || die "instance id required"
     log "security groups: $(aws ec2 describe-instances --instance-ids "$2" \
@@ -83,9 +91,14 @@ case "${1:-}" in
       if [[ "$left" == "0" ]]; then
         # DRS keeps the recovery-instance record after the instance is gone; drop it (#71). Not fatal.
         for j in $(seq 1 20); do
-          st="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" --query 'items[0].ec2InstanceState' --output text 2>/dev/null || true)"
-          [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]] && { aws drs disconnect-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1; sleep 5
-            aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 && log "recovery-instance record deleted"; break; }
+          st="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" \
+            --query 'items[0].ec2InstanceState' --output text 2>/dev/null || true)"
+          if [[ "$st" == "NOT_FOUND" || "$st" == "TERMINATED" ]]; then
+            aws drs disconnect-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1; sleep 5
+            aws drs delete-recovery-instance --recovery-instance-id "$2" >/dev/null 2>&1 \
+              && log "recovery-instance record deleted"
+            break
+          fi
           [[ -z "$st" || "$st" == "None" ]] && break
           sleep 15
         done

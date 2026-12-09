@@ -37,6 +37,7 @@ for i in $(seq 1 30); do
   sleep 30
 done
 
+# mpio_state: none (MPIO not installed), installed (not claiming iSCSI yet) or claimed
 mpio_state() {
   run_ps "$SRC" "\$f = (Get-WindowsFeature Multipath-IO).Installed
 if (-not \$f -or -not (Get-Command Get-MSDSMSupportedHW -ErrorAction SilentlyContinue)) { 'none'; exit }
@@ -59,7 +60,8 @@ actual_iqn="$(run_ps "$SRC" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').
 # ONTAP cannot lock snapshots on consistency-group members.
 log "lab_setup: LUNs (one volume), prod igroup"
 invoke_lambda "$(jq -cn --arg iqn "$IQN" --arg n "$NM" '{action:"lab_setup",iqn:$iqn,igroup:("ig_" + $n),
-  luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},{volume:($n + "_data"),name:"lun1",sizeGb:20,lunId:1}]}')" | jq .
+  luns:[{volume:($n + "_data"),name:"lun0",sizeGb:50,lunId:0},
+        {volume:($n + "_data"),name:"lun1",sizeGb:20,lunId:1}]}')" | jq .
 
 log "iSCSI login + lab disks"
 run_doc "$SRC" "$DOC" "$(jq -cn --arg t "$TARGETS" '{IscsiTargets:[$t],Step:["connect"]}')"

@@ -54,7 +54,9 @@ if [[ "$SSM_ONLINE" == true ]]; then
 if (-not \$f -or -not (Get-Command Get-MSDSMSupportedHW -ErrorAction SilentlyContinue)) { 'none'; exit }
 if (Get-MSDSMSupportedHW | ? { \$_.VendorId -eq 'MSFT2005' -and \$_.ProductId -eq 'iSCSIBusType_0x9' }) { 'claimed' } else { 'installed' }" | tr -d '\r\n ' || true)"
   [[ "$state" == "claimed" ]] && MPIO=true || { [[ -n "$state" ]] && MPIO=false; }
-  [[ -n "$IQN" ]] || IQN="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" | tr -d '\r\n ' || true)"
+  [[ -n "$IQN" ]] \
+    || IQN="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" \
+      | tr -d '\r\n ' || true)"
   HOSTNAME_HINT="$(run_ps "$INSTANCE" '$env:COMPUTERNAME' | tr -d '\r\n ' || true)"
   # connections per target address (the design expects 2 to each LIF); unknown when the query fails
   sess="$(run_ps "$INSTANCE" '@(Get-IscsiConnection -ErrorAction SilentlyContinue | Group-Object TargetAddress | ForEach-Object { $_.Count }) -join ","' | tr -d '\r\n ' || true)"
@@ -76,9 +78,14 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   log "ONTAP facts via Lambda preflight_facts"
   err="$(mktemp)"; rc=0
   resp="$(invoke_lambda "$(jq -cn --arg i "$IQN" --arg c "$CG" --arg s "$SVM" \
-    '{action:"preflight_facts", iqn:$i} + (if $c == "" then {} else {consistencyGroup:$c} end) + (if $s == "" then {} else {svm:$s} end)')" 2>"$err")" || rc=$?
-  if [[ $rc -ne 0 ]] || ! jq -e 'type == "object" and (has("error") | not) and (has("errorMessage") | not) and has("luns")' <<<"$resp" >/dev/null 2>&1; then
-    log "preflight: ONTAP preflight_facts failed: $(head -c 200 "$err" | tr '\r\n' '  ' | sed 's/  */ /g') (facts left unknown)"
+    '{action:"preflight_facts", iqn:$i} + (if $c == "" then {} else {consistencyGroup:$c} end)
+     + (if $s == "" then {} else {svm:$s} end)')" 2>"$err")" || rc=$?
+  # A failed call, or an answer that is an error or has no LUN list, leaves every ONTAP fact unknown.
+  if [[ $rc -ne 0 ]] \
+    || ! jq -e 'type == "object" and (has("error") | not) and (has("errorMessage") | not) and has("luns")' \
+      <<<"$resp" >/dev/null 2>&1; then
+    log "preflight: ONTAP preflight_facts failed: $(head -c 200 "$err" | tr '\r\n' '  ' | sed 's/  */ /g')" \
+      "(facts left unknown)"
     resp=""
   fi
   rm -f "$err"
@@ -103,12 +110,15 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   fi
 fi
 
+# The facts onboarding.preflight checks; an empty value is null (unknown).
 facts="$(jq -cn --arg dt "$DEPLOY" --argjson ssm "$SSM_ONLINE" --argjson mpio "$MPIO" --arg iqn "$IQN" \
-  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" --argjson lifs "$LIFS" --argjson sess "$SESS" --arg drs "$DRS" '{
+  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" \
+  --argjson lifs "$LIFS" --argjson sess "$SESS" --arg drs "$DRS" '{
     fsx_deployment_type: (if $dt == "" then null else $dt end), ssm_online: $ssm, mpio_claimed: $mpio,
     host_iqn: (if $iqn == "" then null else $iqn end), igroup_lun_count: $luns, volume_names: $vols,
     consistency_group: (if $cg == "" then null else $cg end),
     consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs, iscsi_sessions: $sess,
     drs_agent_state: (if $drs == "" then null else $drs end)}')"
 
-PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight ${PREFLIGHT_JSON_OUT:+--json-out "$PREFLIGHT_JSON_OUT"} <<<"$facts"
+PYTHONPATH="$REPO_ROOT/src" exec python3 -m onboarding.preflight \
+  ${PREFLIGHT_JSON_OUT:+--json-out "$PREFLIGHT_JSON_OUT"} <<<"$facts"
