@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tear the lab down in dependency order. DRS creates resources Terraform does not know about and
 # they block `terraform destroy`, so each is removed first; every step tolerates "not found".
-# The steps run in this order: 0, a, b, c, c2, d, e, f, h, i, g (g last, so it lists what is left).
+# The steps run in this order: 0, a, b, a2, c, c2, d, e, f, h, i, g (g last, so it lists what is left).
 # #NNN numbers are GitHub issues of this repo; F-9 is a finding in docs/validation/evidence.md.
 #   0) (#180) before anything is deleted: read the snapshot locks on every lab volume through each orchestrator
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
@@ -13,13 +13,21 @@
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance, then remove the post-launch action id that
 #      configure-drs.sh saved for it (scripts/.launch-action-id-<source-server-id>, #226)
+#   a2) (#145) drill clones drl_<instance>_* on the lab file systems: the orchestrator tears a drill down when its
+#      instance terminates, but that is event driven and asynchronous, and a clone still in the SVM makes the SVM
+#      delete in terraform destroy fail. For each drill whose instance is gone (terminated, shutting down or not
+#      found), invoke the orchestrator teardown on the Lambda of its file system, then wait (LAB_DOWN_POLLS x
+#      LAB_DOWN_SLEEP) until FSx no longer lists the clones. Clones still listed stop step f (terraform destroy is not
+#      run) and are named. Nothing is deleted here directly: teardown checks the drill marker before it deletes.
 #   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue,
 #      blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
 #   d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder (ladder_check samples) and /backup
 #   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
 #      (replication ENIs draining) is polled (LAB_DOWN_POLLS x LAB_DOWN_SLEEP) before falling back to "retry later"
-#   f) terraform destroy; if it fails and the VPC is known, step e runs once more and destroy is retried once
+#   f) terraform destroy, after naming the non-root volumes left in the lab file systems (#145); if it fails and
+#      the VPC is known, step e runs once more and destroy is retried once. A failure on the SVM's non-root volumes
+#      first waits for the drill clones again (as in a2).
 #   h) delete exactly the EBS snapshot ids DRS reported for the lab source server (collected before step b with
 #      describe-recovery-snapshots, since the server cannot name them once deleted); not-found is tolerated.
 #      With --purge-orphan-snapshots, also delete every self-owned snapshot tagged AWSElasticDisasterRecoveryManaged,
@@ -101,6 +109,8 @@ print_plan() {
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance" \
     "(and its saved launch action id, .launch-action-id-<source-server-id>)"
+  echo "a2) drill clones drl_* on the lab file systems: orchestrator teardown for each drill whose instance is gone,"
+  echo "    then wait until FSx no longer lists them; clones still listed stop step f (terraform destroy)"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists;" \
     "a source on a second file system uses that file system's Lambda)"
   echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems" \
@@ -108,8 +118,10 @@ print_plan() {
   echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup" \
     "(every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
-  echo "f) terraform destroy (if it fails, retry step e once, then destroy once more); an air-gapped backup vault is"
-  echo "   left out of Terraform first (it cannot be deleted before its minimum retention) and named"
+  echo "f) name the non-root volumes left in the lab file systems, then terraform destroy (if it fails, retry step e"
+  echo "   once, or wait for the drill clones when the SVM still has non-root volumes, then destroy once more);"
+  echo "   an air-gapped backup vault is left out of Terraform first (it cannot be deleted before its minimum"
+  echo "   retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs" \
     "only if the region has no DRS source servers and no recovery instances"
@@ -187,12 +199,14 @@ LAB_SOURCES="$( { [[ -d "$TF_DIR" ]] && tf_out_json sources 2>/dev/null; } || tr
 # A lab with several file systems has one orchestrator Lambda and SSM prefix per file system (Terraform output
 # host_backends). CG_FN maps each consistency group to the Lambda that owns its file system; PREFIXES lists every
 # prefix to clean. Without that output there is one of each (FN, PREFIX).
-declare -A CG_FN=()
+declare -A CG_FN=() FS_FN=()   # FS_FN: file system id -> the Lambda that manages it (#145, drill teardown)
 PREFIXES=("${PREFIX%/}")
 register_host_backend() { # <host> <consistency-group>
-  local hb fn pf; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
+  local hb fn pf fs; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
   fn="$(jq -r '.function' <<<"$hb")"; pf="$(jq -r '.param_prefix' <<<"$hb")"; pf="${pf%/}"
+  fs="$(jq -r '.fsx_file_system_id // empty' <<<"$hb")"
   CG_FN["$2"]="$fn"
+  [[ -z "$fs" ]] || FS_FN["$fs"]="$fn"
   [[ " ${PREFIXES[*]} " == *" $pf "* ]] || PREFIXES+=("$pf")
 }
 [[ -n "$LAB_HOST" ]] && register_host_backend "$LAB_HOST" "$CG"
@@ -460,6 +474,112 @@ drs_teardown() {
 drs_teardown "$SRC"
 for x in "${EXTRA_INSTS[@]+"${EXTRA_INSTS[@]}"}"; do echo "extra host $x"; drs_teardown "$x"; done
 
+# The lab file systems (Terraform output fsx_file_system_ids). Steps a2, c2 and the volume list before f look only here.
+FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null | jq -r '.[]' 2>/dev/null; } || true)"
+# lab_volumes: LAB_VOLS = the FSx volumes of the lab file systems, one "<id> <name> <file system> <lifecycle> <svm
+# root>" row each (tab separated). FSx lists the volumes ONTAP made too, such as drill clones. Returns 1 on failure.
+lab_volumes() {
+  aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
+  [[ $ARC -eq 0 ]] || return 1
+  LAB_VOLS="$(jq -r '.Volumes[]? | [.VolumeId, .Name, .FileSystemId, (.Lifecycle // ""),
+    (.OntapConfiguration.StorageVirtualMachineRoot // false | tostring)] | @tsv' <<<"$AOUT")"
+}
+
+# a2) (#145) drill clones. Names (orchestrator logic.py): drill_tag = drl_<instance id without "i-">, a clone is
+#     <tag>_<parent volume>. A clone still in the SVM makes terraform destroy's SVM delete fail ("non-root volumes").
+# drill_clones: DRILL_LEFT = one "<instance id> <file system> <volume name> <volume id>" row per drill clone the lab
+# file systems still list (tab separated). Returns 1 when FSx cannot be read.
+drill_clones() {
+  lab_volumes || return 1
+  DRILL_LEFT="$(while IFS=$'\t' read -r vid vname vfs _ _; do
+    [[ "$vname" =~ ^drl_([0-9a-f]{8,17})_ ]] && printf 'i-%s\t%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "$vfs" "$vname" "$vid"
+  done <<<"$LAB_VOLS")" || true
+  return 0
+}
+declare -A DRILL_KEPT=()   # instance id -> why its clones stay (they are not waited for)
+# drill_waiting: true while a listed clone belongs to a drill that was torn down (it is going away)
+drill_waiting() {
+  local iid
+  while IFS=$'\t' read -r iid _; do
+    [[ -n "$iid" && -z "${DRILL_KEPT[$iid]+x}" ]] && return 0
+  done <<<"$DRILL_LEFT"
+  return 1
+}
+# drill_wait: poll (at most LAB_DOWN_POLLS) until no torn-down drill's clone is listed; DRILL_BLOCK names what is left
+DRILL_BLOCK=""
+drill_wait() {
+  local n=0 ok_read=true
+  drill_clones || ok_read=false
+  while $ok_read && drill_waiting && (( n < ${LAB_DOWN_POLLS:-30} )); do
+    n=$((n + 1))
+    sleep "${LAB_DOWN_SLEEP:-10}"
+    drill_clones || ok_read=false
+  done
+  if ! $ok_read; then
+    failed "a2) drill clones: fsx describe-volumes ($AERR); terraform destroy may fail on the SVM" a2
+    return 1
+  fi
+  DRILL_BLOCK="$(cut -f3,4 <<<"$DRILL_LEFT" | sed '/^$/d' | awk -F'\t' '{printf "%s%s (%s)", s, $1, $2; s=", "}')"
+  [[ -z "$DRILL_BLOCK" ]]
+}
+# instance_state <instance-id>: the EC2 state, "not-found", or "unknown (<error>)"
+instance_state() {
+  aws_try aws ec2 describe-instances --instance-ids "$1" --query 'Reservations[].Instances[].State.Name' --output text
+  if [[ $ARC -eq 0 ]]; then
+    local st="${AOUT//None/}"; printf '%s' "${st:-not-found}"
+  elif grep -q 'InvalidInstanceID.NotFound' <<<"$AERR"; then
+    printf 'not-found'
+  else
+    printf 'unknown (%s)' "$AERR"
+  fi
+}
+if [[ -z "$FSX_IDS" ]] || ! $CAN_AWS; then
+  skipped "a2) drill clones: no lab file system known"
+elif ! drill_clones; then
+  failed "a2) drill clones: fsx describe-volumes ($AERR); terraform destroy may fail on the SVM" a2
+elif [[ -z "$DRILL_LEFT" ]]; then
+  ok "a2) no drill clones drl_* on the lab file systems"
+else
+  while IFS=$'\t' read -r iid dfs; do
+    state="$(instance_state "$iid")"
+    case "$state" in
+      terminated|shutting-down|not-found) ;;
+      *) DRILL_KEPT["$iid"]="its instance is $state"
+         skipped "a2) drill of $iid: its instance is $state, so its clones stay; terminate it and rerun"
+         continue ;;
+    esac
+    dfn="${FS_FN[$dfs]:-$FN}"
+    if [[ -z "$dfn" ]]; then
+      DRILL_KEPT["$iid"]="no orchestrator Lambda known"
+      failed "a2) drill of $iid on $dfs: no orchestrator Lambda known to tear it down" a2
+      continue
+    fi
+    req="$(jq -cn --arg i "$iid" '{action: "teardown", instanceId: $i}')"
+    ef="$(mktemp)"
+    if res="$( ( FN="$dfn"; invoke_lambda "$req" ) 2>"$ef")"; then
+      held="$(jq -r '(.held // {}) | to_entries | map("\(.key): \(.value)") | join("; ")' <<<"$res" 2>/dev/null || true)"
+      if [[ -n "$held" ]]; then
+        # #201: a clone with a running snapshot lock cannot be deleted until the lock runs out
+        DRILL_KEPT["$iid"]="held by a snapshot lock"
+        skipped "a2) teardown of the drill of $iid on $dfn: held by a snapshot lock ($held); rerun once it runs out"
+      else
+        ok "a2) teardown of the drill of $iid on $dfn: removed $(jq -c '.removed // []' <<<"$res" 2>/dev/null)"
+      fi
+    else
+      DRILL_KEPT["$iid"]="teardown failed"
+      failed "a2) teardown of the drill of $iid on $dfn ($(tr '\n' ' ' <"$ef" | cut -c1-300))" a2
+    fi
+    rm -f "$ef"
+  done < <(cut -f1,2 <<<"$DRILL_LEFT" | sort -u)
+  if drill_wait; then
+    ok "a2) the drill clones are gone from the lab file systems"
+  elif [[ -n "$DRILL_BLOCK" ]]; then
+    why=""; for k in "${!DRILL_KEPT[@]}"; do why+="${why:+; }$k: ${DRILL_KEPT[$k]}"; done
+    msg="a2) drill clone volumes still present: $DRILL_BLOCK (${why:-still deleting after the wait});"
+    failed "$msg terraform destroy is not run, its SVM delete would be rejected" a2
+  fi
+fi
+
 # c) lab_cleanup, on the Lambda of the file system that holds each consistency group
 ALL_CGS=("$CG" "${EXTRA_CGS[@]+"${EXTRA_CGS[@]}"}")
 CLEAN_FNS=("$FN")
@@ -490,7 +610,6 @@ fi
 
 # c2) (#186) scratch volumes drsfsxn_rt_* that backup-restore-test.sh left (an interrupted run, a failed delete)
 #     block the SVM delete in terraform destroy. Only volumes with that name prefix on the lab's own file systems.
-FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null | jq -r '.[]' 2>/dev/null; } || true)"
 # rt_vols: describe the lab file systems; RT_LIVE = scratch volumes not yet deleting, RT_ALL = every scratch volume
 rt_vols() {
   aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
@@ -580,6 +699,19 @@ sg_cleanup() {
 sg_cleanup
 
 # f) terraform destroy
+# lab_volume_note: (#145) name the non-root volumes still in the lab file systems, so a rejected SVM delete
+# ("non-root volumes") is explained in the log instead of looking like a hang.
+lab_volume_note() {
+  [[ -n "$FSX_IDS" ]] && $CAN_AWS || return 0
+  if lab_volumes; then
+    local list; list="$(awk -F'\t' '$5 != "true" && $1 != "" {
+      printf "%s%s (%s%s)", s, $2, $1, ($4 != "" && $4 != "CREATED") ? ", " $4 : ""; s = ", " }' <<<"$LAB_VOLS")"
+    echo "f) non-root volumes in the lab file systems: ${list:-none}"
+  else
+    skipped "f) could not list the lab volumes before terraform destroy ($AERR)"
+  fi
+}
+NONROOT='non-root volumes'   # what FSx answers when the SVM delete finds a volume left (#145)
 # #222 M5: an AWS Backup job still running on a lab volume can make destroy fail on that volume; name it first.
 if $CAN_AWS && [[ -n "$FSX_IDS" ]]; then
   aws_try aws backup list-backup-jobs --by-state RUNNING --output json
@@ -597,6 +729,9 @@ err="$(mktemp)"; trc=0
 STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>"$err")" || trc=$?
 if [[ $trc -ne 0 ]] && ! grep -Eiq 'No state file' "$err"; then
   failed "terraform state list failed ($(tr '\n' ' ' <"$err")); not treating it as already destroyed" f
+elif [[ $trc -eq 0 && -n "$STATE_LIST" && -n "$DRILL_BLOCK" ]]; then
+  msg="f) terraform destroy not run: drill clone volumes $DRILL_BLOCK are still in the lab SVM (step a2);"
+  failed "$msg rerun lab-down once they are gone" f
 elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
   # #186: an air-gapped backup vault (opt-in backup_air_gapped) cannot be deleted while it holds recovery points
   # younger than its minimum retention, so destroy would fail on it. Leave it out of Terraform and name it.
@@ -610,11 +745,22 @@ elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
       failed "terraform state rm $addr failed; destroy may fail on the air-gapped vault" f
     fi
   done <<<"$STATE_LIST"
-  if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then
+  lab_volume_note
+  tlog="$(mktemp)"
+  if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false 2>&1 | tee "$tlog"; then
     ok "f) terraform destroy"
-  elif [[ -n "$VPC" ]] && $CAN_AWS; then
-    echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"
-    sg_cleanup
+  elif $CAN_AWS && { [[ -n "$VPC" ]] || grep -q "$NONROOT" "$tlog"; }; then
+    if grep -q "$NONROOT" "$tlog"; then
+      # A drill clone left after a2 (a late teardown, FSx still listing it): wait for it, then retry once.
+      echo "f) terraform destroy failed: the SVM still has non-root volumes; waiting for the drill clones," \
+        "then retrying destroy once"
+      drill_wait || true
+      lab_volume_note
+    fi
+    if [[ -n "$VPC" ]]; then
+      echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"
+      sg_cleanup
+    fi
     if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then
       ok "f) terraform destroy (after retry)"
     else
@@ -626,7 +772,7 @@ elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
 else
   skipped "f) terraform state is empty: nothing to destroy"
 fi
-rm -f "$err"
+rm -f "$err" "${tlog:-}"
 
 # drs_region_empty <label> <step-letter>: the guard of both purges (h and i). Returns 0 when the region has no DRS
 # source servers and no recovery instances; otherwise reports a failed count (FAILED) or a refusal and returns 1.

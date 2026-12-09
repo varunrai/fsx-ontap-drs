@@ -9,7 +9,7 @@ sub=""; for w in "$@"; do case "$w" in -*) ;; *) sub="$w"; break ;; esac; done
 case "$sub" in
   init) exit 0 ;;
   apply) : >"$FAKE_TF_STATE" ; exit 0 ;;
-  destroy) [[ -n "${FAKE_TF_FAIL_ONCE:-}" && -e "$FAKE_TF_FAIL_ONCE" ]] && { rm -f "$FAKE_TF_FAIL_ONCE"; echo "Error: DependencyViolation" >&2; exit 1; }
+  destroy) [[ -n "${FAKE_TF_FAIL_ONCE:-}" && -e "$FAKE_TF_FAIL_ONCE" ]] && { rm -f "$FAKE_TF_FAIL_ONCE"; m="${FAKE_TF_FAIL_MSG:-DependencyViolation}"; echo "Error: ${m//_/ }" >&2; exit 1; }
            rm -f "$FAKE_TF_STATE"; exit 0 ;;
   state) [[ -n "${FAKE_TF_STATE_ERR:-}" ]] && { echo "$FAKE_TF_STATE_ERR" >&2; exit 1; }
          [[ " $* " == *" rm "* ]] && exit 0

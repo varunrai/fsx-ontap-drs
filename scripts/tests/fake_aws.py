@@ -120,11 +120,25 @@ def main(argv):
         # #222: the same volume name in another SVM of the file system
         other_svm = [("fsvol-0aaaaaaaaaaaaaaa8", "app01_data", "vu-8")] if st.get("other_svm_volume") else []
         vols = [v for v in vols if v[0] not in st.get("deleted_vols", [])]
+        # #145: drill clones (ONTAP-made volumes FSx lists too). A torn-down clone stays listed as DELETING for
+        # drill_lag more describes ("drill_gone_after": name -> describes left), then is gone.
+        gone_after, deleting = st.setdefault("drill_gone_after", {}), set()
+        for c in list(st.get("drill_clones", [])):
+            if c[1] in gone_after:
+                if gone_after[c[1]] <= 0:
+                    st["drill_clones"].remove(c)
+                    continue
+                gone_after[c[1]] -= 1
+                deleting.add(c[0])
+            vols.append(tuple(c[:3]))
+        root = [("fsvol-0aaaaaaaaaaaaaa00", "svm_cfg_root", "vu-0")] if st.get("with_root") else []
         out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
                           "FileSystemId": st.get("vol_fs", {}).get(i, "fs-0aaaaaaaaaaaaaaaa"),
-                          "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": svm},
+                          "Lifecycle": "DELETING" if i in deleting else "CREATED",
+                          "OntapConfiguration": {"UUID": u, "StorageVirtualMachineId": svm,
+                                                 "StorageVirtualMachineRoot": n.endswith("_root")},
                           "Tags": [{"Key": "drs-fsxn:protect", "Value": "true"}] if i in tagged else []}
-                         for vs, svm in ((vols, "svm-0aaaaaaaaaaaaaaaa"), (other_svm, "svm-0bbbbbbbbbbbbbbbb"))
+                         for vs, svm in ((vols + root, "svm-0aaaaaaaaaaaaaaaa"), (other_svm, "svm-0bbbbbbbbbbbbbbbb"))
                          for i, n, u in vs]})
     elif (svc, op) == ("fsx", "describe-storage-virtual-machines"):
         out({"StorageVirtualMachines": st.get("svms", [
@@ -351,6 +365,13 @@ def main(argv):
         tags = opt(a, "--tags")
         st["tag"] = tags.split("Value=", 1)[1]
         out({})
+    elif (svc, op) == ("ec2", "describe-instances") and "State.Name" in (q or ""):
+        state = st.get("instance_states", {}).get(opt(a, "--instance-ids"), "terminated")
+        if state == "not-found":
+            print("An error occurred (InvalidInstanceID.NotFound) The instance ID does not exist", file=sys.stderr)
+            rc = 254
+        else:
+            out(state)
     elif (svc, op) == ("ec2", "describe-instances"):
         out("t3.large")
     elif (svc, op) == ("ec2", "describe-launch-template-versions"):
@@ -419,6 +440,19 @@ def main(argv):
             r = {"host": p["hostname"], "instanceId": "i-0123456789abcdef0", "snapshot": p.get("snapshot") or "drsfsxn_hourly.v",
                  "luns": ["/vol/app01_data/lun0"], "volumes": ["app01_data"], "dryRun": dry,
                  "preRestoreSnapshot": None if dry else "pre_restore_1765190000", "seconds": 0.0 if dry else 4.2}
+        elif act == "teardown" and p["instanceId"] in st.get("teardown_fails", []):
+            r = {"errorMessage": "ONTAP unreachable", "errorType": "OntapError"}
+            failing = ["teardown"]
+        elif act == "teardown":
+            # #145: the drill's clones (drl_<instance hex>_*) go away; a "drill_held" instance keeps them (#201)
+            tag = "drl_" + p["instanceId"][2:]
+            mine = [c[1] for c in st.get("drill_clones", []) if c[1].startswith(tag + "_")]
+            if p["instanceId"] in st.get("drill_held", []):
+                r = {"instanceId": p["instanceId"], "removed": [], "held": {n: "a locked snapshot" for n in mine}}
+            else:
+                for n in mine:
+                    st.setdefault("drill_gone_after", {}).setdefault(n, st.get("drill_lag", 0))
+                r = {"instanceId": p["instanceId"], "removed": [f"volume:{n}" for n in mine]}
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:
