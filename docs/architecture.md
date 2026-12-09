@@ -24,7 +24,7 @@ The data LUNs stay on one Multi-AZ file system and a recovery attaches them wher
 the file system is out of scope; cross-Region DR (a second file system kept in step with SnapMirror) is planned as a
 separate piece of work. Protection against a corrupted, encrypted or deleted LUN comes from locked ONTAP snapshots
 on the production volumes (drills test them; `scripts/restore-lun.sh` restores from them in place) and an AWS Backup
-copy outside the file system, which is still in progress under #180.
+copy outside the file system; both are described under [Locked restore points (the ladder)](#locked-restore-points-the-ladder).
 
 ## Why it works
 
@@ -165,8 +165,106 @@ reinstall and a launch into AZ-A are described in the [lab guide](./lab-guide.md
   half the verified lock; lab 1) or **expired** (the subject then says CRITICAL). Any entry sends the SNS alert; run a drill to verify a newer locked snapshot. Hosts on
   `snapshotSelection=latest` opted out and are skipped.
 - An hourly `ladder_check` compares each protected volume's snapshot space with its previous sample. A jump sets
-  the host's `anomaly` and freezes its verified point ([safety model](./safety-model.md#fail-closed-rules)).
+  the host's `anomaly` and freezes its verified point ([safety model](./safety-model.md#fail-closed-rules)). The
+  same run checks that the ladder still gives each host what it was onboarded with and records `ladderDrift` when
+  it does not ([drift check](#drift-check-202)).
 - No clean-up ever deletes a locked snapshot, or one whose lock cannot be read.
+
+## Locked restore points (the ladder)
+
+A Multi-AZ file system survives the loss of an AZ, but it does not protect a LUN from what is written to it. Ransomware,
+a bad deploy or an accidental delete damages the production LUN, and that same LUN is what a recovery attaches. The
+**ladder** is the answer to that ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)): a series of ONTAP
+snapshots of the host's volume, taken on a schedule and **locked** so that nobody can delete them before they expire,
+not the orchestrator, not a drill teardown and not an ONTAP administrator. Each one is a point the LUNs can be put
+back to in seconds. The [AWS Backup copy](./onboarding.md#backup-copy-aws-backup) is the second layer, outside the
+file system.
+
+### The parts
+
+| Part | What it is |
+|---|---|
+| Snapshot policy `drsfsxn_ladder` | One ONTAP snapshot policy per SVM, shared by every host on it. Each **copy** in it names an ONTAP schedule (`5min`, `8hour`, `hourly`, `daily`, `weekly`), how many snapshots of that schedule to keep (`count`) and how long each one is locked (`retention_period`). Its snapshots are named `drsfsxn_<schedule>.<date>_<time>`. |
+| Snapshot locking | `snapshot_locking_enabled` on the volume (ONTAP tamperproof snapshots). With it on, every snapshot the policy takes carries `snaplock_expiry_time` = creation time + the copy's retention. |
+| The host's volume | All of the host's LUNs in **one volume** outside any consistency group: ONTAP refuses locking on consistency-group members (code 918636, [#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). A volume snapshot is consistent across the LUNs in it. A host whose LUNs span volumes has no ladder; it uses `snapshotSelection=latest` and the AWS Backup copy. |
+| Host record keys | `ladder` (the baseline: what the host asked for), `lastVerifiedGood` and `verifiedHistory` (the newest locked snapshot a drill proved good), `anomaly` and `anomalyHistory` (the ransomware signal), `ladderDrift` (the ladder was weakened). See the [host record](#host-record-prefixhosthost). |
+| Limits | `lock_max_hours` (default 840 h, 35 days; the lab uses 3 h) caps every lock the code sets and every retention `ensure_ladder` accepts. `verified_lock_hours` (default 840 h) is how long a drill keeps the point it verified. |
+
+The default ladder is `hourly:24:24,daily:7:168`: an hourly snapshot kept and locked for 24 hours (24 of them) and a
+daily one kept and locked for 7 days (7 of them). At any moment the host can go back to any of the last 24 hours, to
+any of the last 7 days, and to the last point a drill verified. The lab uses `5min:12:1` (a snapshot every 5
+minutes, locked for 1 hour) so that a teardown never waits long.
+
+### What a lock does and does not stop
+
+Measured as the ONTAP admin in lab run 9 ([R-02](validation/evidence.md#r-02)):
+
+| Attempt | Result |
+|---|---|
+| Delete a locked snapshot | refused, 524481 |
+| Move its expiry earlier | refused, 6735178 |
+| Turn locking off on the volume | refused while any lock runs, 524849 |
+| Delete the volume (and so the file system) | refused while any lock runs, 525058 |
+| Shorten the policy's retention, lower a count, disable or detach the policy | **accepted**: existing locks stay, new snapshots are weaker or stop. The [drift check](#drift-check-202) catches this within an hour |
+| Lengthen a lock | accepted (the code only ever extends, and never past `lock_max_hours`) |
+
+The same rule binds the operator: a volume with a running lock cannot be deleted, and nor can its file system. That
+is why every lock is capped, and why `lab-down.sh --wait-locks` waits for the last one to run out before tearing a lab
+down. Locked snapshots also keep every block that was overwritten after them for their whole retention: size the
+volume for what the workload rewrites in the longest retention ([R-F4](validation/evidence.md#r-f4)).
+
+### Lifecycle
+
+1. **Onboarding** (`onboard.sh` step 3, Lambda action `ensure_ladder`). Refuses a host whose LUNs span volumes or
+   whose volume is in a consistency group, and any retention over `lock_max_hours`, before it changes anything. It
+   then creates the policy, or lengthens the one that exists (it never lowers a count or a retention and never drops a
+   schedule, because other hosts share it), attaches it to the volume, turns locking on and reads both back, failing
+   closed if they did not take. It records the host's `ladder` baseline and takes a first locked snapshot so a drill
+   works straight away. Re-running it repairs a weakened ladder and never shortens a lock.
+2. **Every schedule tick** ONTAP takes a snapshot and locks it. It removes the oldest snapshots beyond a copy's
+   `count`, but never one whose lock is still running, so keep `count` × interval close to the retention.
+3. **Drills** clone a locked snapshot by default (`snapshotSelection`): `newestLocked`, or `matchDrsPit` (the newest
+   locked snapshot at or before the DRS point in time). The clone gets policy `none` and locking off at once, so
+   it never takes locked snapshots of its own ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)).
+4. **A passed drill** marks the snapshot it cloned as `lastVerifiedGood` and extends its lock to
+   `verified_lock_hours`. The daily `sweep` alerts when a host has no verified point, when its lock is ending, or
+   when it has ended.
+5. **Every hour** `ladder_check` runs two checks: the anomaly check and the drift check (below).
+6. **Restore** (`scripts/restore-lun.sh`, Lambda action `restore_luns`, never automatic). With the host stopped it
+   keeps the current state as an unlocked `pre_restore_<epoch>` snapshot and puts each LUN back with single-file
+   SnapRestore from the chosen locked snapshot; every newer snapshot stays. Lab run 9: 3 to 4 s on ONTAP, about 2 min
+   40 s to 5 min from host stop to healthy disks ([R-06](validation/evidence.md#r-06)).
+7. **The AWS Backup copy** backs up every volume tagged `drs-fsxn:protect=true` to a vault outside the file system,
+   optionally copied to a logically air-gapped vault and to another account or Region. A volume restored from it
+   carries no locks ([R-10](validation/evidence.md#r-10)).
+
+### Anomaly check
+
+Every hour `ladder_check` compares each protected volume's snapshot space with the previous hour's sample. Snapshot
+space grows when blocks are overwritten, so a rewrite of much of the volume in an hour, which is what ransomware
+does, shows here. Growth of `anomaly_growth_pct` (default 20) percent of the volume per hour sets `anomaly` on the
+host with `since` = the previous sample's time, extends the verified point's lock and sends
+`DRS-FSxN ANOMALY <host>`. While it is set, drills and the verified mark only use snapshots taken before `since`.
+Only an operator clears it (`clear_anomaly`). Details and edge cases: [safety model](./safety-model.md#fail-closed-rules).
+
+### Drift check (#202)
+
+An administrator cannot remove existing locks, but can weaken the ladder that makes new ones. The same hourly run
+compares, for every host with locked restore points, the ladder with the host's `ladder` baseline:
+
+- the policy `drsfsxn_ladder` exists and is enabled;
+- every baseline schedule is still in it, with a count and a retention at least the baseline's;
+- no copy locks longer than `lock_max_hours` (a lock longer than the cap would make the environment undeletable);
+- the volume still uses the policy and still has locking on;
+- the newest locked ladder snapshot is no older than twice the shortest baseline interval, and at least one hour.
+
+A host onboarded before #202 has no baseline; its first check takes the policy as it is then, marks the baseline
+`assumed` and does not alert. Drift is recorded as `ladderDrift = {since, problems}` with one alert,
+`DRS-FSxN LADDER DRIFT <host>`, when it appears or its problems change, and one `DRS-FSxN ladder restored <host>` when
+it is gone. The fix is to find out who changed the ladder and re-run onboarding with the host's `--ladder` (the alert
+and the status page give the command). Nothing is repaired automatically, nothing is frozen and drills are not
+blocked: drift means new restore points are weaker, not that data is damaged. A read that fails is a run error
+("ladder check needs attention"), never a drift and never a clear.
 
 ## Components
 
@@ -226,12 +324,16 @@ The example is a one-volume host. A host whose LUNs span volumes also has `consi
   },
   "verifiedHistory": [{ "snapshot": "drsfsxn_hourly.2026-12-08_0905", "…": "…" }],
   "anomaly": { "since": "2026-12-08T11:00:00Z", "volume": "app01_data", "signal": "snapshot-growth", "pct": 34.5, "frozen": true },
-  "anomalyHistory": [{ "since": "…", "clearedAt": "…", "reason": "…" }]
+  "anomalyHistory": [{ "since": "…", "clearedAt": "…", "reason": "…" }],
+  "ladder": { "copies": [{ "schedule": "hourly", "count": 24, "retentionHours": 24 }], "setAt": "2026-12-08T09:00:00Z" },
+  "ladderDrift": { "since": "2026-12-09T03:00:00Z", "problems": ["hourly: retention 1 h, baseline 24 h"] }
 }
 ```
 
 `lastVerifiedGood` and `verifiedHistory` are written by `finalize` after a passed drill. `anomaly` is set by the
 hourly `ladder_check`; while set, `anomaly.since` keeps drills and the verified mark to snapshots taken before
-that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest).
+that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest). `ladder` is written by `ensure_ladder`
+(`"assumed": true` when `ladder_check` took it from the policy for a host onboarded earlier); `ladderDrift` is
+written and removed only by `ladder_check`.
 
 `register_source` accepts these keys as settings, plus `allowInconsistentSnapshots`; any other key is refused.
