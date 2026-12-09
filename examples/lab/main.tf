@@ -1,10 +1,9 @@
 # The reusable DR orchestrator. Everything lab-specific (VPC, FSxN, source server) stays in this example.
-# One deployment per file system (local.file_systems): one deployment manages one file system.
+# One orchestrator for every lab file system (#125): file_systems is its backend registry, keyed by registry name.
 module "orchestrator" {
-  for_each = local.file_systems
-  source   = "../../modules/orchestrator"
+  source = "../../modules/orchestrator"
 
-  name_prefix = each.value.prefix
+  name_prefix = var.name_prefix
   environment = var.environment
   # Same tags as the provider default_tags, so the module resources do not drift.
   tags = merge(var.extra_tags, {
@@ -17,10 +16,18 @@ module "orchestrator" {
   dr_subnet_id                = aws_subnet.private[1].id
   recovery_security_group_ids = [aws_security_group.app.id]
 
-  fsxn_security_group_id = aws_security_group.fsxn[each.key].id
-  fsxn_management_ip     = local.ontap_management_ip[each.key]
-  svm_name               = aws_fsx_ontap_storage_virtual_machine.svm[each.key].name
-  ontap_secret_arn       = aws_secretsmanager_secret.ontap[each.key].arn
+  # Each file system has its own FSxN security group, so every entry keeps manage_security_group_rules (default true).
+  # The hosted status page needs a read-only ONTAP user on every file system: status_ontap_* for the primary,
+  # additional_status_ontap for the others.
+  file_systems = { for k in keys(local.file_systems) : local.registry_name[k] => {
+    management_ip           = local.ontap_management_ip[k]
+    svm_name                = aws_fsx_ontap_storage_virtual_machine.svm[k].name
+    ontap_secret_arn        = aws_secretsmanager_secret.ontap[k].arn
+    security_group_id       = aws_security_group.fsxn[k].id
+    file_system_id          = aws_fsx_ontap_file_system.lab[k].id
+    status_ontap_secret_arn = k == "primary" ? var.status_ontap_secret_arn : try(var.additional_status_ontap[k].secret_arn, "")
+    status_ontap_host       = k == "primary" ? var.status_ontap_host : try(var.additional_status_ontap[k].host, "")
+  } }
 
   # The lab FSxN endpoint presents a self-signed certificate, so TLS verification is off here.
   ontap_verify_tls = false
@@ -36,12 +43,8 @@ module "orchestrator" {
   drill_qos_max_mbps  = var.drill_qos_max_mbps
   alert_email         = var.alert_email
 
-  # Optional hosted status page (off by default), deployed with the primary file system's deployment. It discovers
-  # the other deployments by tag. Read-only ONTAP user secret required.
-  enable_status_page      = each.key == "primary" && var.enable_status_page
-  status_ontap_secret_arn = each.key == "primary" ? var.status_ontap_secret_arn : ""
-  status_ontap_host       = each.key == "primary" ? var.status_ontap_host : ""
-  fsxn_file_system_id     = aws_fsx_ontap_file_system.lab[each.key].id
+  # Optional hosted status page (off by default); it shows every file system of the registry.
+  enable_status_page = var.enable_status_page
 }
 
 # #180: the independent copy (optional). Short retention and force_destroy keep the lab deletable; an air-gapped vault

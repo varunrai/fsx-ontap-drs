@@ -9,8 +9,10 @@ creator_tag = "your-username"
 # source_root_volume_gb = 35
 # Several sources, and more FSx file systems, each with its own sources (APP01 and APP02 share the first, APP03 has its own):
 # additional_source_hostnames = ["APP02"]                  # more sources on the primary file system
-# additional_file_systems     = { secondary = ["APP03"] }  # a second file system with its own source
+# additional_file_systems     = { secondary = ["APP03"] }  # a second file system (registry name "secondary")
 # Optional hosted status page (needs a Secrets Manager secret for a READ-ONLY ONTAP user):
 # enable_status_page      = true
 # status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint
 # status_ontap_secret_arn = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:ontap-readonly-AbCdEf"
+# with additional_file_systems, a read-only user per extra file system too:
+# additional_status_ontap = { secondary = { secret_arn = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:ontap2-readonly-AbCdEf", host = "" } }
