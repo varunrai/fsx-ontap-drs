@@ -131,9 +131,6 @@ class DrillMixin:
                 self.ontap.create_snapshot(vol_objs[v]["uuid"], name, logic.DRILL_MARKER)
         return name
 
-    def _has_snapshot(self, volume, name):
-        return any(s["name"] == name for s in self.ontap.snapshots(volume["uuid"], name))
-
     def _create_cg_snapshot(self, cg_name, name):
         cg = self.ontap.cg(self.cfg.svm, cg_name)
         if not cg:
