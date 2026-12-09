@@ -38,6 +38,18 @@ def terraform_outputs(tf_dir):
     return {}
 
 
+def verified_warn_hours(hours, lock_max_hours):
+    """The verified-lock warning window, never wider than half the longest lock (as in the drill sweep, #222).
+
+    The Lambda status page gets the clipped value from Terraform; here only lock_max_hours is known (an output).
+    """
+    try:
+        cap = float(lock_max_hours)
+    except (TypeError, ValueError):
+        return hours
+    return min(hours, cap / 2) if cap > 0 else hours
+
+
 def build_config(args):
     tf = {} if args.no_terraform else terraform_outputs(args.tf_dir)
     cfg = {
@@ -59,7 +71,7 @@ def build_config(args):
         "drillMaxAgeDays": args.drill_max_age_days,
         "progressStaleHours": args.progress_stale_hours,
         "ladderStaleHours": args.ladder_stale_hours,
-        "verifiedWarnHours": args.verified_warn_hours,
+        "verifiedWarnHours": verified_warn_hours(args.verified_warn_hours, tf.get("lock_max_hours")),
         "backupTestMaxAgeDays": args.backup_test_max_age_days,
         "readinessTtl": args.readiness_ttl,
     }
@@ -208,7 +220,8 @@ def make_parser():
     p.add_argument("--ladder-stale-hours", type=float, default=2,
                    help="readiness: newest locked snapshot older than this warns (default 2)")
     p.add_argument("--verified-warn-hours", type=float, default=48,
-                   help="readiness: verified restore point lock running out within this warns (default 48)")
+                   help="readiness: verified restore point lock running out within this warns (default 48; "
+                        "at most half of the Terraform output lock_max_hours, as in the drill sweep)")
     p.add_argument("--backup-test-max-age-days", type=float, default=30,
                    help="readiness: AWS Backup restore test older than this warns (default 30)")
     p.add_argument("--progress-stale-hours", type=float, default=2,

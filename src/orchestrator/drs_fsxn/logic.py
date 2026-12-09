@@ -245,6 +245,11 @@ def is_locked(snapshot, now):
     return expiry is not None and expiry > now
 
 
+def never_locked(snapshot):
+    """True when the snapshot carries no lock field at all (not merely an expired lock)."""
+    return not _lock_value(snapshot)[0]
+
+
 def may_delete(snapshot, now):
     """False for a locked snapshot and for one whose lock field cannot be read (assume locked: never delete)."""
     present, expiry = _lock_value(snapshot)
@@ -340,9 +345,14 @@ def ladder_drift_problems(policy, baseline, volume, snapshots, now, lock_max_hou
                 problems.append(f"{name}: retention {copy.get('retention_period')!r} unreadable")
             elif want.get("retentionHours") is not None and hours < want["retentionHours"]:
                 problems.append(f"{name}: retention {hours:g} h, baseline {want['retentionHours']:g} h")
+        wanted = {want["schedule"] for want in baseline or []}
         for name, copy in copies.items():  # owner rule: no lock may outlive the cap, whichever host asked for it
-            hours = duration_hours(copy.get("retention_period"))
-            if hours is not None and hours > lock_max_hours:
+            retention = copy.get("retention_period")
+            hours = duration_hours(retention)
+            if hours is None and retention and name not in wanted:  # baseline copies are reported above
+                # It could be longer than the cap; _check_policy_within_cap refuses it the same way (#222).
+                problems.append(f"{name}: retention {retention!r} unreadable")
+            elif hours is not None and hours > lock_max_hours:
                 problems.append(f"{name}: retention {hours:g} h, longer than lock_max_hours {lock_max_hours:g}")
 
     vol = volume.get("name")
@@ -365,9 +375,13 @@ def ladder_drift_problems(policy, baseline, volume, snapshots, now, lock_max_hou
     return problems
 
 
-def pick_locked_snapshot(snapshots_by_volume, now, not_after=None):
-    """#180: newest snapshot name present on every volume and locked on every volume, created at or before
-    not_after when given. Drill snapshots (drl_*) never count. None when there is no such restore point.
+def pick_locked_snapshot(snapshots_by_volume, now, not_after=None, before=None):
+    """#180: newest snapshot name present on every volume and locked on every volume. Drill snapshots (drl_*) never
+    count. None when there is no such restore point.
+
+    not_after  created at or before it (the DRS point in time, G-12)
+    before     created strictly before it (an anomaly's `since`: a snapshot taken at that moment may hold damage,
+               and _mark_verified would refuse it, #222)
 
     Several volumes only share a name when ONTAP took the snapshot for the whole consistency group, so a common
     name is what makes the clones of several volumes consistent (G-09).
@@ -381,7 +395,7 @@ def pick_locked_snapshot(snapshots_by_volume, now, not_after=None):
             if s["name"].startswith(DRILL_PREFIX) or not is_locked(s, now):
                 continue
             created = parse_iso(s["create_time"])
-            if not_after is None or created <= not_after:
+            if (not_after is None or created <= not_after) and (before is None or created < before):
                 eligible[s["name"]] = created
         common = eligible if common is None else {k: v for k, v in common.items() if k in eligible}
     if not common:

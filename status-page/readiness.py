@@ -387,8 +387,12 @@ def _ladder(rec, volumes, snapshots, cfg, now, fix):
                         if isinstance(c, dict) and isinstance(c.get("retentionHours"), (int, float)))
         since = _time(drift.get("since"))
         when = f" for {_age((now - since).total_seconds())}" if since else ""
+        # #222: onboarding refuses a policy copy over the cap or with an unreadable retention, so say so first.
+        blocking = any("longer than lock_max_hours" in str(p) or "unreadable" in str(p) for p in drift["problems"])
+        first = (". Shorten or fix that retention on ONTAP first: onboarding refuses a policy copy over "
+                 "lock_max_hours" if blocking else "")
         return _c("ladder", "crit", f"ladder weakened{when}: {'; '.join(map(str, drift['problems']))}. New snapshots "
-                                    "are weaker or missing; existing locks are unchanged",
+                                    f"are weaker or missing; existing locks are unchanged{first}",
                   fix["onboard"] + (f" --ladder {spec}" if spec else ""))
     if snapshots is None or any(snapshots.get(v) is None for v in volumes):
         return _c("ladder", "unknown", "could not read the snapshots")

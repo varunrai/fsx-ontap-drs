@@ -543,6 +543,15 @@ class RestorePointChecksTest(unittest.TestCase):
         self.assertIn("hourly: retention 1 h, baseline 24 h", c["text"])
         self.assertIn("onboard.sh", c.get("fix") or "")
 
+    def test_over_cap_ladder_drift_says_to_shorten_on_ontap_before_onboarding(self):
+        # #222: onboard.sh alone is refused while a policy copy is over lock_max_hours
+        inp = ready_inputs()
+        inp["record"]["ladderDrift"] = {"since": iso(dt.timedelta(hours=2)),
+                                        "problems": ["daily: retention 400 h, longer than lock_max_hours 168"]}
+        c = check(run(inp), "ladder")
+        self.assertIn("Shorten", c["text"])
+        self.assertIn("on ONTAP first", c["text"])
+
     def test_ladder_older_than_the_stale_limit_warns(self):
         inp = ready_inputs()
         inp["snapshots"]["app01_data"] = [locked_snap("drsfsxn_ladder.2", dt.timedelta(hours=3))]

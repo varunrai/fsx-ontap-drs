@@ -40,6 +40,17 @@ class ReadinessConfigTest(unittest.TestCase):
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"], cfg["readinessTtl"]), (30, 2, 300))
         self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (2, 48, 30))
 
+    def test_verified_window_is_clipped_to_half_the_lab_lock(self):
+        # #222: the lab's locks last lock_max_hours (3 h); a 48 h window would flag every fresh mark, as in the sweep
+        args = server.make_parser().parse_args(["--tf-dir", "/nonexistent"])
+        orig = server.terraform_outputs
+        server.terraform_outputs = lambda d: {"lock_max_hours": 3}
+        try:
+            cfg, _ = server.build_config(args)
+        finally:
+            server.terraform_outputs = orig
+        self.assertEqual(cfg["verifiedWarnHours"], 1.5)
+
     def test_flags_override(self):
         args = server.make_parser().parse_args([
             "--no-terraform", "--dr-subnet", "subnet-x", "--recovery-profile", "p", "--post-launch-doc", "d",
