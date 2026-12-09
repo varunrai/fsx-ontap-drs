@@ -456,7 +456,17 @@ class LabToolsTests(unittest.TestCase):
         orch.lab.lab_setup(PROD_IQN, "g_lab", luns, "cg_lab")
         self.assertEqual((len(ontap.luns_), len(ontap.maps)), after_first)
         self.assertEqual(list(ontap.cgs), ["cg_lab"])
-        self.assertEqual(orch.lab.lab_cleanup("nope"), {"deletedConsistencyGroup": False})
+        self.assertEqual(orch.lab.lab_cleanup("nope"), {"deletedConsistencyGroup": False, "purgedRecoveryQueue": []})
+
+    def test_lab_cleanup_purges_drill_clones_and_scratch_volumes_from_the_recovery_queue(self):
+        # #210: a deleted drill clone stays in the SVM recovery queue for 12 h and still counts as a clone of its
+        # parent, so FSx refuses to delete the parent volume and terraform destroy fails.
+        orch, ontap, _ = build()
+        ontap.recovery_queue = ["drl_0abc_1", "drsfsxn_rt_app01_2", "app01_data_3"]
+        out = orch.lab.lab_cleanup("nope")
+        self.assertEqual(ontap.recovery_queue, ["app01_data_3"])
+        self.assertEqual(out, {"deletedConsistencyGroup": False, "purgedRecoveryQueue": ["drl_*", "drsfsxn_rt_*"]})
+        self.assertEqual(orch.lab.lab_cleanup("nope")["purgedRecoveryQueue"], [])
 
 
 class DecideModeTests(unittest.TestCase):
