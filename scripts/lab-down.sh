@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tear the lab down in dependency order. DRS creates resources Terraform does not know about and
 # they block `terraform destroy`, so each is removed first; every step tolerates "not found".
+# The steps run in this order: 0, a, b, c, c2, d, e, f, h, i, g (g last, so it lists what is left).
+# #NNN numbers are GitHub issues of this repo; F-9 is a finding in docs/validation/evidence.md.
 #   0) (#180) before anything is deleted: read the snapshot locks on every lab volume through each orchestrator
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
 #      with exit 3 and nothing changed, unless --wait-locks waits it out (only up to lock_max_hours). An unreadable
@@ -10,7 +12,8 @@
 #      which would otherwise keep taking new locked snapshots.
 #   a) terminate DRS recovery instances of the lab source server
 #   b) disconnect + delete the DRS source server of the lab instance
-#   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue, blocks FSx volume deletion)
+#   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue,
+#      blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
 #   d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder (ladder_check samples) and /backup
 #   e) delete the DRS default replication/conversion security groups in the lab VPC; a DependencyViolation
@@ -25,6 +28,7 @@
 #      (DRS often removes such a volume itself after a delay, F-9; this only speeds that up.)
 #   g) LIST (never delete) leftover DRS-tagged EBS volumes and snapshots (runs after h and i, so it shows what remains)
 # Everything is derived from the lab Terraform outputs; nothing else is ever targeted.
+# Exit codes: 0 done, 1 a step failed, 2 refused (no --yes, bad arguments, region mismatch), 3 stopped by a lock.
 set -euo pipefail
 usage() {
   cat <<USAGE
@@ -73,7 +77,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 CG=cg_app01
-print_plan() { # no aws/terraform calls: names come from the environment or are shown as their Terraform output
+# print_plan: the steps and names, for --dry-run and for a run without --yes. It calls no aws/terraform command:
+# names come from the environment or are shown as their Terraform output.
+print_plan() {
   local region="${REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
   local tfd="${TF_DIR:-examples/lab}"
   echo "lab-down plan (Terraform dir: $tfd)"
@@ -84,25 +90,40 @@ print_plan() { # no aws/terraform calls: names come from the environment or are 
   echo "SSM prefix:           ${DRS_FSXN_PREFIX:-(terraform output param_prefix)}"
   echo "consistency group:    $CG"
   echo "other lab sources:    (terraform output sources), each with cg_<host>; same steps a, b, h as the lab source"
-  ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]} (same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
-  echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda); a running lock stops here unless --wait-locks;"
+  ((${#EXTRA_INSTS[@]})) && echo "extra hosts:          ${EXTRA_INSTS[*]}" \
+    "(same steps a, b, h as the lab source; consistency groups: ${EXTRA_CGS[*]:-none})"
+  echo "0) check snapshot locks on the lab volumes (each orchestrator Lambda);" \
+    "a running lock stops here unless --wait-locks;"
   echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
   echo "   lab-down waits out the remaining locks"
   echo "a) terminate DRS recovery instances of the lab source server"
   echo "b) disconnect and delete the DRS source server of the lab instance"
-  echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists; a source on a second file system uses that file system's Lambda)"
-  echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems (Terraform output fsx_file_system_ids)"
-  echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup (every file system's prefix, Terraform output host_backends)"
+  echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists;" \
+    "a source on a second file system uses that file system's Lambda)"
+  echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems" \
+    "(Terraform output fsx_file_system_ids)"
+  echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup" \
+    "(every file system's prefix, Terraform output host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
   echo "f) terraform destroy (if it fails, retry step e once, then destroy once more); an air-gapped backup vault is"
   echo "   left out of Terraform first (it cannot be deleted before its minimum retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
-  $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs only if the region has no DRS source servers and no recovery instances"
-  $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available only if the region has no DRS source servers and no recovery instances"
+  $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs" \
+    "only if the region has no DRS source servers and no recovery instances"
+  $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available" \
+    "only if the region has no DRS source servers and no recovery instances"
   echo "g) list (never delete) leftover EBS volumes/snapshots tagged AWSElasticDisasterRecoveryManaged"
 }
-if $DRY; then print_plan; echo "dry-run: nothing was called"; exit 0; fi
-if ! $YES; then print_plan; echo "refusing to run: this is destructive; pass --yes (or CONFIRM=yes), or --dry-run" >&2; exit 2; fi
+if $DRY; then
+  print_plan
+  echo "dry-run: nothing was called"
+  exit 0
+fi
+if ! $YES; then
+  print_plan
+  echo "refusing to run: this is destructive; pass --yes (or CONFIRM=yes), or --dry-run" >&2
+  exit 2
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export TF_DIR="${TF_DIR:-$HERE/../examples/lab}"
@@ -116,13 +137,16 @@ EXPLICIT_REGION="${REGION:-}"   # --region / REGION, before common.sh merges in 
 # terraform destroy always uses the Terraform region: an explicit region that differs would clean the wrong one.
 TF_REGION="$(tf_out_opt region)"
 if [[ -n "$EXPLICIT_REGION" && -n "$TF_REGION" && "$EXPLICIT_REGION" != "$TF_REGION" ]]; then
-  echo "lab-down: --region/REGION '$EXPLICIT_REGION' differs from the Terraform region '$TF_REGION'; terraform destroy would act in '$TF_REGION'. Nothing was changed; drop --region or use the same region." >&2
+  echo "lab-down: --region/REGION '$EXPLICIT_REGION' differs from the Terraform region '$TF_REGION';" \
+    "terraform destroy would act in '$TF_REGION'. Nothing was changed; drop --region or use the same region." >&2
   exit 2
 fi
+
+# Step reporting. A failed step is recorded in FAILS and makes the script exit 1 at the end; every other step goes on.
 ok() { echo "ok: $*"; }
 skipped() { echo "skipped: $*"; }
 FAILS=() RETRY=false
-failed() { echo "FAILED: $1"; FAILS+=("$2"); }
+failed() { echo "FAILED: $1"; FAILS+=("$2"); }   # <message> <step-letter>
 NOTFOUND='NotFound|does not exist|not found|ParameterNotFound|ResourceNotFoundException|No state file'
 # aws_try <cmd...>: stdout -> AOUT, stderr -> AERR, status -> ARC (never aborts the script)
 aws_try() {
@@ -137,13 +161,15 @@ step_result() {
   if is_notfound; then skipped "$1 not found ($AERR)"; return 0; fi
   failed "$1 ($AERR)" "$2"; return 1
 }
+# cg_name_of <host>: the consistency group of a host, cg_<host> in lower case with "-" as "_"
+cg_name_of() { printf 'cg_%s' "$(tr '[:upper:]-' '[:lower:]_' <<<"$1")"; }
 
 SRC="$(tf_out_opt source_instance_id)"
 VPC="$(tf_out_opt vpc_id)"
 # Every lab source (Terraform output "sources", hostname -> instance id). The primary keeps the classic steps; the
 # others are torn down exactly like --extra-host <instance-id>:cg_<host>. Consistency groups follow cg_<host>.
 LAB_HOST="$(tf_out_opt source_hostname)"
-[[ -n "$LAB_HOST" ]] && CG="cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$LAB_HOST")"
+[[ -n "$LAB_HOST" ]] && CG="$(cg_name_of "$LAB_HOST")"
 LAB_SOURCES="$( { [[ -d "$TF_DIR" ]] && tf_out_json sources 2>/dev/null; } || true)"
 # A lab with several file systems has one orchestrator Lambda and SSM prefix per file system (Terraform output
 # host_backends). CG_FN maps each consistency group to the Lambda that owns its file system; PREFIXES lists every
@@ -159,57 +185,94 @@ register_host_backend() { # <host> <consistency-group>
 [[ -n "$LAB_HOST" ]] && register_host_backend "$LAB_HOST" "$CG"
 if jq -e 'type == "object"' <<<"$LAB_SOURCES" >/dev/null 2>&1; then
   while IFS=$'\t' read -r xh xi; do
-    register_host_backend "$xh" "cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$xh")"
+    register_host_backend "$xh" "$(cg_name_of "$xh")"
     [[ "$xi" =~ ^i-[0-9a-f]{8,17}$ && "$xi" != "$SRC" ]] || continue
     [[ " ${EXTRA_INSTS[*]+"${EXTRA_INSTS[*]}"} " == *" $xi "* ]] && continue
-    EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("cg_$(tr '[:upper:]-' '[:lower:]_' <<<"$xh")")
+    EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("$(cg_name_of "$xh")")
   done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$LAB_SOURCES")
 fi
+# lambda_functions: LAMBDA_FNS = every orchestrator Lambda of the lab (FN first, then each CG_FN value), once each.
+lambda_functions() {
+  local f
+  LAMBDA_FNS=("$FN")
+  for f in ${CG_FN[@]+"${CG_FN[@]}"}; do
+    [[ " ${LAMBDA_FNS[*]} " == *" $f "* ]] || LAMBDA_FNS+=("$f")
+  done
+}
 CAN_AWS=true
-[[ -n "$REGION" ]] || { CAN_AWS=false; skipped "no region (no Terraform outputs): AWS steps; pass --region <region> (or set AWS_REGION) to run them"; }
+if [[ -z "$REGION" ]]; then
+  CAN_AWS=false
+  skipped "no region (no Terraform outputs): AWS steps;" "pass --region <region> (or set AWS_REGION) to run them"
+fi
 PREFIX="${PREFIX%/}"
-echo "lab-down: region=${REGION:-none} instance=${SRC:-none} vpc=${VPC:-none} function=${FN:-none} prefix=${PREFIX:-none}"
+echo "lab-down: region=${REGION:-none} instance=${SRC:-none} vpc=${VPC:-none}" \
+  "function=${FN:-none} prefix=${PREFIX:-none}"
 
 if $CAN_AWS; then
   aws_try aws sts get-caller-identity --query Arn --output text
-  if [[ $ARC -ne 0 ]]; then echo "ERROR: AWS credentials are not valid or expired (sts get-caller-identity failed); nothing was changed" >&2; exit 1; fi
+  if [[ $ARC -ne 0 ]]; then
+    echo "ERROR: AWS credentials are not valid or expired (sts get-caller-identity failed);" \
+      "nothing was changed" >&2
+    exit 1
+  fi
 fi
 
 # 0) #180: snapshot locks. Locks are read through each file system's orchestrator Lambda (read-only ontap_get).
-LOCK_TS_JQ='def epoch: ([capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})$")]
-  | if length == 0 then error("unreadable lock time") else .[0] end) as $m
-  | ($m.d + "Z" | fromdateiso8601) - (if $m.z == "Z" then 0 else (($m.z[1:3] | tonumber) * 3600 + ($m.z[-2:] | tonumber) * 60)
-  * (if $m.z[0:1] == "+" then 1 else -1 end) end);'
+# jq "epoch": an ONTAP time (YYYY-MM-DDTHH:MM:SS, optional fraction, Z or +-HH[:]MM) -> epoch seconds; any other
+# text is an error ("unreadable lock time").
+LOCK_TS_JQ='def epoch:
+  ([capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})$")]
+    | if length == 0 then error("unreadable lock time") else .[0] end) as $m
+  | ($m.d + "Z" | fromdateiso8601)
+    - (if $m.z == "Z" then 0
+       else (($m.z[1:3] | tonumber) * 3600 + ($m.z[-2:] | tonumber) * 60) * (if $m.z[0:1] == "+" then 1 else -1 end)
+       end);'
 lock_stop() { echo "lab-down: $*; nothing was changed" >&2; exit 3; }
 # latest_lock <function> <error-file>: prints the latest lock expiry (epoch, 0 = none) of every snapshot on the file
 # system; returns 1 when the check failed (the reason is in <error-file>) and 2 when a lock could not be read.
 latest_lock() {
-  local fn="$1" ef="$2" vols reqs snaps
-  vols="$( ( FN="$fn"; invoke_lambda '{"action":"ontap_get","requests":[{"path":"/storage/volumes","params":{"fields":"uuid,name"}}]}' ) 2>"$ef")" || return 1
+  local fn="$1" ef="$2" vols reqs snaps n
+  local list_volumes='{"action":"ontap_get","requests":[{"path":"/storage/volumes","params":{"fields":"uuid,name"}}]}'
+  vols="$( ( FN="$fn"; invoke_lambda "$list_volumes" ) 2>"$ef")" || return 1
   jq -e 'type == "array" and (.[0] | type == "object" and has("records"))' <<<"$vols" >/dev/null 2>&1 \
     || { echo "unexpected volume list: ${vols:0:200}" >"$ef"; return 1; }
-  reqs="$(jq -c '{action:"ontap_get",requests:[.[0].records[]? | {path:("/storage/volumes/" + .uuid + "/snapshots"),params:{fields:"name,snaplock_expiry_time"}}]}' <<<"$vols")"
-  [[ "$(jq '.requests | length' <<<"$reqs")" -gt 0 ]] || { echo 0; return 0; }
+  # One ontap_get with a snapshot-list request per volume.
+  reqs="$(jq -c '{action: "ontap_get", requests: [.[0].records[]?
+    | {path: ("/storage/volumes/" + .uuid + "/snapshots"), params: {fields: "name,snaplock_expiry_time"}}]}' \
+    <<<"$vols")"
+  n="$(jq '.requests | length' <<<"$reqs")"
+  [[ "$n" -gt 0 ]] || { echo 0; return 0; }
   snaps="$( ( FN="$fn"; invoke_lambda "$reqs" ) 2>"$ef")" || return 1
-  jq -e --argjson n "$(jq '.requests | length' <<<"$reqs")" 'type == "array" and length == $n and all(.[]; type == "object" and has("records"))' \
+  jq -e --argjson n "$n" 'type == "array" and length == $n and all(.[]; type == "object" and has("records"))' \
     <<<"$snaps" >/dev/null 2>&1 || { echo "unexpected snapshot lists: ${snaps:0:200}" >"$ef"; return 1; }
+  # The latest expiry; an unreadable one (-1) makes the whole answer "bad" (return 2).
   jq -r "$LOCK_TS_JQ"' [.[].records[]? | .snaplock_expiry_time // empty | (try epoch catch -1)]
-    | if any(. == -1) then "bad" else (max // 0) end' <<<"$snaps" | { read -r v; [[ "$v" == bad ]] && return 2; echo "$v"; }
+    | if any(. == -1) then "bad" else (max // 0) end' <<<"$snaps" \
+    | { read -r v; [[ "$v" == bad ]] && return 2; echo "$v"; }
 }
-lock_check() { # sets LOCK_UNTIL (epoch, 0 = none), LOCK_UNVERIFIED and LOCK_NO_FN; exits 3 on a failed check unless --ignore-lock-check
-  local fns=("$FN") f v rc ef err
-  for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
+# lock_check: sets LOCK_UNTIL (epoch, 0 = none), LOCK_UNVERIFIED and LOCK_NO_FN (Lambdas that do not exist);
+# exits 3 on a failed check unless --ignore-lock-check.
+lock_check() {
+  local f v rc ef err
+  lambda_functions
   LOCK_UNTIL=0 LOCK_UNVERIFIED=() LOCK_NO_FN=()
-  for f in "${fns[@]}"; do
+  for f in "${LAMBDA_FNS[@]}"; do
     [[ -n "$f" ]] || continue
     aws_try aws lambda get-function --function-name "$f" --query Configuration.FunctionName --output text
     if [[ $ARC -ne 0 ]]; then
       if is_notfound; then
-        skipped "0) lock check: Lambda $f does not exist, so the snapshot ladder may still be attached and keep locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
+        skipped "0) lock check: Lambda $f does not exist, so the snapshot ladder may still be attached and keep" \
+          "locking new snapshots. If terraform destroy then fails on an FSx volume, detach it first from the ONTAP" \
+          "CLI (volume modify -vserver <svm> -volume <vol> -snapshot-policy none, and snapshot policy none on any" \
+          "consistency group), wait until the last lock runs out (at most lock_max_hours) and rerun"
         LOCK_UNVERIFIED+=("$f") LOCK_NO_FN+=("$f")
         continue
       fi
-      $IGNORE_LOCKS && { skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"; LOCK_UNVERIFIED+=("$f"); continue; }
+      if $IGNORE_LOCKS; then
+        skipped "0) lock check on $f failed ($AERR); --ignore-lock-check"
+        LOCK_UNVERIFIED+=("$f")
+        continue
+      fi
       lock_stop "lock check on $f failed ($AERR); pass --ignore-lock-check to go on anyway"
     fi
     ef="$(mktemp)"; rc=0; v="$(latest_lock "$f" "$ef")" || rc=$?
@@ -223,22 +286,29 @@ lock_check() { # sets LOCK_UNTIL (epoch, 0 = none), LOCK_UNVERIFIED and LOCK_NO_
   done
   return 0
 }
-release_ladder() { # lab_release_ladder on every orchestrator Lambda that exists (even if its lock check failed); exits 3 on failure unless --ignore-lock-check
-  local fns=("$FN") f err
-  for f in ${CG_FN[@]+"${CG_FN[@]}"}; do [[ " ${fns[*]} " == *" $f "* ]] || fns+=("$f"); done
-  for f in "${fns[@]}"; do
+# release_ladder: lab_release_ladder on every orchestrator Lambda that exists (even if its lock check failed);
+# exits 3 on failure unless --ignore-lock-check.
+release_ladder() {
+  local f err
+  lambda_functions
+  for f in "${LAMBDA_FNS[@]}"; do
     [[ -n "$f" && " ${LOCK_NO_FN[*]+"${LOCK_NO_FN[*]}"} " != *" $f "* ]] || continue
     # #187: the hourly ladder_check can extend (freeze) a lock on an anomaly; stop it before waiting out the locks.
     # The module names the rule after the function (<name_prefix>-orchestrator -> <name_prefix>-ladder-check).
     local rule="${f%-orchestrator}-ladder-check"
     aws_try aws events disable-rule --name "$rule"
-    if [[ $ARC -eq 0 ]]; then ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
-    else skipped "0) ladder-check rule $rule not disabled ($AERR); an anomaly could extend a lock by up to lock_max_hours"; fi
+    if [[ $ARC -eq 0 ]]; then
+      ok "0) ladder-check rule $rule disabled (no anomaly freeze while the locks run out)"
+    else
+      skipped "0) ladder-check rule $rule not disabled ($AERR);" \
+        "an anomaly could extend a lock by up to lock_max_hours"
+    fi
     if err="$( ( FN="$f"; invoke_lambda '{"action":"lab_release_ladder"}' ) 2>&1 >/dev/null)"; then
       ok "0) lab_release_ladder on $f: snapshot ladder detached (no new locked snapshots)"
     else
       $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $f failed; --ignore-lock-check"; continue; }
-      lock_stop "lab_release_ladder on $f failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300)); the ladder would keep locking new snapshots. Pass --ignore-lock-check to go on anyway"
+      lock_stop "lab_release_ladder on $f failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300));" \
+        "the ladder would keep locking new snapshots. Pass --ignore-lock-check to go on anyway"
     fi
   done
 }
@@ -250,8 +320,13 @@ if $CAN_AWS && [[ -n "$FN" ]]; then
   lock_running() { (( LOCK_UNTIL > 0 && LOCK_UNTIL + LOCK_MARGIN > $(date -u +%s) )); }
   lock_gate() { # stop now when the running lock cannot be waited out
     local until_txt; until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
-    (( LOCK_UNTIL > LOCK_DEADLINE )) && lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now; check the lock settings"
-    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt (a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that, or pass --wait-locks (it stops the lab's snapshot ladder first)"
+    if (( LOCK_UNTIL > LOCK_DEADLINE )); then
+      lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now;" \
+        "check the lock settings"
+    fi
+    $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt" \
+      "(a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that," \
+      "or pass --wait-locks (it stops the lab's snapshot ladder first)"
     return 0
   }
   lock_check
@@ -275,73 +350,81 @@ elif $CAN_AWS; then
 fi
 
 SNAPS=() ALL_SIDS=()
-drs_teardown() {  # <instance-id>: steps a (recovery instances), b (source server) and the snapshot collection for h
+# drs_teardown <instance-id>: steps a (recovery instances), b (source server) and the snapshot collection for h.
+# It runs for the lab source and for each extra host, so SRC is local here.
+drs_teardown() {
   local SRC="$1" SID="" SERVER_STATE="" LOOKUP_OK=true    # SID: DRS source server of the instance (any state)
-if $CAN_AWS && [[ -n "$SRC" ]]; then
-  aws_try aws drs describe-source-servers --filters '{}' --output json
-  if [[ $ARC -ne 0 ]] && ! is_notfound; then
-    failed "drs describe-source-servers ($AERR)" "lookup"; LOOKUP_OK=false
-  elif [[ $ARC -eq 0 ]]; then
-    SID="$(jq -r --arg i "$SRC" '[.items[]? | select(.sourceProperties.identificationHints.awsInstanceID == $i)] | .[0].sourceServerID // empty' <<<"$AOUT")"
-    [[ -n "$SID" ]] && SERVER_STATE="$(jq -r --arg s "$SID" '.items[] | select(.sourceServerID == $s) | .dataReplicationInfo.dataReplicationState // ""' <<<"$AOUT")"
-  fi
-fi
-
-# Collect the source server's own EBS snapshot ids now: once the server is deleted DRS cannot name them (step h).
-if $CAN_AWS && $LOOKUP_OK && [[ -n "$SID" ]]; then
-  aws_try aws drs describe-recovery-snapshots --source-server-id "$SID" --output json
-  if [[ $ARC -eq 0 ]]; then
-    while IFS= read -r sn; do
-      [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] && SNAPS+=("$sn")
-    done < <(jq -r '.items[]?.ebsSnapshots[]?' <<<"$AOUT" 2>/dev/null | sort -u)
-  elif ! is_notfound; then
-    failed "h) describe-recovery-snapshots $SID ($AERR); its snapshots cannot be cleaned up" h
-  fi
-fi
-
-# a) recovery instances
-if ! $LOOKUP_OK; then
-  skipped "a) recovery instances: source-server lookup failed"
-elif [[ -z "$SID" ]]; then
-  skipped "a) recovery instances: no DRS source server for the lab instance"
-else
-  aws_try aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" --query 'items[].recoveryInstanceID' --output text
-  if [[ $ARC -ne 0 ]]; then
-    step_result "a) describe-recovery-instances" a "" || true
-  else
-    RIDS="${AOUT//None/}"
-    read -r -a RID_ARR <<<"$RIDS"
-    if [[ ${#RID_ARR[@]} -eq 0 ]]; then
-      skipped "a) recovery instances: none for $SID"
-    else
-      aws_try aws drs terminate-recovery-instances --recovery-instance-ids "${RID_ARR[@]}"
-      if step_result "a) terminate-recovery-instances" a "requested (${#RID_ARR[@]})"; then
-        for _ in $(seq 1 "${LAB_DOWN_POLLS:-30}"); do
-          left="$(aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
-            --query 'items[].recoveryInstanceID' --output text 2>/dev/null || true)"
-          [[ -z "${left//None/}" ]] && break
-          sleep "${LAB_DOWN_SLEEP:-10}"
-        done
+  if $CAN_AWS && [[ -n "$SRC" ]]; then
+    aws_try aws drs describe-source-servers --filters '{}' --output json
+    if [[ $ARC -ne 0 ]] && ! is_notfound; then
+      failed "drs describe-source-servers ($AERR)" "lookup"; LOOKUP_OK=false
+    elif [[ $ARC -eq 0 ]]; then
+      SID="$(jq -r --arg i "$SRC" '[.items[]? | select(.sourceProperties.identificationHints.awsInstanceID == $i)]
+        | .[0].sourceServerID // empty' <<<"$AOUT")"
+      if [[ -n "$SID" ]]; then
+        SERVER_STATE="$(jq -r --arg s "$SID" \
+          '.items[] | select(.sourceServerID == $s) | .dataReplicationInfo.dataReplicationState // ""' <<<"$AOUT")"
       fi
     fi
   fi
-fi
 
-# b) source server
-if ! $LOOKUP_OK; then
-  skipped "b) DRS source server: lookup failed"
-elif [[ -z "$SID" ]]; then
-  skipped "b) DRS source server: none for the lab instance"
-else
-  if [[ "$SERVER_STATE" != DISCONNECTED ]]; then
-    aws_try aws drs disconnect-source-server --source-server-id "$SID"
-    step_result "b) disconnect-source-server $SID" b "disconnected $SID" || true
-  else
-    skipped "b) $SID already disconnected"
+  # Collect the source server's own EBS snapshot ids now: once the server is deleted DRS cannot name them (step h).
+  if $CAN_AWS && $LOOKUP_OK && [[ -n "$SID" ]]; then
+    aws_try aws drs describe-recovery-snapshots --source-server-id "$SID" --output json
+    if [[ $ARC -eq 0 ]]; then
+      while IFS= read -r sn; do
+        [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] && SNAPS+=("$sn")
+      done < <(jq -r '.items[]?.ebsSnapshots[]?' <<<"$AOUT" 2>/dev/null | sort -u)
+    elif ! is_notfound; then
+      failed "h) describe-recovery-snapshots $SID ($AERR); its snapshots cannot be cleaned up" h
+    fi
   fi
-  aws_try aws drs delete-source-server --source-server-id "$SID"
-  step_result "b) delete-source-server $SID" b "deleted source server $SID" || true
-fi
+
+  # a) recovery instances
+  if ! $LOOKUP_OK; then
+    skipped "a) recovery instances: source-server lookup failed"
+  elif [[ -z "$SID" ]]; then
+    skipped "a) recovery instances: no DRS source server for the lab instance"
+  else
+    aws_try aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
+      --query 'items[].recoveryInstanceID' --output text
+    if [[ $ARC -ne 0 ]]; then
+      step_result "a) describe-recovery-instances" a "" || true
+    else
+      RIDS="${AOUT//None/}"
+      read -r -a RID_ARR <<<"$RIDS"
+      if [[ ${#RID_ARR[@]} -eq 0 ]]; then
+        skipped "a) recovery instances: none for $SID"
+      else
+        aws_try aws drs terminate-recovery-instances --recovery-instance-ids "${RID_ARR[@]}"
+        if step_result "a) terminate-recovery-instances" a "requested (${#RID_ARR[@]})"; then
+          # Wait (at most LAB_DOWN_POLLS polls) until they are gone, so step b can delete the source server.
+          for _ in $(seq 1 "${LAB_DOWN_POLLS:-30}"); do
+            left="$(aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
+              --query 'items[].recoveryInstanceID' --output text 2>/dev/null || true)"
+            [[ -z "${left//None/}" ]] && break
+            sleep "${LAB_DOWN_SLEEP:-10}"
+          done
+        fi
+      fi
+    fi
+  fi
+
+  # b) source server
+  if ! $LOOKUP_OK; then
+    skipped "b) DRS source server: lookup failed"
+  elif [[ -z "$SID" ]]; then
+    skipped "b) DRS source server: none for the lab instance"
+  else
+    if [[ "$SERVER_STATE" != DISCONNECTED ]]; then
+      aws_try aws drs disconnect-source-server --source-server-id "$SID"
+      step_result "b) disconnect-source-server $SID" b "disconnected $SID" || true
+    else
+      skipped "b) $SID already disconnected"
+    fi
+    aws_try aws drs delete-source-server --source-server-id "$SID"
+    step_result "b) delete-source-server $SID" b "deleted source server $SID" || true
+  fi
   [[ -z "$SID" ]] || ALL_SIDS+=("$SID")
 }
 drs_teardown "$SRC"
@@ -356,6 +439,7 @@ done
 if [[ -z "$FN" ]] || ! $CAN_AWS; then
   skipped "c) lab_cleanup: no orchestrator function known"
 else
+  CLEANUP_WHY="a remaining consistency group or a queued drill clone would block terraform destroy"
   for cfn in "${CLEAN_FNS[@]}"; do
     aws_try aws lambda get-function --function-name "$cfn" --query Configuration.FunctionName --output text
     if [[ $ARC -ne 0 ]]; then
@@ -365,10 +449,11 @@ else
     fi
     for cgn in "${ALL_CGS[@]}"; do
       [[ "${CG_FN[$cgn]:-$FN}" == "$cfn" ]] || continue
-      ARC=0; AERR="$( ( FN="$cfn"; invoke_lambda "$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
+      cleanup_req="$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')"
+      ARC=0; AERR="$( ( FN="$cfn"; invoke_lambda "$cleanup_req" >/dev/null ) 2>&1 | tr '\n' ' ')" || true
       # invoke_lambda dies with ERROR: on failure; success leaves only log noise
       if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
-      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn (a remaining consistency group or a queued drill clone would block terraform destroy)" || true
+      step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $cfn ($CLEANUP_WHY)" || true
     done
   done
 fi
@@ -376,11 +461,13 @@ fi
 # c2) (#186) scratch volumes drsfsxn_rt_* that backup-restore-test.sh left (an interrupted run, a failed delete)
 #     block the SVM delete in terraform destroy. Only volumes with that name prefix on the lab's own file systems.
 FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null | jq -r '.[]' 2>/dev/null; } || true)"
-rt_vols() { # describe the lab file systems; RT_LIVE = scratch volumes not yet deleting, RT_ALL = every scratch volume
+# rt_vols: describe the lab file systems; RT_LIVE = scratch volumes not yet deleting, RT_ALL = every scratch volume
+rt_vols() {
   aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
   [[ $ARC -eq 0 ]] || return 1
   RT_ALL="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | .VolumeId' <<<"$AOUT")"
-  RT_LIVE="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | select(.Lifecycle != "DELETING") | .VolumeId' <<<"$AOUT")"
+  RT_LIVE="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | select(.Lifecycle != "DELETING")
+    | .VolumeId' <<<"$AOUT")"
 }
 if [[ -z "$FSX_IDS" ]] || ! $CAN_AWS; then
   skipped "c2) scratch volumes: no lab file system known"
@@ -393,28 +480,35 @@ else
     aws_try aws fsx delete-volume --volume-id "$v" --ontap-configuration SkipFinalBackup=true
     step_result "c2) scratch volume" c2 "delete-volume $v (drsfsxn_rt_*, left by backup-restore-test.sh)" || true
   done
+  # Wait (at most LAB_DOWN_POLLS polls) until every scratch volume, deleting ones included, is gone.
   n=0
-  while rt_vols && [[ -n "$RT_ALL" ]] && (( n < ${LAB_DOWN_POLLS:-30} )); do n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"; done
-  [[ $ARC -eq 0 && -z "$RT_ALL" ]] || failed "c2) scratch volumes still present: $(echo $RT_ALL) (a locked snapshot on one blocks its delete until the lock runs out)" c2
+  while rt_vols && [[ -n "$RT_ALL" ]] && (( n < ${LAB_DOWN_POLLS:-30} )); do
+    n=$((n + 1))
+    sleep "${LAB_DOWN_SLEEP:-10}"
+  done
+  RT_WHY="a locked snapshot on one blocks its delete until the lock runs out"
+  [[ $ARC -eq 0 && -z "$RT_ALL" ]] || failed "c2) scratch volumes still present: $(echo $RT_ALL) ($RT_WHY)" c2
 fi
 
 # d) SSM parameters, only under the lab's own prefixes (one per file system)
 for dpfx in "${PREFIXES[@]}"; do
-if [[ -z "$dpfx" || "$dpfx" == "/" || ! "$dpfx" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
-  skipped "d) SSM parameters: no usable lab prefix"
-else
-  for sub in host disks onboarding ladder backup; do
-    aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output text
-    if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $dpfx/$sub" d "" || true; continue; fi
-    names="${AOUT//None/}"
-    read -r -a NAME_ARR <<<"$names"
-    if [[ ${#NAME_ARR[@]} -eq 0 ]]; then skipped "d) no parameters under $dpfx/$sub"; continue; fi
-    for ((n = 0; n < ${#NAME_ARR[@]}; n += 10)); do
-      aws_try aws ssm delete-parameters --names "${NAME_ARR[@]:n:10}"
-      step_result "d) delete-parameters under $dpfx/$sub" d "deleted parameters under $dpfx/$sub (batch $((n / 10 + 1)))" || true
+  if [[ -z "$dpfx" || "$dpfx" == "/" || ! "$dpfx" =~ ^/[A-Za-z0-9_./-]+$ ]] || ! $CAN_AWS; then
+    skipped "d) SSM parameters: no usable lab prefix"
+  else
+    for sub in host disks onboarding ladder backup; do
+      aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output text
+      if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $dpfx/$sub" d "" || true; continue; fi
+      names="${AOUT//None/}"
+      read -r -a NAME_ARR <<<"$names"
+      if [[ ${#NAME_ARR[@]} -eq 0 ]]; then skipped "d) no parameters under $dpfx/$sub"; continue; fi
+      # delete-parameters takes at most 10 names per call
+      for ((n = 0; n < ${#NAME_ARR[@]}; n += 10)); do
+        aws_try aws ssm delete-parameters --names "${NAME_ARR[@]:n:10}"
+        step_result "d) delete-parameters under $dpfx/$sub" d \
+          "deleted parameters under $dpfx/$sub (batch $((n / 10 + 1)))" || true
+      done
     done
-  done
-fi
+  fi
 done
 
 # e) DRS default replication/conversion security groups of the lab VPC (also re-run after a failed destroy)
@@ -423,7 +517,11 @@ sg_cleanup() {
   aws_try aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC" \
     --query 'SecurityGroups[].[GroupId,GroupName,Description]' --output json
   if [[ $ARC -ne 0 ]]; then step_result "e) describe-security-groups" e "" || true; return; fi
-  local sgs sg n; sgs="$(jq -r '.[]? | select(((.[1] // "") + " " + (.[2] // "")) | test("(Replication|Conversion) Server Security Group"; "i")) | .[0]' <<<"$AOUT")"
+  # The group ids whose name or description names a DRS replication/conversion server group.
+  local sgs sg n
+  sgs="$(jq -r '.[]?
+    | select(((.[1] // "") + " " + (.[2] // "")) | test("(Replication|Conversion) Server Security Group"; "i"))
+    | .[0]' <<<"$AOUT")"
   if [[ -z "$sgs" ]]; then skipped "e) no DRS replication/conversion security groups in $VPC"; return; fi
   while IFS= read -r sg; do
     [[ "$sg" =~ ^sg-[0-9a-f]+$ ]] || continue
@@ -434,7 +532,8 @@ sg_cleanup() {
       aws_try aws ec2 delete-security-group --group-id "$sg"
     done
     if [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
-      echo "retry later: e) security group $sg still has dependencies (replication ENIs draining); rerun lab-down in a few minutes"
+      echo "retry later: e) security group $sg still has dependencies (replication ENIs draining);" \
+        "rerun lab-down in a few minutes"
       RETRY=true
     else
       step_result "e) delete-security-group $sg" e "deleted security group $sg" || true
@@ -454,22 +553,49 @@ elif [[ $trc -eq 0 && -n "$STATE_LIST" ]]; then
   while IFS= read -r addr; do
     [[ "$addr" == *aws_backup_logically_air_gapped_vault* ]] || continue
     if terraform -chdir="$TF_DIR" state rm "$addr" >/dev/null 2>&1; then
-      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until their minimum retention ends; delete it then with aws backup delete-backup-vault. Until then a lab-up with backup_air_gapped and the same name_prefix fails (the vault name is taken): use another name_prefix"
+      skipped "f) air-gapped backup vault $addr left in place: it keeps its recovery points (and bills) until" \
+        "their minimum retention ends; delete it then with aws backup delete-backup-vault. Until then a lab-up" \
+        "with backup_air_gapped and the same name_prefix fails (the vault name is taken): use another name_prefix"
     else
       failed "terraform state rm $addr failed; destroy may fail on the air-gapped vault" f
     fi
   done <<<"$STATE_LIST"
-  if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy"
+  if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then
+    ok "f) terraform destroy"
   elif [[ -n "$VPC" ]] && $CAN_AWS; then
     echo "f) terraform destroy failed; re-running step e (DRS security groups) and retrying destroy once"
     sg_cleanup
-    if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then ok "f) terraform destroy (after retry)"
-    else failed "terraform destroy failed" f; fi
-  else failed "terraform destroy failed" f; fi
+    if terraform -chdir="$TF_DIR" destroy -auto-approve -input=false; then
+      ok "f) terraform destroy (after retry)"
+    else
+      failed "terraform destroy failed" f
+    fi
+  else
+    failed "terraform destroy failed" f
+  fi
 else
   skipped "f) terraform state is empty: nothing to destroy"
 fi
 rm -f "$err"
+
+# drs_region_empty <label> <step-letter>: the guard of both purges (h and i). Returns 0 when the region has no DRS
+# source servers and no recovery instances; otherwise reports a failed count (FAILED) or a refusal and returns 1.
+drs_region_empty() {
+  local nsrv nri rc1 rc2 e1 e2
+  aws_try aws drs describe-source-servers --filters '{}' --query 'length(items)' --output text
+  nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
+  aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
+  nri="$AOUT"; rc2=$ARC; e2="$AERR"
+  if [[ $rc1 -ne 0 || $rc2 -ne 0 || ! "$nsrv" =~ ^[0-9]+$ || ! "$nri" =~ ^[0-9]+$ ]]; then
+    failed "$1: could not count DRS source servers/recovery instances ($e1 $e2); deleted nothing" "$2"
+    return 1
+  fi
+  if [[ "$nsrv" -ne 0 || "$nri" -ne 0 ]]; then
+    echo "$1 refused: $REGION still has $nsrv DRS source server(s) and $nri recovery instance(s); deleted nothing"
+    return 1
+  fi
+  return 0
+}
 
 # h) DRS snapshots: exactly the ids collected for the lab source server, plus orphans only on request
 if ! $CAN_AWS; then
@@ -481,29 +607,21 @@ else
     aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
     step_result "h) delete-snapshot $sn" h "deleted snapshot $sn" || true
   done
-  if $PURGE; then
-    aws_try aws drs describe-source-servers --filters '{}' --query 'length(items)' --output text
-    nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
-    aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
-    nri="$AOUT"; rc2=$ARC; e2="$AERR"
-    if [[ $rc1 -ne 0 || $rc2 -ne 0 || ! "$nsrv" =~ ^[0-9]+$ || ! "$nri" =~ ^[0-9]+$ ]]; then
-      failed "h) purge: could not count DRS source servers/recovery instances ($e1 $e2); deleted nothing" h
-    elif [[ "$nsrv" -ne 0 || "$nri" -ne 0 ]]; then
-      echo "h) purge refused: $REGION still has $nsrv DRS source server(s) and $nri recovery instance(s); deleted nothing"
+  if $PURGE && drs_region_empty "h) purge" h; then
+    aws_try aws ec2 describe-snapshots --owner-ids self \
+      --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
+      --query 'Snapshots[].SnapshotId' --output text
+    if [[ $ARC -ne 0 ]]; then
+      step_result "h) purge: describe-snapshots" h "" || true
     else
-      aws_try aws ec2 describe-snapshots --owner-ids self --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
-        --query 'Snapshots[].SnapshotId' --output text
-      if [[ $ARC -ne 0 ]]; then step_result "h) purge: describe-snapshots" h "" || true
-      else
-        orphans=0
-        for sn in ${AOUT//None/}; do
-          [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] || continue
-          orphans=$((orphans + 1))
-          aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
-          step_result "h) purge delete-snapshot $sn" h "purged orphan snapshot $sn" || true
-        done
-        [[ $orphans -gt 0 ]] || skipped "h) purge: no DRS-tagged snapshots in $REGION"
-      fi
+      orphans=0
+      for sn in ${AOUT//None/}; do
+        [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] || continue
+        orphans=$((orphans + 1))
+        aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
+        step_result "h) purge delete-snapshot $sn" h "purged orphan snapshot $sn" || true
+      done
+      [[ $orphans -gt 0 ]] || skipped "h) purge: no DRS-tagged snapshots in $REGION"
     fi
   fi
 fi
@@ -512,30 +630,21 @@ fi
 if $PURGE_VOL; then
   if ! $CAN_AWS; then
     failed "i) --purge-orphan-volumes needs a region (pass --region <region> or set AWS_REGION)" i
-  else
-    aws_try aws drs describe-source-servers --filters '{}' --query 'length(items)' --output text
-    nsrv="$AOUT"; rc1=$ARC; e1="$AERR"
-    aws_try aws drs describe-recovery-instances --query 'length(items)' --output text
-    nri="$AOUT"; rc2=$ARC; e2="$AERR"
-    if [[ $rc1 -ne 0 || $rc2 -ne 0 || ! "$nsrv" =~ ^[0-9]+$ || ! "$nri" =~ ^[0-9]+$ ]]; then
-      failed "i) volume purge: could not count DRS source servers/recovery instances ($e1 $e2); deleted nothing" i
-    elif [[ "$nsrv" -ne 0 || "$nri" -ne 0 ]]; then
-      echo "i) volume purge refused: $REGION still has $nsrv DRS source server(s) and $nri recovery instance(s); deleted nothing"
+  elif drs_region_empty "i) volume purge" i; then
+    aws_try aws ec2 describe-volumes \
+      --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" "Name=status,Values=available" \
+      --query 'Volumes[].VolumeId' --output text
+    if [[ $ARC -ne 0 ]]; then
+      step_result "i) volume purge: describe-volumes" i "" || true
     else
-      aws_try aws ec2 describe-volumes \
-        --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" "Name=status,Values=available" \
-        --query 'Volumes[].VolumeId' --output text
-      if [[ $ARC -ne 0 ]]; then step_result "i) volume purge: describe-volumes" i "" || true
-      else
-        orphans=0
-        for vol in ${AOUT//None/}; do
-          [[ "$vol" =~ ^vol-[0-9a-f]+$ ]] || continue
-          orphans=$((orphans + 1))
-          aws_try aws ec2 delete-volume --volume-id "$vol"
-          step_result "i) purge delete-volume $vol" i "purged orphan volume $vol" || true
-        done
-        [[ $orphans -gt 0 ]] || skipped "i) volume purge: no unattached DRS-tagged volumes in $REGION"
-      fi
+      orphans=0
+      for vol in ${AOUT//None/}; do
+        [[ "$vol" =~ ^vol-[0-9a-f]+$ ]] || continue
+        orphans=$((orphans + 1))
+        aws_try aws ec2 delete-volume --volume-id "$vol"
+        step_result "i) purge delete-volume $vol" i "purged orphan volume $vol" || true
+      done
+      [[ $orphans -gt 0 ]] || skipped "i) volume purge: no unattached DRS-tagged volumes in $REGION"
     fi
   fi
 fi
@@ -545,17 +654,31 @@ if $CAN_AWS; then
   echo "g) leftover DRS-managed EBS resources (NOT deleted; review, then delete them manually):"
   aws_try aws ec2 describe-volumes --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
     --query 'Volumes[].[VolumeId,Size,State]' --output text
-  if [[ $ARC -ne 0 ]]; then failed "g) describe-volumes ($AERR)" g
-  elif [[ -n "$AOUT" ]]; then sed 's/^/  volume   /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"; else echo "  no volumes"; fi
-  aws_try aws ec2 describe-snapshots --owner-ids self --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
+  if [[ $ARC -ne 0 ]]; then
+    failed "g) describe-volumes ($AERR)" g
+  elif [[ -n "$AOUT" ]]; then
+    sed 's/^/  volume   /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"
+  else
+    echo "  no volumes"
+  fi
+  aws_try aws ec2 describe-snapshots --owner-ids self \
+    --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
     --query 'Snapshots[].[SnapshotId,VolumeSize,State]' --output text
-  if [[ $ARC -ne 0 ]]; then failed "g) describe-snapshots ($AERR)" g
-  elif [[ -n "$AOUT" ]]; then sed 's/^/  snapshot /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"; else echo "  no snapshots"; fi
+  if [[ $ARC -ne 0 ]]; then
+    failed "g) describe-snapshots ($AERR)" g
+  elif [[ -n "$AOUT" ]]; then
+    sed 's/^/  snapshot /;s/\t/  /g;s/$/ (id size-GiB state)/' <<<"$AOUT"
+  else
+    echo "  no snapshots"
+  fi
   echo "  note: this lists every DRS-tagged volume/snapshot in $REGION, not only the lab's; review before deleting."
-  echo "        unattached volumes: DRS usually removes them itself after a delay; or rerun with --purge-orphan-volumes (same guard as snapshots)."
-  echo "        snapshots from earlier runs: rerun with --purge-orphan-snapshots (only deletes when the region has no DRS source servers or recovery instances)."
+  echo "        unattached volumes: DRS usually removes them itself after a delay;" \
+    "or rerun with --purge-orphan-volumes (same guard as snapshots)."
+  echo "        snapshots from earlier runs: rerun with --purge-orphan-snapshots" \
+    "(only deletes when the region has no DRS source servers or recovery instances)."
 else
-  skipped "g) leftover listing: no region; pass --region <region> (or set AWS_REGION) to run the AWS steps and the leftover listing"
+  skipped "g) leftover listing: no region;" \
+    "pass --region <region> (or set AWS_REGION) to run the AWS steps and the leftover listing"
 fi
 
 if [[ ${#FAILS[@]} -gt 0 ]]; then
