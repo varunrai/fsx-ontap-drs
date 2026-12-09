@@ -217,6 +217,10 @@ class RestorePointsMixin:
         self._ensure_policy(copies)
         policy_copies = self._policy_in_effect()
         previous, vols = self._apply_policy(volumes)
+        # #202: what this host asked for, so ladder_check can tell when the shared policy is weakened later.
+        baseline = [{"schedule": e["schedule"], "count": int(e["count"]), "retentionHours": e["retentionHours"]}
+                    for e in schedules]
+        self._update_host_record(host, {"ladder": {"copies": baseline, "setAt": logic.iso_utc(self._now())}})
         first = None
         if first_snapshot:
             longest_hours = max(entry["retentionHours"] for entry in schedules)

@@ -397,6 +397,24 @@ class LadderTests(unittest.TestCase):
         with self.assertRaisesRegex(FailClosed, "disabled"):
             orch.ensure_ladder("APP01", self.HOURLY)
 
+    def test_ensure_ladder_records_the_baseline(self):
+        # #202: ladder_check compares the policy with what the host was onboarded with.
+        orch, ontap, aws = build(locked=False)
+        orch.ensure_ladder("APP01", self.HOURLY)
+        self.assertEqual(rec_of(aws)["ladder"], {"copies": self.HOURLY, "setAt": logic.iso_utc(orch._now())})
+        daily = [{"schedule": "daily", "count": 7, "retentionHours": 168}]
+        orch.ensure_ladder("APP01", daily)
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], daily)
+
+    def test_a_ladder_that_did_not_take_keeps_the_old_baseline(self):
+        orch, ontap, aws = build(locked=False)
+        orch.ensure_ladder("APP01", self.HOURLY)
+        ontap.policies[logic.LADDER_POLICY]["enabled"] = False
+        ontap.enable_snapshot_policy = lambda uuid: None
+        with self.assertRaises(FailClosed):
+            orch.ensure_ladder("APP01", [{"schedule": "daily", "count": 7, "retentionHours": 168}])
+        self.assertEqual(rec_of(aws)["ladder"]["copies"], self.HOURLY)
+
     def test_ladder_reads_volumes_with_the_locking_fields(self):
         orch, ontap, _ = build(locked=False)
         asked = []
