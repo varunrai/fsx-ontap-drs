@@ -26,31 +26,92 @@ REGION="${REGION:-$(tf_out_opt region)}"
 REGION="${REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}"
 [[ -n "$REGION" ]] && export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 FN="${DRS_FSXN_FN:-$(tf_out_opt orchestrator_function)}"
-PREFIX="${DRS_FSXN_PREFIX:-$(tf_out_opt param_prefix)}"
+# Two prefixes (#125): DEPLOY_PREFIX is the deployment's (/<name_prefix>: the backend registry <prefix>/backends, the
+# DiskReport association and the disk reports); PREFIX is where the host records of the chosen file system live.
+# They are the same in the single form and for the file system "default"; resolve_backend sets PREFIX otherwise.
+DEPLOY_PREFIX="${DRS_FSXN_PREFIX:-$(tf_out_opt param_prefix)}"
+DEPLOY_PREFIX="${DEPLOY_PREFIX%/}"
+PREFIX="$DEPLOY_PREFIX"
+# BACKEND: the registry name of the file system this run works on (--backend, DRS_FSXN_BACKEND, or the lab's
+# host_backends for DRS_FSXN_HOST). Empty: resolve_backend decides, or no "backend" is sent.
+BACKEND="${DRS_FSXN_BACKEND:-}"
 
 # host_key <hostname>: the normalised upper-case short name the Lambda stores host records under
 # (SSM <prefix>/host/<key>).
 host_key() { local h="${1%%.*}"; printf '%s' "${h^^}"; }
 
-# host_backend <hostname>: the lab's orchestrator deployment that manages the host's file system, as a JSON object
-# (Terraform output host_backends: function, param_prefix, fsx_file_system_id, iscsi_ips, ...). Empty when the
-# output does not exist (a single-file-system lab state, or no Terraform): callers then use the defaults above.
+# host_backend <hostname>: the lab's view of the host's file system, as a JSON object (Terraform output
+# host_backends: backend = its registry name, function = the one orchestrator Lambda, param_prefix,
+# fsx_file_system_id, iscsi_ips, ...). Empty when the output does not exist (no Terraform): callers then use the
+# defaults above.
 host_backend() {
   local hb=""
   [[ -d "$TF_DIR" ]] && hb="$(tf_out_json host_backends 2>/dev/null || true)"
   jq -c --arg h "$(host_key "$1")" 'select(type == "object") | .[$h] // empty' <<<"${hb:-null}" 2>/dev/null || true
 }
 
-# A lab with several file systems has one orchestrator deployment per file system. When the caller names the host
-# (DRS_FSXN_HOST) and did not pin the function or prefix itself, use the deployment of that host's file system.
+# When the caller names a lab host (DRS_FSXN_HOST) and did not pin the function or the backend itself, use the
+# host's file system (host_backends): its registry name, and the orchestrator Lambda.
 if [[ -n "${DRS_FSXN_HOST:-}" ]]; then
   _hb="$(host_backend "$DRS_FSXN_HOST")"
   if [[ -n "$_hb" ]]; then
     [[ -n "${DRS_FSXN_FN:-}" ]] || FN="$(jq -r '.function' <<<"$_hb")"
-    [[ -n "${DRS_FSXN_PREFIX:-}" ]] || PREFIX="$(jq -r '.param_prefix' <<<"$_hb")"
+    [[ -n "$BACKEND" ]] || BACKEND="$(jq -r '.backend // empty' <<<"$_hb")"
   fi
   unset _hb
 fi
+
+# valid_backend_name <name>: a backend registry name (^[a-z0-9][a-z0-9_-]{0,31}$, as the module and Lambda check).
+valid_backend_name() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
+
+# resolve_backend: choose the file system this run works on from the backend registry $DEPLOY_PREFIX/backends and
+# set BACKEND, PREFIX (its host records) and FSX_ID; die when it cannot be told. Call it before FSX_ID gets a
+# Terraform default: only an FSx id the caller gave may select the file system (a default one would quietly pick
+# the primary's).
+#   - no registry (ParameterNotFound): the single form; BACKEND must be empty or "default", and none is sent
+#   - any other read error: die (fail closed; the caller needs ssm:GetParameter on the parameter)
+#   - no name: the entry whose fsxId is FSX_ID, else the only entry, else die listing the names
+resolve_backend() {
+  local param="$DEPLOY_PREFIX/backends" reg err names entry fsx
+  [[ -n "$DEPLOY_PREFIX" ]] || die "no SSM prefix: pass --param-prefix or set TF_DIR to a deployed example"
+  err="$(mktemp)"
+  if ! reg="$(aws ssm get-parameter --name "$param" --query Parameter.Value --output text 2>"$err")"; then
+    if grep -q 'ParameterNotFound' "$err"; then
+      rm -f "$err"
+      [[ -z "$BACKEND" || "$BACKEND" == default ]] \
+        || die "backend '$BACKEND' given, but $param does not exist (single file system deployment)"
+      BACKEND="" PREFIX="$DEPLOY_PREFIX"
+      return 0
+    fi
+    local why; why="$(grep -m1 . "$err" || true)"; rm -f "$err"
+    die "could not read the backend registry $param (${why:-no error text}); the caller needs ssm:GetParameter on it"
+  fi
+  rm -f "$err"
+  jq -e 'type == "object" and length > 0' <<<"$reg" >/dev/null 2>&1 || die "$param is not a backend registry: ${reg:0:200}"
+  names="$(jq -r 'keys | join(", ")' <<<"$reg")"
+  if [[ -z "$BACKEND" && -n "${FSX_ID:-}" ]]; then
+    BACKEND="$(jq -r --arg f "$FSX_ID" '[to_entries[] | select(.value.fsxId == $f) | .key]
+      | if length == 1 then .[0] else empty end' <<<"$reg")"
+  fi
+  if [[ -z "$BACKEND" ]]; then
+    [[ "$(jq 'length' <<<"$reg")" == 1 ]] \
+      || die "several file systems in $param: $names; name one with --backend NAME or DRS_FSXN_BACKEND"
+    BACKEND="$(jq -r 'keys[0]' <<<"$reg")"
+  fi
+  entry="$(jq -c --arg b "$BACKEND" '.[$b] // empty' <<<"$reg")"
+  [[ -n "$entry" ]] || die "backend '$BACKEND' is not in $param (file systems: $names)"
+  PREFIX="$(jq -r '.paramPrefix // empty' <<<"$entry")"; PREFIX="${PREFIX%/}"
+  [[ -n "$PREFIX" ]] || die "backend '$BACKEND' in $param has no paramPrefix"
+  fsx="$(jq -r '.fsxId // empty' <<<"$entry")"
+  if [[ -z "${FSX_ID:-}" ]]; then FSX_ID="$fsx"
+  elif [[ -n "$fsx" && "$fsx" != "$FSX_ID" ]]; then
+    die "file system $FSX_ID is not backend '$BACKEND' (its file system is $fsx in $param)"
+  fi
+  return 0
+}
+
+# with_backend '<json>': the request, compact, with "backend": BACKEND added when a backend is chosen.
+with_backend() { jq -c --arg b "$BACKEND" 'if $b == "" then . else . + {backend: $b} end' <<<"$1"; }
 
 # log <text...>: a time-stamped line on stderr. die <text...>: log it as an ERROR and exit 1.
 log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }

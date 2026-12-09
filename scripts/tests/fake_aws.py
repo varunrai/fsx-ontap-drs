@@ -218,6 +218,16 @@ def main(argv):
             out("True")
         else:
             out("")
+    elif (svc, op) == ("ssm", "get-parameter") and (opt(a, "--name") or "").endswith("/backends"):
+        # #125: the backend registry parameter; absent (single form) unless the state sets "registry"
+        if st.get("registry_error"):
+            print(st["registry_error"], file=sys.stderr)
+            rc = 254
+        elif st.get("registry") is None:
+            print("An error occurred (ParameterNotFound) when calling the GetParameter operation", file=sys.stderr)
+            rc = 254
+        else:
+            out(json.dumps(st["registry"]))
     elif (svc, op) == ("ssm", "get-parameter"):
         if st["record"] is None:
             print("An error occurred (ParameterNotFound)", file=sys.stderr)
