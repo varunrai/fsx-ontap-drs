@@ -34,7 +34,7 @@ FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true,"autoReplicateNewDisks":true},
   "cg_vols":[]}'
 ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
-  "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","consistencyGroup":"cg_app01","volumes":{"DATA":"D"}},
+  "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
   "lt_data":{"InstanceType":"t3.large","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0aaaaaaaaaaaaaaaa","Groups":["sg-0bbbbbbbbbbbbbbbb"],"AssociatePublicIpAddress":false}],
     "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
@@ -388,7 +388,8 @@ reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --settings '{"snapshotSele
 reset "$TWO"; run onboard.sh "${ARGS[@]}" --no-ladder --cg cg_app01
 [[ $RC -ne 0 ]] && grep -q 'snapshotSelection=latest' "$T/out" && no_mutations \
   && ok "multi-volume host not on latest: refused before any change" || bad "multi-volume not latest (rc=$RC)"
-reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"] | .record.snapshotSelection = "latest"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}" --no-ladder
+reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = ["data", "log"] | .record.snapshotSelection = "latest"
+  | .record.consistencyGroup = "cg_app01"' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}" --no-ladder
 [[ $RC -eq 0 ]] && ! grep -q 'ensure_ladder' "$LOG" \
   && ok "multi-volume host whose stored record has the CG and latest: onboards with --no-ladder" || bad "stored CG and latest (rc=$RC)"
 
@@ -468,6 +469,30 @@ reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV=
   && ok "drs-test.sh: DRS_FSXN_BACKEND beats the primary host's host_backends" || bad "drs-test primary env backend (rc=$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh --backend 'Bad Name' inspect
 [[ $RC -ne 0 ]] && ! grep -q '^lambda invoke' "$LOG" && ok "drs-test.sh invalid --backend: refused" || bad "drs-test bad backend (rc=$RC)"
+
+# --- #252: a re-onboarding describes the host as it is now. A stored consistencyGroup that the host's volumes are no
+# longer in, with no --cg, is dropped (a drill would look for the group and fail closed); anything else keeps it.
+STALE="$(jq -c '.record.consistencyGroup = "cg_app01"' <<<"$ONBOARDED")"   # one volume, in no group (cg_vols [])
+reset "$STALE"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"register_source".*"drop":\["consistencyGroup"\]' "$LOG" \
+  && jq -e '.record | has("consistencyGroup") | not' "$STATE" >/dev/null && jq -e '.record.volumes == {"DATA":"D"}' "$STATE" >/dev/null \
+  && grep -q 'dropping consistencyGroup cg_app01' "$T/out" \
+  && ok "re-onboard: a stale consistencyGroup is dropped, the rest kept" || bad "stale cg drop (rc=$RC)"
+: >"$LOG"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 ]] && no_mutations && ok "re-onboard after the drop: nothing changes" || bad "rerun after drop (rc=$RC)"
+reset "$(jq -c '.cg_vols = ["data"]' <<<"$STALE")"; run onboard.sh "${ARGS[@]}" --no-ladder
+[[ $RC -eq 0 ]] && ! grep -q '"drop"' "$LOG" && jq -e '.record.consistencyGroup == "cg_app01"' "$STATE" >/dev/null \
+  && ok "re-onboard: a group the volume is still in is kept" || bad "cg still on ONTAP (rc=$RC)"
+reset "$(jq -c '.ontap_fail = ["consistency-groups"]' <<<"$STALE")"; run onboard.sh "${ARGS[@]}"
+! grep -q '"drop"' "$LOG" && jq -e '.record.consistencyGroup == "cg_app01"' "$STATE" >/dev/null \
+  && ok "re-onboard: an unreadable group list drops nothing" || bad "cg read failed (rc=$RC)"
+reset "$STALE"; run onboard.sh "${ARGS[@]}" --no-ladder --settings '{"consistencyGroup":"cg_app01"}'
+[[ $RC -eq 0 ]] && ! grep -q '"drop"' "$LOG" && ok "re-onboard: a group given in --settings is not dropped" \
+  || bad "cg in settings (rc=$RC)"
+reset "$(jq -c '.lun_vols = ["data", "log"] | .cg_vols = [] | .record.consistencyGroup = "cg_app01" | .record.snapshotSelection = "latest"' <<<"$ONBOARDED")"
+run onboard.sh "${ARGS[@]}" --no-ladder
+[[ $RC -ne 0 ]] && grep -q 'consistency_group *FAIL' "$T/out" && no_mutations \
+  && ok "re-onboard: a multi-volume host whose group is gone is refused (preflight), not registered" || bad "multi-volume stale cg (rc=$RC)"
 
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"

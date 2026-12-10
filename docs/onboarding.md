@@ -142,7 +142,11 @@ scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn>
 `--hostname` is the Windows computer name (1-15 letters, digits and hyphens). `scripts/onboard.sh --help` lists
 the optional overrides. Each step reads the current state first, so a rerun with the same inputs changes nothing.
 One exception: a host onboarded before the [ladder](#ladder) existed gets it on its next rerun (pass `--no-ladder`
-to keep it off), and snapshot locking, once on, cannot be turned off for that volume. The steps:
+to keep it off), and snapshot locking, once on, cannot be turned off for that volume. A rerun describes the host
+as it is now: a `consistencyGroup` in the host record that the host's volumes are no longer in on ONTAP, with no
+`--cg` (or `consistencyGroup` in `--settings`), is removed from the record, and the script says so
+([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)). Operator settings such as `allowFenceStop` and
+`volumes` (drive letters) stay until you pass new values. The steps:
 
 1. **Preflight**, aborting on any `FAIL` before anything is changed.
 2. **DRS agent**, boot disk only, installed over SSM, with per-server replication settings (staging in the DR
@@ -380,9 +384,8 @@ real recovery is needed in that window, finish step 4 for that server first.
    TF_DIR=<survivor root> DRS_FSXN_HOST=<HOST> DRS_FSXN_SRC=<instance-id> scripts/configure-drs.sh
    ```
 
-   Do not re-run `onboard.sh` for this: it is not needed, it adds `"backend"` to the host record (which a rollback
-   then has to remove), and a re-onboard keeps settings the host no longer has
-   ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)).
+   Do not re-run `onboard.sh` for this: it is not needed, and it adds `"backend"` to the host record, which a
+   rollback then has to remove.
 5. **Let each moved server write its disk report.** Attach the survivor's `disk_report_policy_json` output to the
    server's instance role (it allows `ssm:PutParameter` on `/<survivor name_prefix>/disks/*` only). The retired
    copy's policy allowed its own prefix, so without this the server's disks stay blank on the status page.

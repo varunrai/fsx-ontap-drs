@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -180,6 +181,13 @@ class RouterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "registered on backend 'b'"):
             r.register_source("app01", SRC, backend="a")
         self.assertEqual(r.register_source("app01", SRC, backend="b")["host"]["backend"], "b")
+
+    def test_register_passes_drop_to_the_backend(self):  # #252
+        r, _, _, _, _ = router()
+        target = r.backend("b")
+        with mock.patch.object(target, "register_source", return_value={"host": {}}) as reg:
+            r.register_source("app01", SRC, backend="b", drop=["consistencyGroup"])
+        reg.assert_called_once_with("app01", SRC, None, None, drop=["consistencyGroup"])
 
     def test_default_resolution(self):
         r, _, _, _, _ = router()

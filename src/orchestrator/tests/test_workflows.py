@@ -1516,6 +1516,36 @@ class OnboardingTests(unittest.TestCase):
         self.assertNotIn(HOST_PARAM, aws.params)
 
 
+class RegisterDropTests(unittest.TestCase):
+    """#252: a full onboarding describes the host as it is now; a consistency group it no longer has is dropped."""
+
+    def test_register_drops_a_listed_consistency_group_and_keeps_the_rest(self):
+        orch, _, aws = build(rec_extra={"consistencyGroup": "cg_old", "allowFenceStop": True})
+        out = orch.register_source("APP01", SRC, drop=["consistencyGroup"])
+        self.assertNotIn("consistencyGroup", rec_of(aws))
+        self.assertNotIn("consistencyGroup", out["host"])
+        self.assertTrue(rec_of(aws)["allowFenceStop"])
+
+    def test_register_refuses_dropping_an_operator_setting(self):
+        orch, _, aws = build(rec_extra={"allowFenceStop": True})
+        with self.assertRaisesRegex(ValueError, "only consistencyGroup can be dropped"):
+            orch.register_source("APP01", SRC, drop=["allowFenceStop"])
+        self.assertTrue(rec_of(aws)["allowFenceStop"])
+
+    def test_register_refuses_setting_and_dropping_the_same_key(self):
+        orch, _, aws = build(rec_extra={"consistencyGroup": "cg_old"})
+        with self.assertRaisesRegex(ValueError, "both set and dropped"):
+            orch.register_source("APP01", SRC, settings={"consistencyGroup": "cg_new"}, drop=["consistencyGroup"])
+        self.assertEqual(rec_of(aws)["consistencyGroup"], "cg_old")
+
+    def test_a_multi_volume_host_cannot_drop_the_group_it_needs(self):
+        orch, _, aws = build(volumes=("app01_data", "app01_log"),
+                             rec_extra={"consistencyGroup": "cg_old", "snapshotSelection": "latest"})
+        with self.assertRaisesRegex(ValueError, "G-09"):
+            orch.register_source("APP01", SRC, drop=["consistencyGroup"])
+        self.assertEqual(rec_of(aws)["consistencyGroup"], "cg_old")
+
+
 class VerifiedTests(unittest.TestCase):
     """#180: a successful drill marks the locked snapshot it cloned as the last verified-good point."""
     NOW = datetime.fromtimestamp(1_000_000, timezone.utc)

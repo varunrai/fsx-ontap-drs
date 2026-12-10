@@ -429,6 +429,7 @@ def main(argv):
             rec = dict(st["record"] or {})
             merged = {**rec, **(p.get("settings") or {}), "hostname": p["hostname"].split(".")[0].upper(),
                       "iqn": p["iqn"], "instanceId": p["instanceId"]}
+            merged = {k: v for k, v in merged.items() if k not in (p.get("drop") or [])}  # #252
             st["record"] = merged
             r = {"host": merged}
         elif act == "ensure_ladder" and st.get("ladder_error"):
