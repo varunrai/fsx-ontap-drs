@@ -18,7 +18,9 @@
 #      delete in terraform destroy fail. For each drill whose instance is gone (terminated, shutting down or not
 #      found), invoke the orchestrator teardown once (it tears the drill down on every file system), then wait (LAB_DOWN_POLLS x
 #      LAB_DOWN_SLEEP) until FSx no longer lists the clones. Clones still listed stop step f (terraform destroy is not
-#      run) and are named. Nothing is deleted here directly: teardown checks the drill marker before it deletes.
+#      run) and are named. Teardown checks the drill marker before it deletes. #253: FSx keeps listing a volume deleted
+#      through ONTAP for 20+ minutes; after LAB_DOWN_STALE_AFTER polls (default 3) a torn-down drill's clone that
+#      ONTAP no longer has (read through the orchestrator's ontap_get) is deleted through FSx.
 #   c) Lambda lab_cleanup (a consistency group, or a deleted drill clone still in the recovery queue,
 #      blocks FSx volume deletion)
 #   c2) (#186) delete scratch FSx volumes drsfsxn_rt_* left by backup-restore-test.sh on the lab file systems
@@ -110,7 +112,8 @@ print_plan() {
   echo "b) disconnect and delete the DRS source server of the lab instance" \
     "(and its saved launch action id, .launch-action-id-<source-server-id>)"
   echo "a2) drill clones drl_* on the lab file systems: orchestrator teardown for each drill whose instance is gone,"
-  echo "    then wait until FSx no longer lists them; clones still listed stop step f (terraform destroy)"
+  echo "    then wait until FSx no longer lists them (one ONTAP no longer has is deleted through FSx after"
+  echo "    LAB_DOWN_STALE_AFTER polls); clones still listed stop step f (terraform destroy)"
   echo "c) Lambda lab_cleanup for consistency group $CG (only if the Lambda exists;" \
     "a source on a second file system names that file system, Terraform output host_backends)"
   echo "c2) delete scratch FSx volumes drsfsxn_rt_* (left by backup-restore-test.sh) on the lab file systems" \
@@ -118,7 +121,8 @@ print_plan() {
   echo "d) delete SSM parameters under <prefix>/host, /disks, /onboarding, /ladder and /backup" \
     "(every file system's prefix, Terraform outputs backends and host_backends)"
   echo "e) delete DRS default Replication/Conversion Server security groups in the lab VPC"
-  echo "f) name the non-root volumes left in the lab file systems, then terraform destroy (if it fails, retry step e"
+  echo "f) wait (at most LAB_DOWN_BACKUP_POLLS polls) for AWS Backup jobs running on lab volumes (they cannot be stopped)"
+  echo "   name the non-root volumes left in the lab file systems, then terraform destroy (if it fails, retry step e"
   echo "   once, or wait for the drill clones when the SVM still has non-root volumes, then destroy once more);"
   echo "   an air-gapped backup vault is left out of Terraform first (it cannot be deleted before its minimum"
   echo "   retention) and named"
@@ -520,8 +524,9 @@ lab_volumes() {
 # file systems still list (tab separated). Returns 1 when FSx cannot be read.
 drill_clones() {
   lab_volumes || return 1
-  DRILL_LEFT="$(while IFS=$'\t' read -r vid vname vfs _ _; do
-    [[ "$vname" =~ ^drl_([0-9a-f]{8,17})_ ]] && printf 'i-%s\t%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "$vfs" "$vname" "$vid"
+  DRILL_LEFT="$(while IFS=$'\t' read -r vid vname vfs life _; do
+    [[ "$vname" =~ ^drl_([0-9a-f]{8,17})_ ]] \
+      && printf 'i-%s\t%s\t%s\t%s\t%s\n' "${BASH_REMATCH[1]}" "$vfs" "$vname" "$vid" "$life"
   done <<<"$LAB_VOLS")" || true
   return 0
 }
@@ -535,6 +540,32 @@ drill_waiting() {
   done <<<"$DRILL_LEFT"
   return 1
 }
+# stale_clones (#253): FSx keeps listing a volume deleted through ONTAP's REST API until it syncs (20+ minutes in
+# lab run 10). For each clone still listed of a drill that was torn down and not kept (DRILL_KEPT), and not already
+# DELETING in FSx: ask ONTAP, through the orchestrator's read-only ontap_get on that file system, for a volume of that
+# name; only a readable answer with no such volume deletes the FSx entry. An unreadable answer deletes nothing.
+declare -A STALE_TRIED=()
+stale_clones() {
+  local iid vfs vname vid life tgt res
+  while IFS=$'\t' read -r iid vfs vname vid life; do
+    [[ -n "$iid" && -z "${DRILL_KEPT[$iid]+x}" && "$life" != DELETING && -z "${STALE_TRIED[$vid]:-}" ]] || continue
+    STALE_TRIED["$vid"]=1
+    tgt="${FS_TGT[$vfs]:-$FN|}"
+    if ! res="$(invoke_target "$tgt" "$(jq -cn --arg n "$vname" \
+        '{action: "ontap_get", requests: [{path: "/storage/volumes", params: {name: $n, fields: "uuid,name"}}]}')" \
+        2>/dev/null)" || ! jq -e 'type == "array" and (.[0].records | type == "array")' <<<"$res" >/dev/null 2>&1; then
+      echo "a2) $vname ($vid): ONTAP not readable through $(target_label "$tgt"); waiting for FSx instead"
+      continue
+    fi
+    jq -e '.[0].records | length == 0' <<<"$res" >/dev/null || continue   # ONTAP still has it: wait
+    aws_try aws fsx delete-volume --volume-id "$vid" --ontap-configuration SkipFinalBackup=true
+    if [[ $ARC -eq 0 ]]; then
+      ok "a2) $vname ($vid): ONTAP no longer has it, FSx still listed it; deleted through FSx (#253)"
+    else
+      echo "a2) $vname ($vid): ONTAP no longer has it, but the FSx delete failed ($AERR); waiting for FSx"
+    fi
+  done <<<"$DRILL_LEFT"
+}
 # drill_wait: poll (at most LAB_DOWN_POLLS) until no torn-down drill's clone is listed; DRILL_BLOCK names what is left
 DRILL_BLOCK=""
 drill_wait() {
@@ -542,6 +573,7 @@ drill_wait() {
   drill_clones || ok_read=false
   while $ok_read && drill_waiting && (( n < ${LAB_DOWN_POLLS:-30} )); do
     n=$((n + 1))
+    (( n != ${LAB_DOWN_STALE_AFTER:-3} )) || stale_clones
     sleep "${LAB_DOWN_SLEEP:-10}"
     drill_clones || ok_read=false
   done
@@ -751,15 +783,36 @@ lab_volume_note() {
   fi
 }
 NONROOT='non-root volumes'   # what FSx answers when the SVM delete finds a volume left (#145)
-# #222 M5: an AWS Backup job still running on a lab volume can make destroy fail on that volume; name it first.
-if $CAN_AWS && [[ -n "$FSX_IDS" ]]; then
+# #222 M5: an AWS Backup job still running on a lab volume can make destroy fail on that volume. #253: FSx backup
+# jobs cannot be stopped, so wait for them, at most LAB_DOWN_BACKUP_POLLS x LAB_DOWN_SLEEP (default 180 x 10 s,
+# 30 minutes; a lab volume's job took about 25), then go on and name any still running.
+# backup_jobs: BJOBS = the running AWS Backup jobs on lab volumes ("<job id> (<volume id>)", comma separated)
+backup_jobs() {
   aws_try aws backup list-backup-jobs --by-state RUNNING --output json
-  if [[ $ARC -eq 0 ]]; then
-    bjobs="$(jq -r --arg ids "$(paste -sd' ' <<<"$FSX_IDS")" '($ids | split(" ")) as $fs
-      | [.BackupJobs[]? | select(.ResourceArn as $r | any($fs[]; . as $f | $r | contains("/" + $f + "/")))
-         | "\(.BackupJobId) (\(.ResourceArn | split("/") | last))"] | join(", ")' <<<"$AOUT" 2>/dev/null || true)"
-    [[ -z "$bjobs" ]] || skipped "f) AWS Backup job(s) still running on lab volumes: $bjobs; terraform destroy can" \
-      "fail on those volumes until the jobs end (aws backup stop-backup-job --backup-job-id <id>)"
+  [[ $ARC -eq 0 ]] || return 1
+  BJOBS="$(jq -r --arg ids "$(paste -sd' ' <<<"$FSX_IDS")" '($ids | split(" ")) as $fs
+    | [.BackupJobs[]? | select(.ResourceArn as $r | any($fs[]; . as $f | $r | contains("/" + $f + "/")))
+       | "\(.BackupJobId) (\(.ResourceArn | split("/") | last))"] | join(", ")' <<<"$AOUT" 2>/dev/null || true)"
+}
+if $CAN_AWS && [[ -n "$FSX_IDS" ]]; then
+  if backup_jobs; then
+    if [[ -n "$BJOBS" ]]; then
+      echo "f) waiting for AWS Backup job(s) on lab volumes: $BJOBS (FSx backup jobs cannot be stopped;" \
+        "at most ${LAB_DOWN_BACKUP_POLLS:-180} polls)"
+      n=0
+      while [[ -n "$BJOBS" ]] && (( n < ${LAB_DOWN_BACKUP_POLLS:-180} )); do
+        n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"
+        backup_jobs || break
+      done
+      if [[ $ARC -ne 0 ]]; then
+        skipped "f) could not list running AWS Backup jobs ($AERR); a running one can make terraform destroy fail"
+      elif [[ -n "$BJOBS" ]]; then
+        skipped "f) AWS Backup job(s) still running after the wait on lab volumes: $BJOBS; terraform destroy can" \
+          "fail on those volumes until the jobs end (they cannot be stopped); rerun lab-down then"
+      else
+        ok "f) the AWS Backup jobs on lab volumes ended"
+      fi
+    fi
   else
     skipped "f) could not list running AWS Backup jobs ($AERR); a running one can make terraform destroy fail"
   fi
