@@ -87,6 +87,10 @@ def backend_cfg(base, backend):
     if backend.get("isolatedSg"):
         out["securityGroups"] = {**(base.get("securityGroups") or {}), "isolated": [backend["isolatedSg"]]}
     out["backendName"] = backend.get("name")
+    # #245: the readiness fixes name the file system; never inherit another backend's registry name
+    out.pop("registryName", None)
+    if backend.get("registryName"):
+        out["registryName"] = backend["registryName"]
     return out
 
 

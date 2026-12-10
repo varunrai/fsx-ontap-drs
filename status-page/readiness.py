@@ -499,13 +499,16 @@ def evaluate(inp, cfg, now):
 
     iid = (inst or {}).get("InstanceId") or (rec or {}).get("instanceId") or (prog or {}).get("instanceId") or "<instance-id>"
     env = f"DRS_FSXN_HOST={host} DRS_FSXN_SRC={iid}"
+    # #245: with several file systems on one orchestrator these scripts refuse a command that names none
+    be = f" --backend {cfg['registryName']}" if cfg.get("registryName") else ""
     fix = {"configure": f"{env} scripts/configure-drs.sh", "install": f"{env} scripts/install-drs-agent.sh {iid} {host}",
            "drill": f"{env} scripts/drs-test.sh drill",
-           "onboard": f"scripts/onboard.sh --instance-id {iid} --hostname {host} --iqn {(rec or {}).get('iqn') or '<iqn>'}",
+           "onboard": f"scripts/onboard.sh{be} --instance-id {iid} --hostname {host} --iqn "
+                      f"{(rec or {}).get('iqn') or '<iqn>'}",
            "tag": f"aws ec2 create-tags --resources {iid} --tags Key={TAG_KEY},Value={host}",
-           "backup": "scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes",
-           "latest": f"{env} scripts/drs-test.sh settings '{{\"snapshotSelection\":\"latest\"}}' (or move the LUNs "
-                     "into one volume and onboard again)"}
+           "backup": f"scripts/backup-restore-test.sh{be} --volume-id <fsvol-id> --yes",
+           "latest": f"{env} scripts/drs-test.sh{be} settings '{{\"snapshotSelection\":\"latest\"}}' (or move the "
+                     "LUNs into one volume and onboard again)"}
 
     builders = {
         "preflight": lambda: _preflight(prog),

@@ -458,9 +458,9 @@ run "status_page_registry" {
 
   assert {
     condition = [for b in jsondecode(aws_lambda_function.status[0].environment[0].variables["STATUS_CONFIG"])["backends"] :
-      [b.name, b.fsxId, b.svm, b.paramPrefix, b.diskPrefix, b.ontapHost, b.secretArn]] == [
-      ["default", "fs-0aaaaaaaaaaaaaaaa", "svm1", "/drs-fsxn", "/drs-fsxn", "198.51.100.10", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"],
-      ["fs2", "fs-0bbbbbbbbbbbbbbbb", "svm2", "/drs-fsxn-fs2", "/drs-fsxn", "198.51.100.21", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-b"],
+      [b.name, b.registryName, b.fsxId, b.svm, b.paramPrefix, b.diskPrefix, b.ontapHost, b.secretArn]] == [
+      ["default", "default", "fs-0aaaaaaaaaaaaaaaa", "svm1", "/drs-fsxn", "/drs-fsxn", "198.51.100.10", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-a"],
+      ["fs2", "fs2", "fs-0bbbbbbbbbbbbbbbb", "svm2", "/drs-fsxn-fs2", "/drs-fsxn", "198.51.100.21", "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro-b"],
     ]
     error_message = "registry form: every file system, default first, each with its own read-only secret"
   }

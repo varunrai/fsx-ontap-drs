@@ -119,6 +119,13 @@ class Resolve(unittest.TestCase):
                          ("g", "fs-0d", "s2", "/q", "d2", "n", "h", "arn"))
 
 
+    def test_backend_cfg_carries_the_registry_name_and_never_another_backends(self):
+        # #245: readiness fixes name the file system by its registry name; a backend without one must not inherit it
+        out = backends.backend_cfg(dict(self.cfg), {"name": "fs2", "registryName": "fs2"})
+        self.assertEqual(out["registryName"], "fs2")
+        out = backends.backend_cfg({**self.cfg, "registryName": "default"}, {"name": "n3"})
+        self.assertNotIn("registryName", out)
+
     def test_backend_cfg_carries_disk_prefix(self):
         # #125 phase 2: one deployment, several prefixes; disk reports stay under the deployment prefix
         out = backends.backend_cfg(dict(self.cfg), {"name": "fs2", "paramPrefix": "/p-fs2", "diskPrefix": "/p"})
