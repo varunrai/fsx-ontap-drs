@@ -171,6 +171,20 @@ aws ec2 start-instances --instance-ids <host instance>
   lun mapping create -vserver <svm> -path /vol/<vol>/<lun> -igroup <host igroup> -lun-id <id>
   lun modify -vserver <svm> -path /vol/<vol>/<lun> -state online     # only if it shows offline
   ```
+
+  The restored file is a new LUN to ONTAP, so it gets a **new serial number**, and Windows sees a new disk: the SAN
+  policy brings it up **Offline (reason `Policy`) and read-only**, and the drive letter returns only after
+  ([M-C5](validation/evidence.md#m-c5), [#250](https://github.com/varunrai/fsx-ontap-drs/issues/250)):
+
+  ```powershell
+  Set-Disk -Number <n> -IsOffline $false
+  Set-Disk -Number <n> -IsReadOnly $false
+  ```
+
+  Drills and recovery read each LUN's serial from ONTAP at launch, so they find the new disk unchanged. The
+  status page shows the new serial after the next disk report (30 minutes, or run the `<name_prefix>-DiskReport`
+  document on the host). Setting the old serial back before mapping (`lun modify -serial <old>` with the LUN
+  offline) would avoid the new disk, but it has not been tried in the lab.
 - A **volume** with a locked snapshot cannot be deleted at all until the lock runs out, which is what protects the
   restore points themselves.
 
