@@ -1771,6 +1771,23 @@ class RestoreTests(unittest.TestCase):
                            "connections": [{"initiator_address": {"address": "10.0.1.20"}}]}]
         self.assertEqual(orch.restore_luns("APP01", confirm_hostname="APP01")["snapshot"], LOCKED)
 
+    def test_sessions_with_no_connections_do_not_block(self):  # #246: ONTAP keeps them after the stop
+        orch, ontap, _ = self._host()
+        ontap.sessions = [{"initiator": {"name": PROD_IQN}, "connections": []},
+                          {"initiator": {"name": PROD_IQN}}]
+        out = orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(out["snapshot"], LOCKED)
+        self.assertTrue(any("2 stale session(s)" in n for n in out["notes"]))
+
+    def test_a_connected_foreign_session_still_refuses_next_to_connection_less_ones(self):  # #246
+        orch, ontap, _ = self._host()
+        ontap.sessions = [{"initiator": {"name": PROD_IQN}, "connections": []},
+                          {"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.9.9"}}]}]
+        with self.assertRaisesRegex(FailClosed, "1 iSCSI session"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
     def test_restore_takes_pre_restore_snapshot_then_restores_each_lun(self):
         orch, ontap, aws = self._host()
         out = orch.restore_luns("APP01", confirm_hostname="APP01")

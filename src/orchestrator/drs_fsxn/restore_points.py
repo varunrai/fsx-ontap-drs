@@ -832,11 +832,14 @@ class RestorePointsMixin:
     def _assert_no_foreign_sessions(self, host, instance_id, iqn):
         """No machine but the stopped host may hold an iSCSI session as its IQN.
 
-        L-22: ONTAP keeps a stopped host's own sessions for over ten minutes, so those are stale and ignored. A
-        session as the same IQN from any other address is a live machine that could write during the restore.
+        L-22: ONTAP keeps a stopped host's own sessions for over ten minutes, so those are stale and ignored. #246:
+        their connections go first, and a session with no connection cannot read or write, so it is stale too. A
+        session as the same IQN with a connection from any other address is a live machine that could write during
+        the restore.
         """
         sessions = logic.sessions_for_iqn(self.ontap.iscsi_sessions(self.cfg.svm), iqn)
         own = logic.sessions_from_ips(sessions, self.aws.instance_private_ips(instance_id))
+        own += [s for s in sessions if not s.get("connections") and s not in own]
         foreign = [s for s in sessions if s not in own]
         if foreign:
             raise FailClosed(f"restore of {host} refused: {len(foreign)} iSCSI session(s) as {iqn} from another "
