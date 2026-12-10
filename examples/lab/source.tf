@@ -1,6 +1,6 @@
 locals {
   # every lab source: upper-case hostname -> hostname as given. The primary (source_hostname) is onboarded by lab-up.sh.
-  sources        = { for h in concat([var.source_hostname], var.additional_source_hostnames, flatten(values(var.additional_file_systems))) : upper(h) => h }
+  sources        = { for h in concat([var.source_hostname], var.additional_source_hostnames, flatten(values(var.additional_file_systems)), flatten(values(var.additional_svms))) : upper(h) => h }
   primary_source = upper(var.source_hostname)
 
   # One entry per FSx for ONTAP file system; the file system, SVM, secret, security group and volumes are all
@@ -12,21 +12,29 @@ locals {
     { primary = { prefix = var.name_prefix, hosts = [for h in concat([var.source_hostname], var.additional_source_hostnames) : upper(h)] } },
     { for i, k in local.extra_fs_names : k => { prefix = "${var.name_prefix}${i + 2}", hosts = [for h in var.additional_file_systems[k] : upper(h)] } },
   )
-  # The name each file system has in the orchestrator's backend registry: the primary file system is "default", so
+  # One entry per SVM, which is one entry in the orchestrator's backend registry: each file system's own SVM (same key
+  # as the file system, ONTAP name svm_drs) and each additional_svms entry (#238: a second SVM svm_<name> on the
+  # primary file system, sharing its admin secret and security group). The SVM and volume resources are for_each over
+  # this map; fs is the file system it lives on.
+  backends = merge(
+    { for k, fs in local.file_systems : k => { fs = k, svm_name = "svm_drs", hosts = fs.hosts } },
+    { for k in sort(keys(var.additional_svms)) : k => { fs = "primary", svm_name = "svm_${k}", hosts = [for h in var.additional_svms[k] : upper(h)] } },
+  )
+  # The name each SVM has in the orchestrator's backend registry: the primary file system's own SVM is "default", so
   # it keeps the deployment prefix /<name_prefix>; any other keeps its own name (/<name_prefix>-<name>).
-  registry_name = { for k in keys(local.file_systems) : k => (k == "primary" ? "default" : k) }
-  # sources -> the file system key they live on
-  host_fs = merge([for k, fs in local.file_systems : { for h in fs.hosts : h => k }]...)
+  registry_name = { for k in keys(local.backends) : k => (k == "primary" ? "default" : k) }
+  # sources -> the backend (SVM) key they live on
+  host_fs = merge([for k, b in local.backends : { for h in b.hosts : h => k }]...)
 
   # ONTAP names allow letters, digits and underscores: one volume <host>_data per source holding both LUNs (DATA 50 GB,
   # LOGS 20 GB). #196: locked snapshots need the host's LUNs in one volume, outside any consistency group.
-  # lab_volumes, when set, replaces the volumes of the primary file system only.
+  # lab_volumes, when set, replaces the volumes of the primary file system's own SVM only.
   default_volumes = { for h in keys(local.sources) : h => {
     "${replace(lower(h), "-", "_")}_data" = 153600
   } }
-  fs_volumes = { for k, fs in local.file_systems : k => (k == "primary" && var.lab_volumes != null ? var.lab_volumes : merge([for h in fs.hosts : local.default_volumes[h]]...)) }
-  # flat map for the volume resource: "<fs key>/<volume>"
-  lab_volumes = merge([for k, vols in local.fs_volumes : { for v, mb in vols : "${k}/${v}" => { fs = k, name = v, mb = mb } }]...)
+  fs_volumes = { for k, b in local.backends : k => (k == "primary" && var.lab_volumes != null ? var.lab_volumes : merge([for h in b.hosts : local.default_volumes[h]]...)) }
+  # flat map for the volume resource: "<backend key>/<volume>" (the backend key is the SVM's)
+  lab_volumes = merge([for k, vols in local.fs_volumes : { for v, mb in vols : "${k}/${v}" => { svm = k, name = v, mb = mb } }]...)
 }
 
 data "aws_ssm_parameter" "windows_2022" {

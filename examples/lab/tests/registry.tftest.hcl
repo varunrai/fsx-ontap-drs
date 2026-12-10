@@ -159,3 +159,97 @@ run "status_page_with_a_secret_per_file_system" {
     additional_status_ontap = { secondary = { secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro2" } }
   }
 }
+
+# #238: a second SVM on the primary file system is its own registry entry (prefix /<name_prefix>-<name>) with its
+# own lab sources; it shares the file system, its admin secret and its security group (rules owned by default).
+run "second_svm_on_primary" {
+  command = plan
+
+  variables {
+    additional_svms = { test = ["APP05"] }
+  }
+
+  override_resource {
+    target          = aws_security_group.fsxn["primary"]
+    override_during = plan
+    values          = { id = "sg-0aaaaaaaaaaaaaaaa" }
+  }
+
+  assert {
+    condition     = keys(module.orchestrator.backends) == ["default", "test"]
+    error_message = "registry names: default plus each additional_svms name"
+  }
+  assert {
+    condition     = output.host_backends["APP05"].backend == "test" && output.host_backends["APP05"].param_prefix == "/drs-fsxn-test" && output.host_backends["APP05"].svm_name == "svm_test"
+    error_message = "the second SVM's host has its own registry name, prefix and SVM"
+  }
+  assert {
+    condition     = output.backends["test"].security_group_id == "sg-0aaaaaaaaaaaaaaaa" && output.backends["test"].svm_name == "svm_test"
+    error_message = "the second SVM uses the primary file system's security group"
+  }
+  assert {
+    condition     = keys(output.fsx_file_system_ids) == ["primary"]
+    error_message = "a second SVM adds no file system"
+  }
+  assert {
+    condition     = contains(keys(aws_fsx_ontap_volume.lab), "test/app05_data")
+    error_message = "the second SVM's host gets its volume in that SVM"
+  }
+}
+
+run "second_svm_and_second_file_system" {
+  command = plan
+
+  variables {
+    additional_file_systems = { secondary = ["APP03"] }
+    additional_svms         = { test = ["APP05"] }
+  }
+
+  assert {
+    condition     = keys(module.orchestrator.backends) == ["default", "secondary", "test"]
+    error_message = "registry names: default, the extra file system and the extra SVM"
+  }
+}
+
+run "svm_named_like_a_file_system" {
+  command = plan
+
+  variables {
+    additional_file_systems = { secondary = ["APP03"] }
+    additional_svms         = { secondary = ["APP05"] }
+  }
+
+  expect_failures = [var.additional_svms]
+}
+
+run "svm_named_default" {
+  command = plan
+
+  variables {
+    additional_svms = { default = ["APP05"] }
+  }
+
+  expect_failures = [var.additional_svms]
+}
+
+run "svm_host_repeated" {
+  command = plan
+
+  variables {
+    additional_svms = { test = ["APP01"] }
+  }
+
+  expect_failures = [var.additional_svms]
+}
+
+run "status_page_needs_a_secret_for_the_svm" {
+  command = plan
+
+  variables {
+    enable_status_page      = true
+    status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ro"
+    additional_svms         = { test = ["APP05"] }
+  }
+
+  expect_failures = [var.additional_status_ontap]
+}

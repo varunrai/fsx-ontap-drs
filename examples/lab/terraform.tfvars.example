@@ -10,6 +10,7 @@ creator_tag = "your-username"
 # Several sources, and more FSx file systems, each with its own sources (APP01 and APP02 share the first, APP03 has its own):
 # additional_source_hostnames = ["APP02"]                  # more sources on the primary file system
 # additional_file_systems     = { secondary = ["APP03"] }  # a second file system (registry name "secondary")
+# additional_svms             = { test = ["APP05"] }       # a second SVM on the first file system (registry name "test")
 # Optional hosted status page (needs a Secrets Manager secret for a READ-ONLY ONTAP user):
 # enable_status_page      = true
 # status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint

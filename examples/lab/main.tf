@@ -16,17 +16,20 @@ module "orchestrator" {
   dr_subnet_id                = aws_subnet.private[1].id
   recovery_security_group_ids = [aws_security_group.app.id]
 
-  # Each file system has its own FSxN security group, so every entry keeps manage_security_group_rules (default true).
-  # The hosted status page needs a read-only ONTAP user on every file system: status_ontap_* for the primary,
+  # One entry per SVM (local.backends): each file system's own SVM, which adds the rules to that file system's FSxN
+  # security group, and each additional_svms entry on the primary file system, which shares that group (#238).
+  # The hosted status page needs a read-only ONTAP user on every entry: status_ontap_* for the primary,
   # additional_status_ontap for the others.
-  file_systems = { for k in keys(local.file_systems) : local.registry_name[k] => {
-    management_ip           = local.ontap_management_ip[k]
-    svm_name                = aws_fsx_ontap_storage_virtual_machine.svm[k].name
-    ontap_secret_arn        = aws_secretsmanager_secret.ontap[k].arn
-    security_group_id       = aws_security_group.fsxn[k].id
-    file_system_id          = aws_fsx_ontap_file_system.lab[k].id
-    status_ontap_secret_arn = k == "primary" ? var.status_ontap_secret_arn : try(var.additional_status_ontap[k].secret_arn, "")
-    status_ontap_host       = k == "primary" ? var.status_ontap_host : try(var.additional_status_ontap[k].host, "")
+  file_systems = { for k, b in local.backends : local.registry_name[k] => {
+    management_ip     = local.ontap_management_ip[b.fs]
+    svm_name          = aws_fsx_ontap_storage_virtual_machine.svm[k].name
+    ontap_secret_arn  = aws_secretsmanager_secret.ontap[b.fs].arn
+    security_group_id = aws_security_group.fsxn[b.fs].id
+    file_system_id    = aws_fsx_ontap_file_system.lab[b.fs].id
+    # #238: a second SVM shares its file system's security group; that file system's own entry adds the rules
+    manage_security_group_rules = b.fs == k
+    status_ontap_secret_arn     = k == "primary" ? var.status_ontap_secret_arn : try(var.additional_status_ontap[k].secret_arn, "")
+    status_ontap_host           = k == "primary" ? var.status_ontap_host : try(var.additional_status_ontap[k].host, "")
   } }
 
   # The lab FSxN endpoint presents a self-signed certificate, so TLS verification is off here.
