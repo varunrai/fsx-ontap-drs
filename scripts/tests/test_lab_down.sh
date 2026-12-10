@@ -269,6 +269,17 @@ if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"lab_cleanup","consisten
    && grep -q 'get-parameters-by-path --path /drs-fsxn-secondary/host' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG"
 then ok "two file systems, one Lambda: lock check, ladder release and cleanup per registry name; both prefixes cleaned"
 else bad "two file systems (rc=$RC, get-function x$(grep -c '^lambda get-function' "$LOG"))"; fi
+# #238: a second SVM on the primary file system (two registry names, one file system id): every per-name step runs for
+# both names, and both prefixes are cleaned
+HBS='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"},"APP05":{"backend":"test","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn-test","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"}}'
+BKS='{"default":{"param_prefix":"/drs-fsxn","file_system_id":"fs-0aaaaaaaaaaaaaaaa","svm_name":"svm_drs"},"test":{"param_prefix":"/drs-fsxn-test","file_system_id":"fs-0aaaaaaaaaaaaaaaa","svm_name":"svm_test"}}'
+reset "$(EXTRA_STATE)"; EXTRA_ENV="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP05\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HBS FAKE_TF_BACKENDS=$BKS" run lab-down.sh --yes
+if [[ $RC -eq 0 ]] && grep -q 'lambda invoke .*{"action":"lab_release_ladder","backend":"test"}' "$LOG" \
+   && grep -q 'lambda invoke .*{"action":"lab_release_ladder","backend":"default"}' "$LOG" \
+   && grep -q 'lambda invoke .*"action":"lab_cleanup","consistencyGroup":"cg_app05","backend":"test"' "$LOG" \
+   && grep -q 'get-parameters-by-path --path /drs-fsxn-test/host' "$LOG" && grep -q 'get-parameters-by-path --path /drs-fsxn/host' "$LOG"
+then ok "two SVMs on one file system: ladder release and cleanup per registry name; both prefixes cleaned"
+else bad "two SVMs (rc=$RC)"; fi
 # deferred minor (#125 phase 3): a lab with one file system and the backends output (the phase 3 lab): one target,
 # named "default"; nothing goes without the name and nothing twice
 HB1='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"}}'

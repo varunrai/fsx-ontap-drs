@@ -110,6 +110,22 @@ variable "additional_file_systems" {
   }
 }
 
+variable "additional_svms" {
+  description = "More SVMs on the primary file system, each with its own lab sources: { <name> = [hostnames] }, e.g. { test = [\"APP05\"] } (#238). Each SVM (ONTAP name svm_<name>) is its own entry in the orchestrator's backend registry under <name> (/<name_prefix>-<name>), on the same file system as \"default\": it shares the file system's admin secret and security group (the security group rules stay with \"default\"). Hostnames must not repeat any other lab source. Empty (default): one SVM per file system."
+  type        = map(list(string))
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.additional_svms : can(regex("^[a-z][a-z0-9]{0,9}$", k)) && !contains(["primary", "default"], k) && !contains(keys(var.additional_file_systems), k) && length(v) > 0])
+    error_message = "additional_svms names must be 1-10 lowercase letters/digits starting with a letter, not \"primary\", \"default\" or an additional_file_systems name (every name is a registry entry), and each needs at least one hostname."
+  }
+
+  validation {
+    condition     = alltrue([for h in flatten(values(var.additional_svms)) : can(regex("^[A-Za-z][A-Za-z0-9-]{1,14}$", h))]) && length(distinct([for h in concat([var.source_hostname], var.additional_source_hostnames, flatten(values(var.additional_file_systems)), flatten(values(var.additional_svms))) : upper(h)])) == 1 + length(var.additional_source_hostnames) + length(flatten(values(var.additional_file_systems))) + length(flatten(values(var.additional_svms)))
+    error_message = "additional_svms hostnames must be valid NetBIOS names (max 15 chars) and distinct from every other lab source."
+  }
+}
+
 variable "source_instance_type" {
   description = "Instance type for the lab source server (configure-drs.sh sets the same type in the DRS launch template)."
   type        = string
@@ -176,7 +192,7 @@ variable "status_ontap_secret_arn" {
 }
 
 variable "additional_status_ontap" {
-  description = "Hosted status page only: the READ-ONLY ONTAP user of each additional file system, { <additional_file_systems name> = { secret_arn = \"arn:...\", host = \"\" } }. host is the management endpoint for that user (an SVM-scoped user needs the SVM management IP); empty means the file system's cluster management IP. With enable_status_page every file system needs one (status_ontap_secret_arn covers the primary)."
+  description = "Hosted status page only: the READ-ONLY ONTAP user of each additional file system or SVM, { <additional_file_systems or additional_svms name> = { secret_arn = \"arn:...\", host = \"\" } }. host is the management endpoint for that user (an SVM-scoped user needs the SVM management IP); empty means the file system's cluster management IP. With enable_status_page every file system needs one (status_ontap_secret_arn covers the primary)."
   type = map(object({
     secret_arn = string
     host       = optional(string, "")
@@ -184,14 +200,14 @@ variable "additional_status_ontap" {
   default = {}
 
   validation {
-    condition     = alltrue([for k in keys(var.additional_status_ontap) : contains(keys(var.additional_file_systems), k)])
-    error_message = "additional_status_ontap keys must be names in additional_file_systems."
+    condition     = alltrue([for k in keys(var.additional_status_ontap) : contains(concat(keys(var.additional_file_systems), keys(var.additional_svms)), k)])
+    error_message = "additional_status_ontap keys must be names in additional_file_systems or additional_svms."
   }
   validation {
     condition = !var.enable_status_page || alltrue([
-      for k in keys(var.additional_file_systems) : try(var.additional_status_ontap[k].secret_arn, "") != ""
+      for k in concat(keys(var.additional_file_systems), keys(var.additional_svms)) : try(var.additional_status_ontap[k].secret_arn, "") != ""
     ])
-    error_message = "enable_status_page needs a read-only ONTAP user on every file system: set additional_status_ontap.<name>.secret_arn for each additional_file_systems name (status_ontap_secret_arn covers the primary)."
+    error_message = "enable_status_page needs a read-only ONTAP user on every file system and SVM: set additional_status_ontap.<name>.secret_arn for each additional_file_systems and additional_svms name (status_ontap_secret_arn covers the primary)."
   }
 }
 

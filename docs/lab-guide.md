@@ -53,6 +53,15 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
   page, give each extra file system a read-only ONTAP user in `additional_status_ontap`
   (`{ secondary = { secret_arn = "…", host = "" } }`). Each file system adds its FSxN cost; they are created in
   parallel. Keep the names once chosen: renaming one recreates it and moves its host records.
+- `additional_svms`: more **SVMs on the primary file system**, each with its own sources, as `{ <name> = [hostnames] }`
+  ([#238](https://github.com/varunrai/fsx-ontap-drs/issues/238)). For example `additional_svms = { test = ["APP05"] }`
+  adds SVM `svm_test` on the primary file system with source APP05 and its volume there. Each SVM is its own entry
+  in the backend registry under its name (`/<name_prefix>-<name>`), so the orchestrator keeps its hosts apart from
+  the primary SVM's exactly as it does for another file system. It shares the file system, its ONTAP admin secret and
+  its security group; the security group rules stay with `default` (`manage_security_group_rules = false` on the SVM's
+  entry). Names may not repeat `primary`, `default` or an `additional_file_systems` name. Both entries have the same
+  FSx id, so `--fsx-id` alone cannot choose between them: the scripts stop and ask for `--backend`. With the hosted
+  status page, the SVM needs a read-only ONTAP user in `additional_status_ontap` too.
 - Optional: `alert_email`, `admin_cidr` (RDP; empty disables it and you use SSM Fleet Manager),
   `source_instance_type` (default `t3.large`), `source_root_volume_gb` (default 35),
   `manage_drs_replication_template`.

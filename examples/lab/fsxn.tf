@@ -38,11 +38,12 @@ resource "aws_fsx_ontap_file_system" "lab" {
   tags               = { Name = "${each.value.prefix}-fsxn" }
 }
 
+# One SVM per local.backends entry: each file system's own (same key) and each additional_svms entry (#238).
 resource "aws_fsx_ontap_storage_virtual_machine" "svm" {
-  for_each       = local.file_systems
-  file_system_id = aws_fsx_ontap_file_system.lab[each.key].id
-  name           = "svm_drs"
-  tags           = { Name = "${each.value.prefix}-svm" }
+  for_each       = local.backends
+  file_system_id = aws_fsx_ontap_file_system.lab[each.value.fs].id
+  name           = each.value.svm_name
+  tags           = { Name = each.value.fs == each.key ? "${local.file_systems[each.key].prefix}-svm" : "${local.file_systems[each.value.fs].prefix}-svm-${each.key}" }
 }
 
 resource "aws_fsx_ontap_volume" "lab" {
@@ -50,7 +51,7 @@ resource "aws_fsx_ontap_volume" "lab" {
   name                       = each.value.name
   junction_path              = "/${each.value.name}" # required by the FSx API for RW volumes, unused for SAN
   size_in_megabytes          = each.value.mb
-  storage_virtual_machine_id = aws_fsx_ontap_storage_virtual_machine.svm[each.value.fs].id
+  storage_virtual_machine_id = aws_fsx_ontap_storage_virtual_machine.svm[each.value.svm].id
   ontap_volume_type          = "RW"
   volume_style               = "FLEXVOL"
   storage_efficiency_enabled = true

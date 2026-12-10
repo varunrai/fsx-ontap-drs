@@ -120,11 +120,11 @@ output "status_page_url" {
 
 output "host_backends" {
   description = "Per lab source: its file system's registry name (backend), the one orchestrator Lambda, the SSM prefix of its host records, file system and iSCSI endpoints. The lab scripts send backend with every request the Lambda cannot route by host (#125)."
-  value = { for h, k in local.host_fs : h => {
+  value = { for h, k in local.host_fs : h => { # k: the host's backend (SVM) key; its file system is local.backends[k].fs
     backend                    = local.registry_name[k]
     function                   = module.orchestrator.orchestrator_function
     param_prefix               = module.orchestrator.backends[local.registry_name[k]].param_prefix
-    fsx_file_system_id         = aws_fsx_ontap_file_system.lab[k].id
+    fsx_file_system_id         = aws_fsx_ontap_file_system.lab[local.backends[k].fs].id
     svm_name                   = aws_fsx_ontap_storage_virtual_machine.svm[k].name
     iscsi_ips                  = local.iscsi_ips[k]
     post_launch_document       = module.orchestrator.post_launch_document
