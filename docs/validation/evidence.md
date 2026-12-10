@@ -3,8 +3,9 @@
 What was tested, what it found and what closed it. The solution was validated in a lab (two AWS accounts: drills,
 a real recovery including a network partition with the old source still running, failback, iSCSI path loss and FSxN
 HA failover), again after the refactor (2026-11, the live runs listed in section 5) and for the locked restore
-points and the AWS Backup copy (2026-12, section 6). Every gap and bug found is fixed and has a
-regression test. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
+points and the AWS Backup copy (2026-12, section 6) and for several file systems and SVMs on one orchestrator
+(2026-12, section 7). Every gap and bug found up to section 6 is fixed
+and has a regression test; section 7 lists its open findings with their issues. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
 each safety control is in [safety-model.md](../safety-model.md) and [architecture.md](../architecture.md).
 
 `G-` (gap), `T-` (test), `B-` (bug), `L-` (lab finding) and `F-` (post-refactor finding) are stable names. They
@@ -221,3 +222,78 @@ deletable standard vault. Teardown was `lab-down.sh --wait-locks`.
 Not covered (next lab run, [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)): the #200 and #201 fixes
 live, the air-gapped vault copy, a recovery launch on the ladder, deleting a whole LUN and restoring it, and a
 multi-volume host.
+
+## 7. Several file systems and SVMs on one orchestrator (2026-12)
+
+Lab run 10 ([#241](https://github.com/varunrai/fsx-ontap-drs/issues/241)) for the backend registry
+([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125) phases 1-3), lab teardown with a running drill
+([#145](https://github.com/varunrai/fsx-ontap-drs/issues/145)) and the open checks of section 6
+([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)). The run used ap-southeast-1, FSx for ONTAP 9.19.1 and one
+orchestrator with three backends:
+- `default`: SVM `svm_drs` on the primary file system, with APP01 (the ladder host, `5min:12:1`, `lock_max_hours = 1`) and APP02;
+- `secondary`: SVM `svm_drs` on a second file system, with APP03;
+- `test`: a second SVM, `svm_test`, on the primary file system, with APP05.
+
+APP02 was also onboarded as a multi-volume host with a consistency group. Four
+findings were fixed and deployed during the run; their tests are marked "after the fix". The lab was up 6 h 07 min.
+
+| Test | Covered | Result |
+|------|---------|--------|
+| <a id="m-a1"></a>M-A1 | Registry parameter | Pass: `default`, `secondary` and `test`, each with its own prefix; `test` has the primary's file system and management IP with `svm_test` |
+| <a id="m-a2"></a>M-A2 | Orchestrator secret policy | Pass: exactly the two admin secret ARNs, no wildcard |
+| <a id="m-a3"></a>M-A3 | Shared resources | Pass: one Lambda, one set of SSM documents, one DiskReport association, one set of EventBridge rules |
+| <a id="m-a4"></a>M-A4 | FSxN security groups | Pass: each file system's group has the drill iSCSI and Lambda management rules once; `test` adds none |
+| <a id="m-a5"></a>M-A5 | Hosted status page with a read-only ONTAP user per file system (`fsxadmin-readonly`, cluster endpoint) | Pass: three file systems listed, each host keyed by backend (`default/APP01` ... `test/APP05`) on the right file system, no errors. The read-only user got HTTP 200 for reads and 403 for a write |
+| <a id="m-a6"></a>M-A6 | Local status page from the lab Terraform | Pass: the same three backends; every `ontap_get` carried its backend name |
+| <a id="m-b1"></a>M-B1 | `onboard.sh` without `--backend` | Pass: refused, naming the backends; nothing changed |
+| <a id="m-b2"></a>M-B2 | `onboard.sh --fsx-id <secondary>` | Pass: `secondary` chosen; record under `/drs-fsxn-secondary/host/APP03` with `backend: secondary` |
+| <a id="m-b3"></a>M-B3 | An unknown FSx id | Pass: refused with the names and their file systems |
+| <a id="m-b4"></a>M-B4 | `drs-test.sh inspect` for the primary host, no `--backend` | Pass |
+| <a id="m-b5"></a>M-B5 | `drs-test.sh settings` for APP03 | Pass: the record on `secondary` changed; nothing under the default prefix |
+| <a id="m-b6"></a>M-B6 | `inspect <APP02 drill>` with a stale `DRS_FSXN_BACKEND=secondary` | Pass: APP02's drill from `default` (routing by instance) |
+| <a id="m-b7"></a>M-B7 | `preflight.sh --backend secondary` for APP03 | Pass: its two LUNs and the secondary SVM's LIFs |
+| <a id="m-b8"></a>M-B8 | APP05 with only the shared FSx id, then `--backend test` | Pass after [M-F1](#m-f1): refused ("serves several entries"), then onboarded under `/drs-fsxn-test` with only `svm_test` volumes tagged |
+| <a id="m-b9"></a>M-B9 | `preflight_facts` with another backend's SVM | Pass (after [M-F1](#m-f1)): refused with a clear message; without an SVM the backend's own facts |
+| <a id="m-c1"></a>M-C1 | Drill clone of the ladder host ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)) | Pass: the clone of the newest locked snapshot had policy `none` and locking off; terminating the drill removed clone and igroup unaided (1 min 35 s) |
+| <a id="m-c2"></a>M-C2 | Trigger claim ([#200](https://github.com/varunrai/fsx-ontap-drs/issues/200)) | Pass: one attach Automation; the second early trigger and DRS's own post-launch trigger waited for it. The agent-update association ran but the agent was current, so no restart and no takeover happened: the takeover path stays unit-tested only |
+| <a id="m-c3"></a>M-C3 | Ladder drift ([#202](https://github.com/varunrai/fsx-ontap-drs/issues/202)) | Pass: retention `PT1H` shortened to `PT30M` on ONTAP; `ladder_check` reported drift for APP01 on `default` only, the SNS alert arrived and the status page check went critical. `onboard.sh --backend default --ladder 5min:12:1` put `PT1H` back and the next check sent "ladder restored". The status page's fix command lacks `--backend` ([M-F4](#m-f4)) |
+| <a id="m-c4"></a>M-C4 | `restore-lun.sh` from a ladder snapshot | Pass after [M-F3](#m-f3): two LUNs in 3.9 s (46 s end to end); `pre_restore_*` is unlocked |
+| <a id="m-c5"></a>M-C5 | Delete a whole LUN, restore it by hand (lab guide) | Pass: `restore-file` and `lun mapping create` with the old LUN id took 2 s; the drive came back with its data, after bringing the disk online in Windows ([M-F6](#m-f6)) |
+| <a id="m-c6"></a>M-C6 | Real recovery of the ladder host (`allowFenceStop`) | Pass: source stopped, only `ig_app01` rotated, both drives healthy with the newest production write; the ladder kept taking locked snapshots |
+| <a id="m-c7"></a>M-C7 | `lab_release_ladder` and the ladder-check rule off | Pass: no snapshot after the release; the last lock ended within 1 h |
+| <a id="m-d1"></a>M-D1 | Drill of APP03 (`secondary`) | Pass: clone and snapshot only on the secondary SVM; sessions to its LIFs only |
+| <a id="m-d2"></a>M-D2 | Drill of APP02 (`default`) at the same time | Pass: each guest logged in to its own SVM's LIFs |
+| <a id="m-d3"></a>M-D3 | Three drill instances terminated at once | Pass: one teardown per instance, each removed only its own objects (APP02: both consistency-group clones and the group snapshot); volume lists before and after equal on both file systems |
+| <a id="m-d4"></a>M-D4 | Real recovery of APP03 | Pass: refused first while the source was running with sessions and `allowFenceStop` was off (fails closed, nothing changed); with it on, only `ig_app03` on the secondary file system was rotated |
+| <a id="m-d5"></a>M-D5 | Lambda management access to `secondary` revoked | Pass: a drill of APP03 failed closed (isolated, nothing cloned), a drill of APP02 worked at the same time, and `sweep` reported `secondary` failed (SNS) with `default` and `test` normal |
+| <a id="m-d6"></a>M-D6 | A record naming an unknown backend | Pass: `sweep` listed it as unowned; a drill failed closed and was isolated |
+| <a id="m-d8"></a>M-D8 | Drill of APP05 (`svm_test`) beside a drill of APP02 (`svm_drs`, same file system); multi-volume drill ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)) | Pass after [M-F5](#m-f5): each clone in its own SVM, APP05's guest only on `svm_test` LIFs. APP02's consistency-group drill attached all three disks with their data; terminating both removed each SVM's clones and nothing else |
+| <a id="m-d9"></a>M-D9 | Real recovery of APP05 | Pass: only `ig_app05` in `svm_test` rotated; `ig_app01` and `ig_app02` in `svm_drs` on the same file system unchanged |
+| <a id="m-d10"></a>M-D10 | A record under another backend's prefix | Pass: the drill failed closed ("whose records live under /drs-fsxn-test") |
+| <a id="m-d11"></a>M-D11 | Status page after D1-D10, and with `secondary` unreachable | Pass: each host on its own file system with its state; during the outage only the secondary file system showed `unknown`. Automation reads were throttled ([M-F7](#m-f7)) |
+| <a id="m-f-1"></a>M-F-1 | `backup-restore-test.sh` on APP03 | Pass: backup 8 min, restore, LUN compare and scratch delete 503 s; the backend came from the volume's file system |
+| <a id="m-f-2"></a>M-F-2 | Restore metadata | A flat object of strings with PascalCase keys (`FileSystemId`, `Lifecycle`, `Name`, `OntapConfiguration` as a JSON string, `VolumeId`, `VolumeType`) and `aws:backup:request-id` |
+| <a id="m-f-3"></a>M-F-3 | `start-restore-job` metadata `Name` | Honoured: the scratch volume had the requested name |
+| <a id="m-f-4"></a>M-F-4 | `aws:backup:request-id` | Differs on every `get-recovery-point-restore-metadata` call |
+| <a id="m-g"></a>M-G | `lab-down.sh --yes --wait-locks --purge-orphan-snapshots --purge-orphan-volumes` with a drill running | Pass on the second run. The first waited for the last lock, then stopped before `terraform destroy`: FSx still listed the drill clone the orchestrator had deleted ([M-F8](#m-f8)). After that record was removed, the rerun destroyed everything (the first destroy hit the backup vault while its recovery points were being deleted; the built-in retry passed). Terraform state empty; nothing from the lab left in the Region |
+
+| ID | Finding | Status |
+|----|---------|--------|
+| <a id="m-f1"></a>M-F1 | With several backends, `preflight.sh` sent the Terraform `svm_name` as an SVM override, so APP05 on `svm_test` failed with no LUNs mapped | Fixed ([#242](https://github.com/varunrai/fsx-ontap-drs/issues/242)): no override when a backend is named; the Lambda refuses another backend's SVM |
+| <a id="m-f2"></a>M-F2 | **High.** Every OPTIMAL drill failed closed (4 of 4): DRS's post-convert step resets the network adapter about 2 min after boot, inside the attach ([L-42](#l-42)) | Open ([#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)). The rest of the run used FAST, which skips that step |
+| <a id="m-f3"></a>M-F3 | `restore-lun.sh` refused a stopped host: ONTAP kept its sessions for over 12 min with no connections, and those counted as another machine | Fixed ([#246](https://github.com/varunrai/fsx-ontap-drs/issues/246)) |
+| <a id="m-f4"></a>M-F4 | The status page's ladder fix command has no `--backend`, so it fails with several backends | Open ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)) |
+| <a id="m-f5"></a>M-F5 | A drill on a second SVM of a file system failed closed: QoS policy names are unique across the cluster | Fixed ([#248](https://github.com/varunrai/fsx-ontap-drs/issues/248)): a second SVM gets `drs_drill_qos_<svm>` |
+| <a id="m-f6"></a>M-F6 | A LUN restored after a delete has a new serial; Windows keeps the disk offline (policy) and read-only until `Set-Disk` | Open, docs ([#250](https://github.com/varunrai/fsx-ontap-drs/issues/250)) |
+| <a id="m-f7"></a>M-F7 | Status page: backends sharing one automation document each read its executions, and SSM throttles | Open ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)) |
+| <a id="m-f8"></a>M-F8 | `lab-down` step a2 waits on the FSx listing, which kept an ONTAP-deleted clone for over 20 min. A scheduled AWS Backup job on a lab volume also had to finish first (FSx backup jobs cannot be stopped) | Open ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)) |
+| <a id="m-f9"></a>M-F9 | Re-onboarding a host that dropped a volume and its consistency group kept both in the record | Open ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)) |
+
+From the section 6 list, this run covered:
+- #201 live;
+- the drift check;
+- a recovery launch on the ladder host;
+- a whole-LUN delete and restore;
+- a multi-volume host.
+
+Not covered: the #200 takeover live (no agent restart happened), the air-gapped vault copy, and OPTIMAL drills (blocked by [#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)).
