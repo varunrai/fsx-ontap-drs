@@ -285,18 +285,26 @@ class OntapClient:
 
     # ------------------------------------------------------------------ QoS
     def ensure_qos_policy(self, svm, name, max_iops, max_mbps):
-        """Create the fixed QoS policy unless one with that name exists (an existing one is left as it is)."""
-        found = self.records("/storage/qos/policies", **{"svm.name": svm, "name": name})
-        if found:
-            return
-        self.post(
-            "/storage/qos/policies",
-            {
-                "name": name,
-                "svm": {"name": svm},
-                "fixed": {"max_throughput_iops": int(max_iops), "max_throughput_mbps": int(max_mbps)},
-            },
-        )
+        """Make sure the SVM has the fixed QoS policy; returns its name (an existing one is left as it is).
+
+        #248: policy-group names are unique across the cluster, not per SVM. When another SVM of the file system
+        already has `name`, this SVM gets `<name>_<svm>`, so a single-SVM deployment keeps the plain name.
+        """
+        owners = {(r.get("svm") or {}).get("name")
+                  for r in self.records("/storage/qos/policies", name=name, fields="svm.name")}
+        if owners - {svm}:
+            name = f"{name}_{svm}"
+            owners = {svm} if self.records("/storage/qos/policies", **{"svm.name": svm, "name": name}) else set()
+        if svm not in owners:
+            self.post(
+                "/storage/qos/policies",
+                {
+                    "name": name,
+                    "svm": {"name": svm},
+                    "fixed": {"max_throughput_iops": int(max_iops), "max_throughput_mbps": int(max_mbps)},
+                },
+            )
+        return name
 
     # ------------------------------------------------------------------ SAN
     def luns(self, svm, **filters):

@@ -132,5 +132,50 @@ class SnapshotLockTests(unittest.TestCase):
         self.assertNotIn("snapshot_policy", seen["fields"])
 
 
+def qos_client(policies):
+    """OntapClient over an in-memory QoS policy list [{name, svm}] (GET filters by name and svm.name; POST adds)."""
+    c = OntapClient("example.com", "u", "p", sleep=lambda s: None, clock=lambda: 0.0)
+    c.posted = []
+
+    def once(method, path, params=None, body=None):
+        assert path == "/storage/qos/policies", path
+        if method == "GET":
+            params = params or {}
+            hits = [p for p in policies if p["name"] == params.get("name")
+                    and params.get("svm.name") in (None, p["svm"])]
+            return {"records": [{"name": p["name"], "svm": {"name": p["svm"]}} for p in hits]}
+        c.posted.append(body)
+        policies.append({"name": body["name"], "svm": body["svm"]["name"]})
+        return {}
+    c._request_once = once
+    return c
+
+
+class QosPolicyTests(unittest.TestCase):
+    """#248: QoS policy-group names are unique across the cluster, so a second SVM needs its own name."""
+
+    def test_free_name_is_created_in_the_svm(self):
+        c = qos_client([])
+        self.assertEqual(c.ensure_qos_policy("svm_drs", "drs_drill_qos", 5000, 50), "drs_drill_qos")
+        self.assertEqual([(b["name"], b["svm"]["name"]) for b in c.posted], [("drs_drill_qos", "svm_drs")])
+
+    def test_existing_policy_of_the_svm_is_used(self):
+        c = qos_client([{"name": "drs_drill_qos", "svm": "svm_drs"}])
+        self.assertEqual(c.ensure_qos_policy("svm_drs", "drs_drill_qos", 5000, 50), "drs_drill_qos")
+        self.assertEqual(c.posted, [])
+
+    def test_name_taken_by_another_svm_gets_a_name_of_its_own(self):
+        c = qos_client([{"name": "drs_drill_qos", "svm": "svm_drs"}])
+        self.assertEqual(c.ensure_qos_policy("svm_test", "drs_drill_qos", 5000, 50), "drs_drill_qos_svm_test")
+        self.assertEqual([(b["name"], b["svm"]["name"], b["fixed"]["max_throughput_iops"]) for b in c.posted],
+                         [("drs_drill_qos_svm_test", "svm_test", 5000)])
+
+    def test_own_name_made_earlier_is_reused(self):
+        c = qos_client([{"name": "drs_drill_qos", "svm": "svm_drs"},
+                        {"name": "drs_drill_qos_svm_test", "svm": "svm_test"}])
+        self.assertEqual(c.ensure_qos_policy("svm_test", "drs_drill_qos", 5000, 50), "drs_drill_qos_svm_test")
+        self.assertEqual(c.posted, [])
+
+
 if __name__ == "__main__":
     unittest.main()

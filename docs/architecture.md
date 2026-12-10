@@ -110,7 +110,8 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
    closed. The Automation parameter `SnapshotSelection` takes the same values (or `default`) for one run. Several volumes without a configured consistency group fail closed
    ([safety-model.md](./safety-model.md#fail-closed-rules)); only `latest` honours `allowInconsistentSnapshots`.
 3. One FlexClone per volume, `drl_<id>_<volume>`, with the comment
-   `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos`. ONTAP gives a clone
+   `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos` (QoS policy names are unique across the cluster, so a second SVM on the
+   same file system gets `drs_drill_qos_<svm>`, [#248](https://github.com/varunrai/fsx-ontap-drs/issues/248)). ONTAP gives a clone
    its parent's snapshot policy and snapshot locking, so a clone of a protected volume would take its own locked
    snapshots and teardown could not delete it until they expired (lab run 9, [#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)). Right after creating the clone,
    `prepare` sets its snapshot policy to `none` (fails closed if that does not take) and turns snapshot locking

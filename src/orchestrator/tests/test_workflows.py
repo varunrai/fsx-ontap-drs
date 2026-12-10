@@ -738,6 +738,13 @@ SESSION_PROD_FROM_SRC = {"initiator": {"name": PROD_IQN}, "connections": [{"init
 
 
 class DrillTests(unittest.TestCase):
+    def test_drill_sets_the_qos_policy_name_the_client_ensured(self):  # #248: a second SVM gets its own name
+        orch, ontap, _ = build(drill=True)
+        ontap.qos_name_for_svm = {orch.cfg.svm: "drs-drill_svm_x"}
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        self.assertIn(("set_volume_qos", f"{tag}_app01_data", "drs-drill_svm_x"), ontap.calls)
+
     def test_drill_uses_clones_and_never_touches_production(self):
         orch, ontap, aws = build(drill=True)
         res = orch.prepare(DR)
