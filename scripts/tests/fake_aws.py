@@ -40,6 +40,12 @@ def ontap_body(st, path, params):
     if "consistency-groups" in path:
         return {"records": [{"name": "cg_app01",
                              "volumes": [{"name": f"app01_{v}"} for v in st.get("cg_vols", ["data", "log"])]}]}
+    if path == "/storage/volumes" and str(params.get("name", "")).startswith("drl_"):
+        # #253: ONTAP has a drill clone until teardown deletes it (drill_gone_after), or while ontap_keeps names it
+        n = params["name"]
+        has = any(c[1] == n and n not in st.get("drill_gone_after", {}) for c in st.get("drill_clones", [])) \
+            or n in st.get("ontap_keeps", [])
+        return {"records": [{"uuid": "vu-d", "name": n}] if has else [], "num_records": 1 if has else 0}
     if path == "/storage/volumes":
         return {"records": [{"uuid": "vu-1", "name": "app01_data"}, {"uuid": "vu-2", "name": "app01_log"}]}
     if path.startswith("/storage/volumes/") and path.endswith("/snapshots"):
@@ -124,12 +130,15 @@ def main(argv):
         # drill_lag more describes ("drill_gone_after": name -> describes left), then is gone.
         gone_after, deleting = st.setdefault("drill_gone_after", {}), set()
         for c in list(st.get("drill_clones", [])):
+            if c[0] in st.get("deleted_vols", []):  # #253: deleted through FSx
+                continue
             if c[1] in gone_after:
                 if gone_after[c[1]] <= 0:
                     st["drill_clones"].remove(c)
                     continue
                 gone_after[c[1]] -= 1
-                deleting.add(c[0])
+                if not st.get("drill_stale"):  # #253: a stale listing stays CREATED after the ONTAP delete
+                    deleting.add(c[0])
             vols.append(tuple(c[:3]))
         root = [("fsvol-0aaaaaaaaaaaaaa00", "svm_cfg_root", "vu-0")] if st.get("with_root") else []
         out({"Volumes": [{"VolumeId": i, "Name": n, "ResourceARN": arn + i,
@@ -415,6 +424,9 @@ def main(argv):
         act = p.get("action")
         paths = [q["path"] for q in p.get("requests", [])] or [p.get("path", "")]
         failing = [x for x in st.get("ontap_fail", []) for q in paths if act == "ontap_get" and x in q]
+        if act == "ontap_get" and st.get("clone_query_fails") and any(  # #253
+                str((q.get("params") or {}).get("name", "")).startswith("drl_") for q in p.get("requests", [])):
+            failing = ["clone query"]
         if failing:
             r = {"errorMessage": "ONTAP GET failed: simulated"}
         elif act == "ontap_get" and "requests" in p:
@@ -485,6 +497,11 @@ def main(argv):
         out({"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200})
     elif (svc, op) == ("backup", "list-backup-jobs"):
         state = opt(a, "--by-state")
+        if "backup_job_lists" in st:  # #253: the running jobs end after this many lists
+            if st["backup_job_lists"] <= 0:
+                for j in st.get("backup_jobs", []):
+                    j["State"] = "COMPLETED"
+            st["backup_job_lists"] -= 1
         out({"BackupJobs": [j for j in st.get("backup_jobs", []) if state is None or j["State"] == state]})
     elif (svc, op) == ("events", "disable-rule"):
         if st.get("no_rule"):

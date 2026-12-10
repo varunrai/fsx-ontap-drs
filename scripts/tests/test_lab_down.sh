@@ -430,10 +430,19 @@ reset "$(jq -c --argjson r "$RT" '.restored=$r' <<<"$FULL")"; run lab-down.sh --
 # #222 M5: AWS Backup jobs still running on the lab file systems are reported before terraform destroy
 JOB='[{"BackupJobId":"bj-1","State":"RUNNING","ResourceArn":"arn:aws:fsx:us-east-1:123456789012:volume/fs-0aaaaaaaaaaaaaaaa/fsvol-0aaaaaaaaaaaaaaa1"},
       {"BackupJobId":"bj-2","State":"RUNNING","ResourceArn":"arn:aws:fsx:us-east-1:123456789012:volume/fs-0dddddddddddddddd/fsvol-0ddddddddddddddd1"}]'
-reset "$(jq -c --argjson j "$JOB" '.backup_jobs=$j' <<<"$FULL")"; run lab-down.sh --yes
+reset "$(jq -c --argjson j "$JOB" '.backup_jobs=$j' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_BACKUP_POLLS=2" run lab-down.sh --yes
 b=$(line_of '^backup list-backup-jobs'); f=$(line_of '^terraform .*destroy')
 [[ $RC -eq 0 && -n "$b" && -n "$f" ]] && grep -q 'AWS Backup job.*bj-1' "$T/out" && ! grep -q 'bj-2' "$T/out" && (( b < f )) \
-  && ok "running backup job on a lab volume reported before destroy (M5)" || bad "backup jobs (rc=$RC b=$b f=$f)"
+  && [[ $(grep -c '^backup list-backup-jobs' "$LOG") -eq 3 ]] && grep -q 'still running after the wait' "$T/out" \
+  && ! grep -q 'stop-backup-job' "$T/out" \
+  && ok "running backup job on a lab volume: waited for (bounded), reported, destroy still runs (M5, #253)" \
+  || bad "backup jobs (rc=$RC b=$b f=$f)"
+# #253: FSx backup jobs cannot be stopped; lab-down waits for one that ends, then destroys
+reset "$(jq -c --argjson j "$JOB" '.backup_jobs=$j | .backup_job_lists=2' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_BACKUP_POLLS=10" run lab-down.sh --yes
+b=$(grep -n '^backup list-backup-jobs' "$LOG" | tail -1 | cut -d: -f1); f=$(line_of '^terraform .*destroy')
+[[ $RC -eq 0 && -n "$b" && -n "$f" ]] && (( b < f )) && [[ $(grep -c '^backup list-backup-jobs' "$LOG") -eq 3 ]] \
+  && grep -q 'waiting for AWS Backup job.*bj-1' "$T/out" && grep -q '^ok: f) the AWS Backup jobs on lab volumes ended' "$T/out" \
+  && ok "backup job that ends: waited for, then destroy (#253)" || bad "backup job ends (rc=$RC b=$b f=$f)"
 reset "$FULL"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q 'AWS Backup job' "$T/out" && ok "no running backup job: nothing reported" || bad "no backup jobs (rc=$RC)"
 # --- #145: drill clones still in the SVM make terraform destroy's SVM delete fail; a2 tears them down and waits
@@ -492,6 +501,29 @@ reset "$(jq -c --arg i "$DI" '.drill_held=[$i] | .held_backends=["secondary"]' <
 [[ $RC -eq 1 ]] && grep -q "^skipped: a2) teardown of the drill of $DI.*held by a snapshot lock (secondary: $DN2: a locked snapshot)" "$T/out" \
   && ! grep -q '^terraform .*destroy' "$LOG" \
   && ok "two file systems, clone held on secondary: drill kept, backend named, destroy not run" || bad "two fs held (rc=$RC)"
+# --- #253: FSx keeps listing a clone ONTAP already deleted (20+ min). After LAB_DOWN_STALE_AFTER polls, a torn-down
+# drill's clone that ONTAP no longer has is deleted through FSx; anything else is only waited for.
+STALEQ="lambda invoke.*\"action\":\"ontap_get\".*\"name\":\"$DN\""
+reset "$(jq -c '.drill_lag=100 | .drill_stale=true' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=6" run lab-down.sh --yes
+q=$(line_of "$STALEQ"); d=$(line_of "^fsx delete-volume --volume-id $DV --ontap-configuration SkipFinalBackup=true")
+[[ $RC -eq 0 && -n "$q" && -n "$d" ]] && (( q < d )) && grep -q "^ok: a2) $DN ($DV): ONTAP no longer has it" "$T/out" \
+  && grep -q '^ok: a2) the drill clones are gone' "$T/out" && grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#253 stale FSx listing of a deleted clone: checked on ONTAP, deleted through FSx, destroy runs" \
+  || bad "#253 stale clone (rc=$RC q=$q d=$d)"
+reset "$(jq -c --arg n "$DN" '.drill_lag=100 | .drill_stale=true | .ontap_keeps=[$n]' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q "$STALEQ" "$LOG" && ! grep -q "fsx delete-volume --volume-id $DV" "$LOG" \
+  && grep -q "^FAILED: a2) drill clone volumes still present: $DN ($DV)" "$T/out" && ! grep -q '^terraform .*destroy' "$LOG" \
+  && ok "#253 ONTAP still has the clone: not deleted through FSx, waited for, destroy not run" || bad "#253 ontap keeps (rc=$RC)"
+reset "$(jq -c '.drill_lag=100 | .drill_stale=true | .clone_query_fails=true' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && ! grep -q "fsx delete-volume --volume-id $DV" "$LOG" && grep -q "a2) $DN ($DV): ONTAP not readable" "$T/out" \
+  && grep -q "^FAILED: a2) drill clone volumes still present: $DN" "$T/out" \
+  && ok "#253 ONTAP unreadable: nothing deleted through FSx" || bad "#253 ontap unreadable (rc=$RC)"
+reset "$(jq -c '.drill_lag=100 | .drill_stale=true' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=2" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && ! grep -q "$STALEQ" "$LOG" && ! grep -q "fsx delete-volume --volume-id $DV" "$LOG" \
+  && ok "#253 before LAB_DOWN_STALE_AFTER polls: ONTAP not asked, nothing deleted" || bad "#253 early (rc=$RC)"
+reset "$(jq -c --arg i "$DI" '.instance_states={($i):"running"} | .drill_stale=true' <<<"$(DRILL)")"; EXTRA_ENV="LAB_DOWN_POLLS=6" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && ! grep -q "$STALEQ" "$LOG" && ! grep -q "fsx delete-volume --volume-id $DV" "$LOG" \
+  && ok "#253 a running drill's clone is never checked or deleted" || bad "#253 running drill (rc=$RC)"
 # no drill: no teardown call, one ok line, the rest unchanged
 reset "$FULL"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -q '"action":"teardown"' "$LOG" && grep -q '^ok: a2) no drill clones' "$T/out" \

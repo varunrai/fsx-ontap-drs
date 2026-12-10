@@ -272,6 +272,14 @@ snapshots DRS made for the lab source, and lists leftovers. Every step tolerates
   FSx volumes you created outside Terraform must be deleted by hand first, or `terraform destroy` stops at the SVM.
   Drill clones (`drl_*`) are the exception: `lab-down.sh` tears down each drill whose instance is gone through the
   orchestrator and waits for its clones, and does not run `terraform destroy` while one is still there.
+  FSx keeps listing a clone deleted through ONTAP for 20 minutes or more, so after `LAB_DOWN_STALE_AFTER` polls
+  (default 3) lab-down asks ONTAP, through the orchestrator, for each clone still listed; one ONTAP no longer has
+  is deleted through FSx ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)). A clone of a running drill,
+  one held by a snapshot lock, or one ONTAP cannot be asked about is never deleted that way.
+- An AWS Backup job running on a lab volume (the backup plan's window) cannot be stopped, and it can make
+  `terraform destroy` fail on that volume. lab-down waits for such jobs before destroy, at most
+  `LAB_DOWN_BACKUP_POLLS` x `LAB_DOWN_SLEEP` (default 180 x 10 s, 30 minutes), then names any still running and goes
+  on ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)).
 - Without Terraform outputs and without a Region the AWS steps are skipped; pass `--region`.
 - After a failback, a **reversed AZ-B recovery instance** may remain; terminate it in EC2.
 - If a security-group delete still reports "retry later" after polling (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`),
