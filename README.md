@@ -107,6 +107,9 @@ source server with the same `onboard.sh`.
   is still in progress under [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180).
 - **VSS-consistent snapshots.** Drill clones are crash-consistent (consistency-group snapshots for several volumes).
 - **WSFC and shared igroups.** One host per IQN.
+- **A server whose LUNs span file systems.** One orchestrator can serve several file systems, and several servers can
+  share one, but each server's LUNs are on one file system ([#240](https://github.com/varunrai/fsx-ontap-drs/issues/240),
+  on hold). See [onboarding](docs/onboarding.md#several-file-systems-on-one-orchestrator).
 - **Linux guests.** Windows Server only.
 - **On-premises servers.** EC2 Windows servers only.
 

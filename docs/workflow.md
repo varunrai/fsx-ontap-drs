@@ -91,7 +91,8 @@ Deployed by both examples.
 ### Existing server: `examples/existing`
 
 The module only. You pass in `vpc_id`, `lambda_subnet_ids`, `dr_subnet_id`, `recovery_security_group_ids`,
-`fsxn_security_group_id`, `fsxn_management_ip`, `svm_name` and `ontap_secret_arn`. It creates no network, file system,
+`fsxn_security_group_id`, `fsxn_management_ip`, `svm_name` and `ontap_secret_arn` (or, for several file systems,
+`file_systems`: [architecture](./architecture.md#several-file-systems-backends-125)). It creates no network, file system,
 source server or DRS template. The route tables of the Lambda subnets must be listed in the file system's
 `RouteTableIds`, or the Lambda cannot reach the floating management IP ([G-07](validation/evidence.md#g-07)). Its outputs
 use the same names as the lab's, so the scripts work unchanged with `TF_DIR=examples/existing`.

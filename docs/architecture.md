@@ -397,8 +397,14 @@ file_systems = {
 
 **Moving a single-form deployment to `file_systems`:** name the existing file system `default` and leave its
 `param_prefix` unset. Its host records, security-group rules and Lambda tags stay where they are; only the
-registry parameter and the new file systems' resources are added. The scripts (`onboard.sh`, `drs-test.sh`, the lab
-scripts) learn `--backend` in phase 3; until then they work with the `default` file system only.
+registry parameter and the new file systems' resources are added. A deployment that runs one copy of the module per
+file system moves to one copy by giving each retired copy's file system an entry with its old `param_prefix`; the
+order and checks are in [onboarding](./onboarding.md#moving-several-deployments-into-one), with what one
+orchestrator does not do yet (recovery security groups are deployment-wide,
+[#257](https://github.com/varunrai/fsx-ontap-drs/issues/257)).
+
+Lab run 10 validated phases 1 to 3 with three file systems, one of them a second SVM on the primary file system
+([evidence section 7](validation/evidence.md#7-several-file-systems-and-svms-on-one-orchestrator-2026-12)).
 
 ### Host record `<prefix>/host/<HOST>`
 

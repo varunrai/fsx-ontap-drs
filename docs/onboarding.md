@@ -301,6 +301,119 @@ secret ARNs, never the secrets), for that file system's host-record prefix and F
 - `drs-test.sh inspect <instance>` and `terminate` never send a name, also when one is set: the Lambda finds the
   instance's file system itself.
 
+What one orchestrator for several file systems does not do (yet):
+
+- **Recovery security groups are one list for the whole deployment.** `recovery_security_group_ids` is applied to
+  every recovered server, whatever its file system, and every file system's security group accepts iSCSI from each
+  group in it ([#257](https://github.com/varunrai/fsx-ontap-drs/issues/257)). Serve file systems from one
+  orchestrator only when their servers may get the same production groups on recovery.
+- **The other module settings are one value too:** `drill_ttl_hours`, `lock_max_hours`, `verified_lock_hours`,
+  `anomaly_growth_pct`, `drill_qos_max_iops` / `drill_qos_max_mbps`, `enable_early_trigger`, `alert_email` and
+  `ontap_verify_tls` apply to every file system.
+- **A server's LUNs are on one file system.** A workload that spreads its LUNs over two file systems is on hold
+  ([#240](https://github.com/varunrai/fsx-ontap-drs/issues/240)). Several servers may share a file system, on one SVM
+  or on two (two registry entries with the same FSx id).
+- **One Lambda can read every file system's ONTAP secret.** That is a wider blast radius than one deployment per file
+  system; the owner chose it ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125)). The role may read exactly
+  the registry's secrets, no wildcard.
+- **Open status page items:** the ladder fix command it shows has no `--backend`
+  ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)); add it by hand. All file systems share one
+  automation document, and the page reads its executions once per file system, so SSM may throttle the launch panel
+  ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
+
+### Moving several deployments into one
+
+This is for a deployment that runs one copy of `modules/orchestrator` per file system today: one `name_prefix`, one
+Lambda, one set of SSM documents and one DRS post-launch action per file system. After the move one copy (the
+**survivor**) serves every file system and the others (the **retired** copies) are gone. Host records, onboarding
+progress and backup-test results stay where they are; nothing on ONTAP or on the servers changes.
+
+**Check before you start:**
+
+1. All copies are in one account, Region and VPC. The survivor's Lambda subnets must reach every file system's
+   management IP (each file system lists their route tables in its `RouteTableIds`,
+   [G-07](validation/evidence.md#g-07)), and its `dr_subnet_id` is where every recovered and drill instance will run.
+2. The copies have the same `recovery_security_group_ids`, or every server may get the union of them on recovery
+   (see the first limit above). If not, keep them apart until [#257](https://github.com/varunrai/fsx-ontap-drs/issues/257)
+   is fixed.
+3. The deployment-wide settings above are acceptable at the survivor's values for every file system.
+4. Nothing is in flight: no DRS job is running (`aws drs describe-jobs`), no drill or recovery instance exists
+   (`aws drs describe-recovery-instances`), and no `drl_*` drill clone is left on any file system
+   (`drs-test.sh inspect` against each copy). The retired copy's teardown removes drill clones; once it is
+   destroyed, nothing will.
+5. Note each retired copy's `name_prefix` (its `param_prefix` output, `/<name_prefix>`), and which servers it
+   protects (`<prefix>/host/*`).
+
+**Steps.** Run them in one window. Between steps 2 and 4 a server on a retired copy cannot be launched usefully: its
+launch template and post-launch action name resources step 2 deleted, so a DRS launch fails or gets no attach. If a
+real recovery is needed in that window, finish step 4 for that server first.
+
+1. **Write the survivor's `file_systems`.** Its own file system is `default` (no `param_prefix`; its records, rules
+   and tags stay where they are). Each retired copy's file system gets an entry named after it, with
+   `param_prefix = "/<retired name_prefix>"`, so the orchestrator finds its host records where they are:
+
+   ```hcl
+   file_systems = {
+     default = { management_ip = "…", svm_name = "svm1", ontap_secret_arn = "…", security_group_id = "sg-…", file_system_id = "fs-…" }
+     fs2     = { management_ip = "…", svm_name = "svm2", ontap_secret_arn = "…", security_group_id = "sg-…", file_system_id = "fs-…",
+                 param_prefix = "/drs-fsxn-fs2" }   # the retired copy's name_prefix
+   }
+   ```
+
+   A record that names no backend belongs to the only backend on its prefix, so no record is rewritten
+   ([architecture](architecture.md#several-file-systems-backends-125)). Two entries for two SVMs of one file system
+   share its security group: set `manage_security_group_rules = false` on all but one. Keep the retired copy's
+   `status_ontap_secret_arn` on its entry if its hosted status page had one. Do not apply yet.
+2. **Destroy each retired copy** (`terraform destroy` in its own root, or remove its module block and apply). It
+   removes the retired Lambda, its SSM documents, its isolated, drill-iSCSI and Lambda security groups, and the
+   iSCSI and ONTAP REST rules it added to its file system's security group. Destroying first matters: the survivor
+   adds iSCSI rules from the same recovery groups, and AWS refuses a duplicate rule. It also keeps two Lambdas from
+   acting on the same servers. Its CloudWatch log groups and SNS topic go with it; export what you want to keep.
+   Its host records, ladder samples and disk reports are SSM parameters written by the Lambda and the servers, not
+   by Terraform, so they stay.
+3. **Apply the survivor.** `terraform plan` must show no change to the `default` file system's rules or tags, the
+   registry parameter `/<name_prefix>/backends` created (or updated, if the survivor already used `file_systems`),
+   and new rules on each added file system's security group.
+4. **Point each moved server's DRS launch settings at the survivor.** The launch template and post-launch action
+   still name the retired copy's isolated security group, instance profile and `PostLaunchTrigger` document, which
+   step 2 deleted. `configure-drs.sh` rewrites them from the survivor's outputs (it changes only what differs):
+
+   ```bash
+   TF_DIR=<survivor root> DRS_FSXN_HOST=<HOST> DRS_FSXN_SRC=<instance-id> scripts/configure-drs.sh
+   ```
+
+   Do not re-run `onboard.sh` for this: it is not needed, it adds `"backend"` to the host record (which a rollback
+   then has to remove), and a re-onboard keeps settings the host no longer has
+   ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)).
+5. **Let each moved server write its disk report.** Attach the survivor's `disk_report_policy_json` output to the
+   server's instance role (it allows `ssm:PutParameter` on `/<survivor name_prefix>/disks/*` only). The retired
+   copy's policy allowed its own prefix, so without this the server's disks stay blank on the status page.
+6. **Check each moved server** with `TF_DIR` set to the survivor's root (or `DRS_FSXN_FN` and `DRS_FSXN_PREFIX` set to
+   its function and prefix): `scripts/preflight.sh <instance-id> --fsx-id <fs-…> --backend <name>` passes;
+   `scripts/drs-test.sh --backend <name> inspect` shows the server's sessions; the status page lists each file system
+   with its servers and disks (the disk report runs every 30 minutes). Then run one drill per file system
+   (`DRS_FSXN_HOST=<HOST> DRS_FSXN_SRC=<instance-id> scripts/drs-test.sh drill`) and check that its teardown removed
+   the clones.
+
+**What changes after the move:**
+
+- `ladder_check` keeps a non-`default` file system's samples under `<prefix>/ladder/<name>/` instead of
+  `<prefix>/ladder/`. Its first run after the move only stores a sample, so snapshot-growth detection on the moved
+  file systems resumes one hour later. The old samples under `<prefix>/ladder/<volume>` can be deleted.
+- Disk reports are read from `/<survivor name_prefix>/disks/`. The survivor's `DiskReport` association covers every
+  server with the `drs-fsxn:host` tag; step 5 lets the moved ones write there. The retired copy's `<prefix>/disks/*`
+  and its disk-report policy on the servers' roles can be deleted.
+- Scripts and operators use the survivor's `TF_DIR`, `DRS_FSXN_FN` and `DRS_FSXN_PREFIX`, and name the file system
+  with `--backend` or `DRS_FSXN_BACKEND`. Alerts for every file system go to the survivor's SNS topic.
+- The hosted status page of a retired copy is gone; the survivor's page (`enable_status_page`) shows every file
+  system.
+
+**Rollback** (before you delete anything in "What changes"), in this order, for the same duplicate-rule reason as
+step 2: remove the copy's entry from the survivor's `file_systems` and apply the survivor; re-apply the retired copy
+as it was; run `configure-drs.sh` for its servers with the retired copy's `TF_DIR`; attach its disk-report policy
+again if you removed it. If a server was registered again with `--backend` meanwhile, remove the `"backend"` key from
+its host record first: a single-form copy refuses a record that names another backend.
+
 ## Environment overrides
 
 The scripts read their targets from the Terraform outputs in `TF_DIR` (default `examples/lab`). To override
