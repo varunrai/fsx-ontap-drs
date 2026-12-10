@@ -44,8 +44,10 @@ class DrillMixin:
         drill_iqn = logic.drill_iqn(instance_id)
         luns = self._prod_luns(record["iqn"])
 
-        if self.cfg.qos_policy:
-            self.ontap.ensure_qos_policy(svm, self.cfg.qos_policy, self.cfg.qos_max_iops, self.cfg.qos_max_mbps)
+        qos = None
+        if self.cfg.qos_policy:  # #248: the name this SVM's policy has (a second SVM gets its own)
+            qos = self.ontap.ensure_qos_policy(svm, self.cfg.qos_policy, self.cfg.qos_max_iops,
+                                               self.cfg.qos_max_mbps)
         volumes = sorted({logic.lun_volume(lun) for lun in luns})
         snapshot = self._drill_snapshot(ctx, volumes, selection)
         # The comment marks each clone as ours and carries the expiry the sweep reports on.
@@ -66,8 +68,8 @@ class DrillMixin:
                 if created:  # a clone left with the ladder would keep taking locked snapshots
                     self._discard_new_clone(svm, clone, instance_id)
                 raise
-            if self.cfg.qos_policy:  # L-15: only after the clone exists
-                self.ontap.set_volume_qos(self.ontap.volume(svm, clone)["uuid"], self.cfg.qos_policy)
+            if qos:  # L-15: only after the clone exists
+                self.ontap.set_volume_qos(self.ontap.volume(svm, clone)["uuid"], qos)
             clones[volume] = clone
 
         # 2. The drill igroup, holding the drill IQN and nothing else.

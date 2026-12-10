@@ -297,7 +297,10 @@ class FakeOntap:
             self.snaps[u] = [s for s in self.snaps[u] if s.get("cg") != snapshot_uuid]
 
     def ensure_qos_policy(self, svm, name, max_iops, max_mbps):
+        # #248: the real client returns the name it ensured; qos_name_for_svm lets a test give an SVM its own name
+        name = getattr(self, "qos_name_for_svm", {}).get(svm, name)
         self.qos.add(name)
+        return name
 
     # san
     def luns(self, svm, **f):
