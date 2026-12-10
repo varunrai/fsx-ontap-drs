@@ -543,6 +543,34 @@ class RestorePointChecksTest(unittest.TestCase):
         self.assertIn("hourly: retention 1 h, baseline 24 h", c["text"])
         self.assertIn("onboard.sh", c.get("fix") or "")
 
+    def test_fixes_name_the_file_system_when_the_backend_has_a_registry_name(self):
+        # #245: with several file systems on one orchestrator, onboard.sh, drs-test.sh settings and
+        # backup-restore-test.sh refuse a command that names none
+        cfg = {**CFG, "registryName": "secondary"}
+        inp = ready_inputs()
+        inp["record"]["ladderDrift"] = {"since": iso(dt.timedelta(hours=2)),
+                                        "problems": ["hourly: retention 1 h, baseline 24 h"]}
+        inp["backupTests"] = {"app01_data": backup_test(31)}
+        res = run(inp, cfg)
+        self.assertIn("scripts/onboard.sh --backend secondary --instance-id", check(res, "ladder")["fix"])
+        self.assertIn("scripts/backup-restore-test.sh --backend secondary --volume-id", check(res, "backup")["fix"])
+        inp = ready_inputs()
+        inp["volumes"] = ["app01_data", "app01_log"]
+        inp["snapshots"]["app01_log"] = [locked_snap("drsfsxn_ladder.1", dt.timedelta(minutes=5))]
+        self.assertIn("scripts/drs-test.sh --backend secondary settings", check(run(inp, cfg), "ladder")["fix"])
+        inp = ready_inputs()
+        inp["record"] = None
+        self.assertIn("--backend secondary", check(run(inp, cfg), "record")["fix"])
+
+    def test_fixes_name_no_file_system_without_a_registry_name(self):
+        # #245: a deployment without file_systems keeps today's commands
+        inp = ready_inputs()
+        inp["record"]["ladderDrift"] = {"since": iso(dt.timedelta(hours=2)), "problems": ["hourly: gone"]}
+        inp["backupTests"] = {"app01_data": backup_test(31)}
+        res = run(inp)
+        self.assertTrue(check(res, "ladder")["fix"].startswith("scripts/onboard.sh --instance-id"))
+        self.assertNotIn("--backend", check(res, "ladder")["fix"] + check(res, "backup")["fix"])
+
     def test_over_cap_ladder_drift_says_to_shorten_on_ontap_before_onboarding(self):
         # #222: onboard.sh alone is refused while a policy copy is over lock_max_hours
         inp = ready_inputs()

@@ -138,8 +138,9 @@ its parameters read by the page; the page only reads.
   the fallback is to poll only the open panels.
 - Validated live with one orchestrator and three file systems (two file systems, one with a second SVM) in lab
   run 10, hosted and local, also with one file system unreachable ([M-A5](validation/evidence.md#m-a5),
-  [M-A6](validation/evidence.md#m-a6), [M-D11](validation/evidence.md#m-d11)). Open: the ladder fix command has no
-  `--backend` ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)), and SSM may throttle the launch panel's
+  [M-A6](validation/evidence.md#m-a6), [M-D11](validation/evidence.md#m-d11)). The readiness fix commands name the
+  file system (`--backend <registry name>`) for `onboard.sh`, `drs-test.sh settings` and `backup-restore-test.sh`
+  ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)). Open: SSM may throttle the launch panel's
   automation reads ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
 
 ## Onboarding and readiness

@@ -19,6 +19,7 @@ locals {
   # the primary, read with the Lambda's own ONTAP_HOST / STATUS_ONTAP_SECRET_ARN.
   status_backends = [for k in local.backend_keys : {
     name            = k
+    registryName    = k                                 # #245: readiness fixes name the file system (--backend)
     function        = "${var.name_prefix}-orchestrator" # same name as aws_lambda_function.orchestrator
     fsxId           = local.backends[k].file_system_id
     svm             = local.backends[k].svm_name
