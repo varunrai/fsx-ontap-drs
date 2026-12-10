@@ -69,6 +69,16 @@ drive "FSX_ID=fs-0cccccccccccccccc; $RESOLVE"; expect_die "FSX_ID in no entry: s
 [[ "$OUT" != *"several file systems"* && "$OUT" == *"default=fs-0aaaaaaaaaaaaaaaa"* ]] && echo "PASS FSX_ID in no entry: lists each name's file system" \
   || { echo "FAIL FSX_ID in no entry wording: $OUT"; fail=1; }
 
+# #237: one file system with two SVMs is two entries with the same fsxId; the id selects neither, and the message
+# names both entries instead of claiming the id is not in the registry
+SVM2='{"default":{"ontapHost":"198.51.100.10","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:a","svm":"svm1","paramPrefix":"/drs-fsxn","fsxId":"fs-0aaaaaaaaaaaaaaaa"},
+ "test":{"ontapHost":"198.51.100.10","secretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:a","svm":"svm_test","paramPrefix":"/drs-fsxn-test","fsxId":"fs-0aaaaaaaaaaaaaaaa"}}'
+state "$SVM2"
+drive "FSX_ID=fs-0aaaaaaaaaaaaaaaa; $RESOLVE"; expect_die "FSX_ID shared by two SVM entries: names them" "file system fs-0aaaaaaaaaaaaaaaa serves several entries in /drs-fsxn/backends: default, test"
+[[ "$OUT" != *"is not in"* && "$OUT" == *"--backend"* ]] && echo "PASS FSX_ID shared: asks for --backend, does not say it is missing" \
+  || { echo "FAIL FSX_ID shared wording: $OUT"; fail=1; }
+drive "$RESOLVE" DRS_FSXN_BACKEND=test FSX_ID=fs-0aaaaaaaaaaaaaaaa; expect "FSX_ID shared, named test" "test|/drs-fsxn-test|fs-0aaaaaaaaaaaaaaaa"
+
 state "$ONE"
 drive "$RESOLVE"; expect "one entry, none named" "secondary|/drs-fsxn-secondary|fs-0bbbbbbbbbbbbbbbb"
 

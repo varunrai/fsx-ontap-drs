@@ -290,7 +290,9 @@ the backend registry, `<param_prefix>/backends` (the operator needs `ssm:GetPara
 secret ARNs, never the secrets), for that file system's host-record prefix and FSx id.
 
 - An `--fsx-id` you pass selects the file system with that id, so `--backend` can be left out then. The Terraform
-  default `fsx_file_system_id` never selects one.
+  default `fsx_file_system_id` never selects one. One file system with several SVMs is several entries with the same
+  FSx id: the id cannot choose, so the script stops, names the entries and asks for `--backend`
+  ([#237](https://github.com/varunrai/fsx-ontap-drs/issues/237)).
 - With several file systems and no name, the script stops before it changes anything and lists the names. It never
   falls back to `default` on its own.
 - With one file system, or a deployment without `file_systems`, no name is needed or sent. The scripts still read

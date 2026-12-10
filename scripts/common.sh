@@ -70,7 +70,8 @@ valid_backend_name() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
 # the primary's).
 #   - no registry (ParameterNotFound): the single form; BACKEND must be empty or "default", and none is sent
 #   - any other read error: die (fail closed; the caller needs ssm:GetParameter on the parameter)
-#   - no name: the entry whose fsxId is FSX_ID, else the only entry, else die listing the names
+#   - no name: the entry whose fsxId is FSX_ID (die when several share it: one file system, several SVMs, #237, or
+#     when none has it), else the only entry, else die listing the names
 resolve_backend() {
   local param="$DEPLOY_PREFIX/backends" reg err names entry fsx
   [[ -n "$DEPLOY_PREFIX" ]] || die "no SSM prefix: pass --param-prefix or set TF_DIR to a deployed example"
@@ -90,12 +91,17 @@ resolve_backend() {
   jq -e 'type == "object" and length > 0' <<<"$reg" >/dev/null 2>&1 || die "$param is not a backend registry: ${reg:0:200}"
   names="$(jq -r 'keys | join(", ")' <<<"$reg")"
   if [[ -z "$BACKEND" && -n "${FSX_ID:-}" ]]; then
-    BACKEND="$(jq -r --arg f "$FSX_ID" '[to_entries[] | select(.value.fsxId == $f) | .key]
-      | if length == 1 then .[0] else empty end' <<<"$reg")"
-    # An FSx id that selects nothing is the error to name, not the missing --backend (one entry: the check below).
-    [[ -n "$BACKEND" || "$(jq 'length' <<<"$reg")" == 1 ]] \
-      || die "file system $FSX_ID is not in $param ($(jq -r 'to_entries | map("\(.key)=\(.value.fsxId // "?")")
+    local matches
+    matches="$(jq -r --arg f "$FSX_ID" '[to_entries[] | select(.value.fsxId == $f) | .key] | join(", ")' <<<"$reg")"
+    if [[ -n "$matches" && "$matches" != *,* ]]; then BACKEND="$matches"
+    elif [[ -n "$matches" ]]; then
+      # #237: one file system with several SVMs is several entries with the same fsxId; the id cannot choose.
+      die "file system $FSX_ID serves several entries in $param: $matches; name one with --backend NAME"
+    elif [[ "$(jq 'length' <<<"$reg")" != 1 ]]; then
+      # An FSx id that selects nothing is the error to name, not the missing --backend (one entry: the check below).
+      die "file system $FSX_ID is not in $param ($(jq -r 'to_entries | map("\(.key)=\(.value.fsxId // "?")")
         | join(", ")' <<<"$reg")); check the FSx id or name the file system with --backend NAME"
+    fi
   fi
   if [[ -z "$BACKEND" ]]; then
     [[ "$(jq 'length' <<<"$reg")" == 1 ]] \
