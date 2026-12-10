@@ -136,9 +136,11 @@ its parameters read by the page; the page only reads.
 - Cost: N file systems cost N times the per-deployment reads (one CloudWatch call, one ONTAP bundle, one
   launch-settings sweep each), all cached and run in parallel. The DRS reads are shared. If it ever matters,
   the fallback is to poll only the open panels.
-- Validated live with the lab's second file system (`additional_file_systems`, [lab-guide.md](./lab-guide.md)) when
-  the lab still ran one deployment per file system; the lab now runs one orchestrator with a registry (#125), which
-  has not had a lab run yet.
+- Validated live with one orchestrator and three file systems (two file systems, one with a second SVM) in lab
+  run 10, hosted and local, also with one file system unreachable ([M-A5](validation/evidence.md#m-a5),
+  [M-A6](validation/evidence.md#m-a6), [M-D11](validation/evidence.md#m-d11)). Open: the ladder fix command has no
+  `--backend` ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)), and SSM may throttle the launch panel's
+  automation reads ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
 
 ## Onboarding and readiness
 
