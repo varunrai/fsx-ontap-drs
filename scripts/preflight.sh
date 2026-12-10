@@ -8,8 +8,9 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
   --fsx-id        FSx for ONTAP file system id (required)
   --cg            consistency group name; checked in ONTAP to exist and contain every host volume
                   (otherwise discovered from ONTAP when available)
-  --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries
-                  (default: the Terraform output svm_name when available, else the orchestrator's configured SVM)
+  --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries (default: with a backend,
+                  that backend's SVM; without one, the Terraform output svm_name when available, else the
+                  orchestrator's configured SVM). With several backends the Lambda refuses an SVM not the backend's
   --iqn           host IQN (otherwise read from the instance over SSM)
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
   --backend       the file system's name in the orchestrator's backend registry (#125; also DRS_FSXN_BACKEND);
@@ -39,7 +40,9 @@ done
 [[ -n "$FSX_ID" ]] || { usage >&2; exit 2; }
 
 . "$(dirname "$0")/common.sh"
-SVM="${SVM:-$(tf_out_opt svm_name)}"
+# #242: the Terraform svm_name is the primary file system's SVM; it is only a default when no backend is chosen
+# (resolve_backend below), or a backend on another SVM would be read from the primary's SVM.
+SVM_TF="$(tf_out_opt svm_name)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 require_region
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
@@ -83,6 +86,7 @@ LUNS=null VOLS=null CGN="${CG:-}" CGERR="" LIFS=null
 if [[ -n "${FN:-}" && -n "$IQN" ]]; then
   log "ONTAP facts via Lambda preflight_facts"
   resolve_backend   # #125: the file system's registry name (dies when several and none is named)
+  [[ -n "$SVM" || -n "$BACKEND" ]] || SVM="$SVM_TF"
   err="$(mktemp)"; rc=0
   resp="$(invoke_lambda "$(with_backend "$(jq -cn --arg i "$IQN" --arg c "$CG" --arg s "$SVM" \
     '{action:"preflight_facts", iqn:$i} + (if $c == "" then {} else {consistencyGroup:$c} end)

@@ -144,6 +144,33 @@ class BackendTests(unittest.TestCase):
         orch = self._call({"action": "inspect", "backend": "b"})
         orch.inspect.assert_called_once_with(None, backend="b")
 
+    def _preflight(self, multi, svm):
+        router = mock.MagicMock()
+        router.multi = multi
+        router.backend.return_value.cfg.svm = "svm_test"
+        router.backend.return_value.cfg.backend = "test"
+        with mock.patch.object(handler, "gather_preflight_facts", return_value={"luns": []}) as gather:
+            event = {"action": "preflight_facts", "iqn": "iqn.1991-05.com.microsoft:app05", "backend": "test"}
+            if svm:
+                event["svm"] = svm
+            return handler._preflight_facts(router, event), gather
+
+    def test_preflight_facts_svm_of_another_backend_refused(self):
+        # #242: with several backends, an SVM that is not the named backend's would read another backend's SVM
+        with self.assertRaisesRegex(ValueError, "svm_drs.*not.*svm_test"):
+            self._preflight(True, "svm_drs")
+
+    def test_preflight_facts_backend_svm_used(self):
+        res, gather = self._preflight(True, None)
+        self.assertEqual(res["svm"], "svm_test")
+        self.assertEqual(gather.call_args[0][1], "svm_test")
+        res, _ = self._preflight(True, "svm_test")
+        self.assertEqual(res["svm"], "svm_test")
+
+    def test_preflight_facts_single_backend_keeps_the_override(self):
+        res, _ = self._preflight(False, "svm_other")
+        self.assertEqual(res["svm"], "svm_other")
+
     def test_build_without_registry(self):
         env = {"ONTAP_HOST": "198.51.100.5", "ONTAP_SECRET_ARN": "arn:secret:a", "SVM_NAME": "svm1",
                "PARAM_PREFIX": "/drs-fsxn"}
