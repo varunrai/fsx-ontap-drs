@@ -86,6 +86,11 @@ def _ontap_get(router, event):
 def _preflight_facts(router, event):
     orch = router.backend(event.get("backend"))
     svm, iqn, consistency_group = parse_preflight_request(event)
+    # #242: with several backends a backend is one SVM; another SVM here would read (and onboard.sh would tag) the
+    # volumes of an SVM the named backend does not serve.
+    if svm and router.multi and svm != orch.cfg.svm:
+        raise ValueError(f"svm {svm!r} is not the SVM of backend {orch.cfg.backend!r} ({orch.cfg.svm!r}); "
+                         "leave svm out or name the backend that serves it")
     svm = svm or orch.cfg.svm
     # "svm": which SVM the facts are from; onboard.sh tags only that SVM's volumes for AWS Backup (#222).
     return {**gather_preflight_facts(orch.ontap, svm, iqn, consistency_group), "svm": svm}

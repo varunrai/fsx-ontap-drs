@@ -415,6 +415,15 @@ reset "$(jq -c '.registry_error = "An error occurred (AccessDeniedException) whe
 run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 1 ]] && grep -q 'ssm:GetParameter' "$T/out" && no_mutations && ! grep -q 'put-parameter' "$LOG" \
   && ok "registry unreadable: refused before any change" || bad "registry unreadable (rc=$RC)"
+# #242: with a backend chosen, the Terraform svm_name (the primary's SVM) is no SVM override: the backend's SVM is
+# used (lab run 10: backend test on svm_test was read from svm_drs and onboarding failed "no LUNs mapped")
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$FRESH")"; EXTRA_ENV="FAKE_TF_SVM=1" run onboard.sh "${ARGS[@]}" --backend secondary
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"preflight_facts".*"backend":"secondary"' "$LOG" \
+  && ! grep -q 'lambda invoke .*"action":"preflight_facts".*"svm":"svm1"' "$LOG" \
+  && ok "--backend: the Terraform svm_name is not sent as the SVM" || bad "backend with Terraform svm_name (rc=$RC)"
+reset "$(jq -c --argjson r "$REG" '.registry = $r' <<<"$ONBOARDED")"; EXTRA_ENV="FAKE_TF_SVM=1" run preflight.sh "$INST" --fsx-id fs-0bbbbbbbbbbbbbbbb --backend secondary --svm svm2
+[[ $RC -eq 0 ]] && grep -q 'lambda invoke .*"action":"preflight_facts".*"svm":"svm2".*"backend":"secondary"' "$LOG" \
+  && ok "preflight --backend with --svm: sent (the Lambda checks it is the backend's)" || bad "backend with explicit SVM (rc=$RC)"
 check_usage "--backend with an invalid name" "${ARGS[@]}" --backend 'Bad Name'
 reset "$FRESH"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 ]] && ! grep -q '"backend"' "$LOG" && ok "single form: no backend in any request" || bad "single form backend (rc=$RC)"

@@ -218,6 +218,7 @@ class PreflightFactsActionTest(unittest.TestCase):
         orch.cfg.svm = "svm1"
         orch.ontap = ReadOnlyOntap()
         orch.backend.return_value = orch  # #125: _build returns a Router; its one backend is this orchestrator
+        orch.multi = False  # one backend: an svm override stays allowed (#242 refuses it only with several)
         with mock.patch.object(handler, "_build", return_value=orch):
             return orch, handler.lambda_handler(event, None)
 
