@@ -316,8 +316,6 @@ What one orchestrator for several file systems does not do (yet):
 - **One Lambda can read every file system's ONTAP secret.** That is a wider blast radius than one deployment per file
   system; the owner chose it ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125)). The role may read exactly
   the registry's secrets, no wildcard.
-- **Open status page item:** all file systems share one automation document, and the page reads its executions once
-  per file system, so SSM may throttle the launch panel ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
 
 ### Moving several deployments into one
 

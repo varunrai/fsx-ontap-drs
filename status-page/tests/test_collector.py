@@ -906,6 +906,85 @@ class RecordingCli:
         return [{"records": []} for _ in requests]
 
 
+class AutomationCli(RecordingCli):
+    """RecordingCli with automation executions: each document has two; `bad` execution ids fail to read."""
+
+    def __init__(self, fail=(), bad=()):
+        super().__init__(fail)
+        self.bad = set(bad)
+
+    def call(self, service, op, *args):
+        if (service, op) == ("ssm", "describe-automation-executions") and (service, op) not in self.fail:
+            self.calls.append((service, op, args))
+            doc = json.loads(args[1])[0]["Values"][0]
+            return {"AutomationExecutionMetadataList": [
+                {"AutomationExecutionId": f"{doc}-{n}", "ExecutionStartTime": f"2025-01-10T11:0{n}:00+00:00"}
+                for n in (1, 2)]}
+        if (service, op) == ("ssm", "get-automation-execution"):
+            self.calls.append((service, op, args))
+            if args[1] in self.bad:
+                raise RuntimeError("ThrottlingException: Rate exceeded")
+            return {"AutomationExecution": {"AutomationExecutionId": args[1], "AutomationExecutionStatus": "Success",
+                                            "ExecutionStartTime": "2025-01-10T11:00:00+00:00",
+                                            "Parameters": {"InstanceId": ["i-0123456789abcdef0"]}}}
+        return super().call(service, op, *args)
+
+
+class SharedAutomationsTest(unittest.TestCase):
+    """#251: backends of one orchestrator share its automation document; read it once per refresh."""
+
+    A = {"name": "default", "fsxId": "fs-0eeeeeeeeeeeeeeee", "automationDoc": "d1"}
+    B = {"name": "secondary", "fsxId": "fs-0ffffffffffffffff", "paramPrefix": "/drs-fsxn-secondary",
+         "automationDoc": "d1"}
+    C = {"name": "other", "fsxId": "fs-0dddddddddddddddd", "paramPrefix": "/other", "automationDoc": "d2"}
+
+    def described(self, cli):
+        return sorted(json.loads(a[1])[0]["Values"][0] for s, o, a in cli.calls
+                      if o == "describe-automation-executions")
+
+    def test_collect_reads_each_automation_document_once(self):
+        cli = AutomationCli()
+        collector.collect(lambda b: cli, CFG, [self.A, self.B, self.C], NOW)
+        self.assertEqual(self.described(cli), ["d1", "d2"])
+        self.assertEqual(len([c for c in cli.calls if c[1] == "get-automation-execution"]), 4)
+
+    def test_every_backend_gets_its_documents_executions(self):
+        cli = AutomationCli()
+        shared = collector.fetch_shared(cli, CFG, NOW, automation_docs=["d1", "d2"])
+        for backend, doc in ((self.A, "d1"), (self.B, "d1"), (self.C, "d2")):
+            raw = collector.fetch_raw(cli, collector.backend_cfg(CFG, backend), NOW, shared=shared)
+            self.assertEqual([e["AutomationExecutionId"] for e in raw["automations"]], [f"{doc}-2", f"{doc}-1"])
+            self.assertEqual(raw["errors"], [])
+        self.assertEqual(self.described(cli), ["d1", "d2"])
+
+    def test_a_failed_execution_read_keeps_the_others(self):
+        cli = AutomationCli(bad={"d1-2"})
+        shared = collector.fetch_shared(cli, CFG, NOW, automation_docs=["d1"])
+        self.assertEqual([e["AutomationExecutionId"] for e in shared["automations"]["d1"]], ["d1-1"])
+        self.assertEqual(len(shared["errors"]), 1)
+        self.assertIn("automations: 1 of 2 executions unread", shared["errors"][0])
+        self.assertIn("Rate exceeded", shared["errors"][0])
+        raw = collector.fetch_raw(AutomationCli(bad={"drs-fsxn-attach-1"}), CFG, NOW)
+        self.assertEqual([e["AutomationExecutionId"] for e in raw["automations"]], ["drs-fsxn-attach-2"])
+        self.assertTrue(any("1 of 2 executions unread" in e for e in raw["errors"]))
+
+    def test_a_failed_shared_read_is_reported_once_not_per_backend(self):
+        cli = AutomationCli(fail={("ssm", "describe-automation-executions")})
+        fleet = collector.collect(lambda b: cli, CFG, [self.A, self.B], NOW)
+        auto = [e for e in fleet["errors"] if "automations" in e]
+        self.assertEqual(len(auto), 1, fleet["errors"])
+        self.assertFalse(auto[0].startswith("["))
+
+    def test_fleet_shows_an_event_the_backends_share_once(self):
+        a = collector.build_status(base_raw(), CFG, NOW)
+        b = collector.build_status(second_raw(), CFG, NOW)
+        shared_event = {"time": NOW.isoformat(), "level": "info", "text": "DRS launch job drsjob-1 (start_drill) started"}
+        a["events"].append(dict(shared_event))
+        b["events"].append(dict(shared_event))
+        fleet = collector.build_fleet([({"name": "a", "fsxId": "fs-a"}, a), ({"name": "b", "fsxId": "fs-b"}, b)], NOW)
+        self.assertEqual(sum(1 for e in fleet["events"] if e == shared_event), 1)
+
+
 class ReadinessFetchTest(unittest.TestCase):
     def test_fetch_raw_reads_onboarding_and_readiness(self):
         cli = RecordingCli()

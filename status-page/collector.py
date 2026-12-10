@@ -197,14 +197,24 @@ def _metrics(cli, cfg, now):
     return {r["Id"]: r.get("Values", []) for r in res.get("MetricDataResults", [])}
 
 
-def _automations(cli, cfg, now):
+def _automations(cli, doc, now):
+    """The newest 10 executions of the automation document in the last 24 h -> (executions, errors).
+
+    #251: one execution that cannot be read (SSM throttles) is left out and named in errors; the others stay."""
     since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     execs = cli.call("ssm", "describe-automation-executions", "--filters", json.dumps([
-        {"Key": "DocumentNamePrefix", "Values": [cfg["automationDoc"]]},
+        {"Key": "DocumentNamePrefix", "Values": [doc]},
         {"Key": "StartTimeAfter", "Values": [since]}]))["AutomationExecutionMetadataList"]
     execs.sort(key=lambda e: e.get("ExecutionStartTime", ""), reverse=True)
-    return [cli.call("ssm", "get-automation-execution", "--automation-execution-id",
-                     e["AutomationExecutionId"])["AutomationExecution"] for e in execs[:10]]
+    out, failed = [], []
+    for e in execs[:10]:
+        try:
+            out.append(cli.call("ssm", "get-automation-execution", "--automation-execution-id",
+                                e["AutomationExecutionId"])["AutomationExecution"])
+        except Exception as err:  # noqa: BLE001 - one unread execution must not hide the others
+            failed.append(err)
+    errors = [f"automations: {len(failed)} of {min(len(execs), 10)} executions unread ({failed[0]})"] if failed else []
+    return out, errors
 
 
 class ReadinessFetcher:
@@ -262,8 +272,10 @@ def _drs_since(cfg, now):
     return (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")  # DRS rejects +00:00/microseconds
 
 
-def fetch_shared(cli, cfg, now=None):
-    """The DRS reads every backend shares (one account/region): read once, not once per file system."""
+def fetch_shared(cli, cfg, now=None, automation_docs=()):
+    """The reads every backend shares (one account/region), read once, not once per file system: DRS, and the
+    executions of each automation document (#251: one orchestrator's file systems share its document; reading it
+    once per file system made SSM throttle). out["automations"] = {doc: executions, or None when unread}."""
     now = now or dt.datetime.now(dt.timezone.utc)
     since = _drs_since(cfg, now)
     tasks = {
@@ -271,16 +283,26 @@ def fetch_shared(cli, cfg, now=None):
         "recoveryInstances": lambda: cli.call("drs", "describe-recovery-instances")["items"],
         "jobs": lambda: cli.call("drs", "describe-jobs", "--filters", json.dumps({"fromDate": since}))["items"],
     }
-    out, errors = {}, []
-    with ThreadPoolExecutor(max_workers=min(3, MAX_WORKERS)) as pool:
+    docs = sorted({d for d in automation_docs if d})
+    for doc in docs:
+        tasks[("automations", doc)] = lambda doc=doc: _automations(cli, doc, now)
+    out, errors, autos = {}, [], {}
+    with ThreadPoolExecutor(max_workers=min(len(tasks), MAX_WORKERS)) as pool:
         futures = {k: pool.submit(fn) for k, fn in tasks.items()}
         for key, fut in futures.items():
+            auto = isinstance(key, tuple)
             try:
-                out[key] = fut.result()
+                value = fut.result()
             except Exception as e:  # noqa: BLE001
-                out[key] = None
-                errors.append(f"{key}: {e}")
+                value = None
+                errors.append(f"{'automations' if auto else key}: {e}")
+            if auto:
+                autos[key[1]] = None if value is None else value[0]
+                errors.extend(value[1] if value else [])
+            else:
+                out[key] = value
     out["errors"] = errors
+    out["automations"] = autos
     return out
 
 
@@ -310,7 +332,8 @@ def _server_for(rec, servers):
 def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
     """Runs every read in parallel; a failing source becomes an entry in raw['errors'].
 
-    `shared` (from fetch_shared) supplies the DRS reads, whose errors are reported by the caller, not here.
+    `shared` (from fetch_shared) supplies the DRS reads, and the automation executions when it read this backend's
+    document; their errors are reported by the caller, not here.
 
     `readiness` is a ReadinessFetcher shared across refreshes (its own longer cache); without one the launch
     settings are read on every call.
@@ -330,9 +353,12 @@ def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
         "fileSystem": lambda: cli.call("fsx", "describe-file-systems", "--file-system-ids",
                                        cfg["fsxId"])["FileSystems"][0],
         "metrics": lambda: _metrics(cli, cfg, now),
-        "automations": lambda: _automations(cli, cfg, now),
+        "automations": lambda: _automations(cli, cfg["automationDoc"], now),
         "ontap": lambda: _ontap_batch(cli, cfg),
     }
+    shared_autos = (shared or {}).get("automations") or {}
+    if cfg.get("automationDoc") in shared_autos:
+        del tasks["automations"]
     if shared is None:
         tasks.update({
             "sourceServers": lambda: cli.call("drs", "describe-source-servers")["items"],
@@ -352,6 +378,12 @@ def fetch_raw(cli, cfg, now=None, readiness=None, shared=None):
                 raw[key] = None
                 errors.append(f"{key}: {e}")
     raw.update(raw.pop("ontap") or {})
+    if "automations" in tasks:
+        if raw.get("automations") is not None:
+            raw["automations"], auto_errors = raw["automations"]
+            errors.extend(auto_errors)
+    else:
+        raw["automations"] = shared_autos[cfg["automationDoc"]]
 
     ids = set()
     for p in raw.get("hostParams") or []:
@@ -897,7 +929,8 @@ def build_fleet(parts, now=None):
             volumes.append({**v, "fsId": fsxn.get("id")})
         for h in status.get("hosts") or []:
             hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fsxn.get("id")]})
-        events.extend(status.get("events") or [])
+        # #251: backends share the DRS jobs and their orchestrator's executions; show such an event once
+        events.extend(e for e in status.get("events") or [] if e not in events)
         errors.extend(f"[{name}] {e}" if multi else e for e in status.get("errors") or [])
         for k, n in ((status.get("readiness") or {}).get("counts") or {}).items():
             counts[k] = counts.get(k, 0) + n
@@ -916,7 +949,8 @@ def collect(cli_factory, cfg, backends, now=None, readiness_for=None):
     One backend failing becomes an unknown file system and an error, never a failed page.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
-    shared = fetch_shared(cli_factory(backends[0]), backend_cfg(cfg, backends[0]), now)
+    shared = fetch_shared(cli_factory(backends[0]), backend_cfg(cfg, backends[0]), now,
+                          automation_docs=[backend_cfg(cfg, b).get("automationDoc") for b in backends])
 
     def one(backend):
         bcfg = backend_cfg(cfg, backend)

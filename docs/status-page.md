@@ -134,14 +134,16 @@ its parameters read by the page; the page only reads.
 - A host lives on one file system today (its record, igroup and consistency group belong to one deployment), so the
   "spans 2 FS" case renders but has no data source until the orchestrator can attach LUNs from two file systems.
 - Cost: N file systems cost N times the per-deployment reads (one CloudWatch call, one ONTAP bundle, one
-  launch-settings sweep each), all cached and run in parallel. The DRS reads are shared. If it ever matters,
-  the fallback is to poll only the open panels.
+  launch-settings sweep each), all cached and run in parallel. The DRS reads, and the executions of each automation
+  document, are shared: read once per refresh. An execution SSM cannot return (throttling) is left out and named in
+  `errors`; the others still show. If it ever matters, the fallback is to poll only the open panels.
 - Validated live with one orchestrator and three file systems (two file systems, one with a second SVM) in lab
   run 10, hosted and local, also with one file system unreachable ([M-A5](validation/evidence.md#m-a5),
   [M-A6](validation/evidence.md#m-a6), [M-D11](validation/evidence.md#m-d11)). The readiness fix commands name the
   file system (`--backend <registry name>`) for `onboard.sh`, `drs-test.sh settings` and `backup-restore-test.sh`
-  ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)). Open: SSM may throttle the launch panel's
-  automation reads ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
+  ([#245](https://github.com/varunrai/fsx-ontap-drs/issues/245)). The file systems of one orchestrator share its
+  automation document; the page reads its executions once per refresh, not once per file system
+  ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)).
 
 ## Onboarding and readiness
 
