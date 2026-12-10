@@ -445,4 +445,6 @@ that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest). `ladder` i
 (`"assumed": true` when `ladder_check` took it from the policy for a host onboarded earlier); `ladderDrift` is
 written and removed only by `ladder_check`.
 
-`register_source` accepts these keys as settings, plus `allowInconsistentSnapshots`; any other key is refused.
+`register_source` accepts these keys as settings, plus `allowInconsistentSnapshots`; any other key is refused. It also
+takes `drop`, a list of derived keys to remove: only `consistencyGroup`, which `onboard.sh` drops when the host's
+volumes are no longer in that group ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)).

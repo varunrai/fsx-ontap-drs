@@ -140,7 +140,11 @@ class BackendTests(unittest.TestCase):
         orch.backend.assert_called_once_with("b")
         orch = self._call({"action": "register_source", "hostname": "APP01", "instanceId": "i-0aaaaaaaaaaaaaaaa",
                            "backend": "b"})
-        orch.register_source.assert_called_once_with("APP01", "i-0aaaaaaaaaaaaaaaa", None, None, backend="b")
+        orch.register_source.assert_called_once_with("APP01", "i-0aaaaaaaaaaaaaaaa", None, None, backend="b", drop=None)
+        orch = self._call({"action": "register_source", "hostname": "APP01", "instanceId": "i-0aaaaaaaaaaaaaaaa",
+                           "drop": ["consistencyGroup"]})  # #252
+        orch.register_source.assert_called_once_with("APP01", "i-0aaaaaaaaaaaaaaaa", None, None, backend=None,
+                                                     drop=["consistencyGroup"])
         orch = self._call({"action": "inspect", "backend": "b"})
         orch.inspect.assert_called_once_with(None, backend="b")
 

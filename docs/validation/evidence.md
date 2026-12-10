@@ -287,7 +287,7 @@ findings were fixed and deployed during the run; their tests are marked "after t
 | <a id="m-f6"></a>M-F6 | A LUN restored after a delete has a new serial; Windows keeps the disk offline (policy) and read-only until `Set-Disk` | Documented in the lab guide's deleted-LUN steps ([#250](https://github.com/varunrai/fsx-ontap-drs/issues/250)) |
 | <a id="m-f7"></a>M-F7 | Status page: backends sharing one automation document each read its executions, and SSM throttles | Fixed ([#251](https://github.com/varunrai/fsx-ontap-drs/issues/251)): each document is read once per refresh; an unread execution no longer hides the others; unit tests, no lab run |
 | <a id="m-f8"></a>M-F8 | `lab-down` step a2 waits on the FSx listing, which kept an ONTAP-deleted clone for over 20 min. A scheduled AWS Backup job on a lab volume also had to finish first (FSx backup jobs cannot be stopped) | Open ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)) |
-| <a id="m-f9"></a>M-F9 | Re-onboarding a host that dropped a volume and its consistency group kept both in the record | Open ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)) |
+| <a id="m-f9"></a>M-F9 | Re-onboarding a host that dropped a volume and its consistency group kept both in the record | Fixed ([#252](https://github.com/varunrai/fsx-ontap-drs/issues/252)): a rerun drops a `consistencyGroup` ONTAP no longer has the volumes in; the volume labels are an operator setting (`volumes` in `--settings`), replaced only when given; unit and hermetic tests, no lab run |
 
 From the section 6 list, this run covered:
 - #201 live;

@@ -178,13 +178,24 @@ HOST_VOLS="$(jq -c '.volumes' <<<"$FACTS" 2>/dev/null || echo null)"
 jq -e 'type == "array" and length > 0' <<<"$HOST_VOLS" >/dev/null \
   || die "could not read the host's volumes from ONTAP (preflight_facts);" \
     "they decide the locked snapshot ladder (#196) and the AWS Backup tags; nothing was changed"
+# #252: a full onboarding describes the host as it is now. A stored consistencyGroup that ONTAP no longer has the
+# host's volumes in, with none given (--cg or --settings), is stale: a drill would look for the group and fail closed.
+# It is dropped from the host record. An unreadable group list (preflight_facts errors) drops nothing.
+DROP='[]'
+stale_cg="$(jq -r '.consistencyGroup // ""' <<<"$(stored_host_record)")"
+if [[ -n "$stale_cg" && -z "$CG" ]] && ! jq -e 'has("consistencyGroup")' <<<"$SETTINGS" >/dev/null \
+    && [[ -z "$(jq -r '.consistencyGroup // ""' <<<"$FACTS")" ]] \
+    && ! jq -e '(.errors // []) | any(startswith("consistencyGroup"))' <<<"$FACTS" >/dev/null; then
+  DROP='["consistencyGroup"]'
+  log "host record: dropping consistencyGroup $stale_cg (the host's volumes are in no consistency group; no --cg given)"
+fi
 if (( $(jq length <<<"$HOST_VOLS") > 1 )); then
-  # The LUNs span several volumes: no ladder (--no-ladder), and the host record (stored record + --settings + --cg)
-  # needs a consistency group (or allowInconsistentSnapshots) and snapshotSelection=latest.
+  # The LUNs span several volumes: no ladder (--no-ladder), and the host record (stored record + --settings + --cg,
+  # without what #252 drops) needs a consistency group (or allowInconsistentSnapshots) and snapshotSelection=latest.
   span="$(jq -r 'join(", ")' <<<"$HOST_VOLS")" found_cg="$(jq -r '.consistencyGroup // ""' <<<"$FACTS")"
   stored="$(stored_host_record)"
-  merged="$(jq -c --argjson s "$SETTINGS" --arg cg "$CG" \
-    '. + $s + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$stored")"
+  merged="$(jq -c --argjson s "$SETTINGS" --arg cg "$CG" --argjson d "$DROP" \
+    '(. + $s + (if $cg == "" then {} else {consistencyGroup: $cg} end)) | delpaths([$d[] | [.]])' <<<"$stored")"
   remedy="re-run with --no-ladder --cg ${CG:-${found_cg:-<consistency group>}}"
   remedy+=" --settings '{\"snapshotSelection\":\"latest\"}', or move the LUNs into one volume"
   if $USE_LADDER; then
@@ -298,15 +309,15 @@ if $BOOT_LOGIN; then
 fi
 settings="$(jq -c --arg cg "$CG" '. + (if $cg == "" then {} else {consistencyGroup: $cg} end)' <<<"$SETTINGS")"
 rec="$(stored_host_record)"
-# Same merge as register_source: stored record + settings + identity fields.
+# Same merge as register_source: stored record + settings + identity fields, minus what #252 drops.
 want="$(jq -cn --argjson r "$rec" --argjson s "$settings" --arg h "$HOST_KEY" --arg q "$IQN" --arg i "$INSTANCE" \
-  '$r + $s + {hostname: $h, iqn: $q, instanceId: $i}')"
+  --argjson d "$DROP" '($r + $s + {hostname: $h, iqn: $q, instanceId: $i}) | delpaths([$d[] | [.]])')"
 if jq -en --argjson a "$rec" --argjson b "$want" '$a == $b' >/dev/null; then
   log "host record unchanged; skipping register_source"
 else
   invoke_lambda "$(with_backend "$(jq -cn --arg h "$HOST" --arg i "$INSTANCE" --arg q "$IQN" --argjson s "$settings" \
-    '{action: "register_source", hostname: $h, instanceId: $i, iqn: $q}
-     + (if $s == {} then {} else {settings: $s} end)')")" | jq .
+    --argjson d "$DROP" '{action: "register_source", hostname: $h, instanceId: $i, iqn: $q}
+     + (if $s == {} then {} else {settings: $s} end) + (if $d == [] then {} else {drop: $d} end)')")" | jq .
 fi
 
 if $USE_LADDER; then

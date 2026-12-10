@@ -188,14 +188,14 @@ class Router:
     def early_trigger(self, instance_id):
         return self._get(self.fallback).early_trigger(instance_id)
 
-    def register_source(self, hostname, instance_id, iqn=None, settings=None, backend=None):
+    def register_source(self, hostname, instance_id, iqn=None, settings=None, backend=None, drop=None):
         target = self.backend(backend)
         if self.multi:
             owner = self._owner(hostname)
             if owner and owner != target.cfg.backend:
                 raise ValueError(f"host {normalize_host(hostname)} is registered on backend {owner!r}, not on "
                                  f"{target.cfg.backend!r}")
-        return target.register_source(hostname, instance_id, iqn, settings)
+        return target.register_source(hostname, instance_id, iqn, settings, drop=drop)
 
     def inspect(self, instance_id=None, backend=None):
         if instance_id and not backend and self.multi:
