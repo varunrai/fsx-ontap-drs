@@ -265,6 +265,14 @@ Describe 'Wait-FsxnPostConvert (#244)' {
             Should -Invoke Get-IscsiConnection -Times 0 -Exactly
             Should -Invoke Get-FsxnInitiatorIqn -Times 0 -Exactly
         }
+        It 'passes the wait''s log lines to the step output, without its status word (#266)' {
+            Mock Wait-FsxnPostConvert { '2026-12-11T01:10:45Z [INFO] post-convert: complete on i-0aaaaaaaaaaaaaaaa (waited 0 s)'; 'complete' }
+            Mock Get-IscsiConnection { throw 'stop here' }
+            $script:lines = @()
+            try { Invoke-FsxnIdentity -PlanB64 (ConvertTo-B64 $plan) | ForEach-Object { $script:lines += $_ } } catch { }
+            ($script:lines -join "`n") | Should -BeLike '*post-convert: complete on i-0aaaaaaaaaaaaaaaa (waited 0 s)*'
+            $script:lines | Should -Not -Contain 'complete'
+        }
         It 'takes the bound from the plan, 900 s when the plan has none' {
             Mock Wait-FsxnPostConvert { throw 'stop here' }
             { Invoke-FsxnIdentity -PlanB64 (ConvertTo-B64 $plan) } | Should -Throw 'stop here'
