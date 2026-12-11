@@ -243,7 +243,10 @@ or the file system. The lab keeps every lock short (`lock_max_hours = 3` in `exa
 reads the locks on every lab volume before it deletes anything. A lock still running stops it with exit 3 and
 nothing changed, naming the time to rerun; `--wait-locks` waits instead. Because the ladder (onboarded with
 `--ladder 5min:12:1` in the lab) takes a new locked snapshot every 5 minutes, `lab-down.sh` first detaches it with the
-lab-only Lambda action `lab_release_ladder`, then waits out the locks that exist (at most 1 hour with the lab ladder). If the check itself cannot run (the
+lab-only Lambda action `lab_release_ladder`, then waits out the locks that exist (at most 1 hour with the lab ladder). A
+drill that passes during the wait extends its restore point's lock to that moment plus `lock_max_hours`; lab-down
+waits that out too, because it measures the cap from each check, not from its start
+([#268](https://github.com/varunrai/fsx-ontap-drs/issues/268)). If the check itself cannot run (the
 Lambda answers with an error, or a lock time cannot be read) it also stops, unless you pass `--ignore-lock-check`;
 the ladder is still detached then. When the Lambda no longer exists (a destroy that already removed it), the check
 is skipped and the ladder may still be attached: if `terraform destroy` then fails on an FSx volume, detach the
