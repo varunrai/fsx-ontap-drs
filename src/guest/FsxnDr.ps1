@@ -472,7 +472,8 @@ function Invoke-FsxnIdentity {
     Assert-FsxnPlanTarget -Plan $plan
     # #244: nothing touches iSCSI until DRS's post-convert step has finished (its restart would cut the attach off).
     $bound = if ($plan.postConvertWaitSeconds) { [int]$plan.postConvertWaitSeconds } else { 900 }
-    Wait-FsxnPostConvert -InstanceId $plan.instanceId -TimeoutSec $bound | Out-Null
+    # Its log lines go to the step output (#266); only its status word is dropped.
+    Wait-FsxnPostConvert -InstanceId $plan.instanceId -TimeoutSec $bound | Where-Object { $_ -notin 'complete', 'no-agent' }
     $current = Get-FsxnInitiatorIqn
     # Get-IscsiSession reports IsConnected=False for live MPIO sessions; connections are reliable (L-13).
     $connected = @(Get-IscsiConnection -ErrorAction SilentlyContinue)
