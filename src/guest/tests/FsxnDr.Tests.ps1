@@ -217,6 +217,9 @@ Describe 'Wait-FsxnPostConvert (#244)' {
         Mock Write-FsxnLog {}
         Mock Start-Sleep {}
         Mock Test-FsxnReplicationAgent { $true }
+        # Windows-only cmdlet: define it so Pester can mock it on Linux.
+        function global:Get-Service { }
+        Mock Get-Service { [pscustomobject]@{ Status = 'Running' } }
         $script:iid = 'i-0aaaaaaaaaaaaaaaa'
     }
     It 'returns at once without the replication agent (nothing runs post-convert)' {
