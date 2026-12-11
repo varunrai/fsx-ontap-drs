@@ -5,7 +5,7 @@
 # #NNN numbers are GitHub issues of this repo; F-9 is a finding in docs/validation/evidence.md.
 #   0) (#180) before anything is deleted: read the snapshot locks on every lab volume through each orchestrator
 #      Lambda. A lock still running (a locked snapshot blocks deleting its volume and file system) stops the script
-#      with exit 3 and nothing changed, unless --wait-locks waits it out (only up to lock_max_hours). An unreadable
+#      with exit 3 and nothing changed, unless --wait-locks waits it out (a lock ending within lock_max_hours of each check, #268). An unreadable
 #      lock or a failed check also stops it (exit 3) unless --ignore-lock-check. No Lambda: skipped with a note.
 #      Before it waits or goes on, it disables the hourly ladder-check rule (an anomaly would extend a lock, #187) and
 #      the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
@@ -57,7 +57,7 @@ Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots] [--
   --purge-orphan-volumes
                also delete DRS-tagged EBS volumes in state "available" (not attached), under the same guard
                (no DRS source servers, no recovery instances, needs a region); never done without this flag
-  --wait-locks wait for unexpired snapshot locks on the lab volumes to run out (at most lock_max_hours), then
+  --wait-locks wait for unexpired snapshot locks on the lab volumes to run out (each at most lock_max_hours), then
                tear down; without it a running lock stops the script (exit 3) before anything is deleted
   --ignore-lock-check
                go on when the lock check itself fails (terraform destroy then fails on a locked volume)
@@ -391,11 +391,13 @@ if $CAN_AWS && [[ -n "$FN" ]]; then
   CAP_H="$(tf_out_opt lock_max_hours)"; [[ "$CAP_H" =~ ^[0-9]+$ ]] || CAP_H=840
   # ONTAP judges expiry by its own compliance clock: treat a lock as running until a margin past its time.
   LOCK_MARGIN="${LAB_DOWN_LOCK_MARGIN:-300}"
-  LOCK_DEADLINE=$(( $(date -u +%s) + CAP_H * 3600 ))
   lock_running() { (( LOCK_UNTIL > 0 && LOCK_UNTIL + LOCK_MARGIN > $(date -u +%s) )); }
   lock_gate() { # stop now when the running lock cannot be waited out
-    local until_txt; until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
-    if (( LOCK_UNTIL > LOCK_DEADLINE )); then
+    # #268: measured from this check, not from lab-down's start. A drill that passes during the wait extends its
+    # restore point's lock to that moment + lock_max_hours; only a lock beyond now + lock_max_hours is wrong.
+    local until_txt deadline=$(( $(date -u +%s) + CAP_H * 3600 ))
+    until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
+    if (( LOCK_UNTIL > deadline )); then
       lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now;" \
         "check the lock settings"
     fi
