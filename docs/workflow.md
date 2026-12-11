@@ -252,7 +252,7 @@ action failed.
 | WaitForSsmOnline | Automation | Waits for the instance's SSM ping status to be Online (up to 30 minutes). |
 | Prepare | Lambda `prepare` | Decides drill or recovery from the DRS job and fails closed when unsure. Drill: snapshot, FlexClones, drill igroup. Recovery: fence the old source, rotate the IQN, update the host record. Returns the plan. |
 | Unpack | Automation script | Splits Prepare's response into the mode, hostname and plan, and builds Finalize's payload. About 3.5 s. |
-| GuestIdentity | GuestAttach `identity` | Sets a unique IQN, removes persistent targets and, for a drill, turns off DNS registration. |
+| GuestIdentity | GuestAttach `identity` | Waits for DRS's post-convert step to finish (at most 900 s; an OPTIMAL launch restarts once, so the step may run twice, [#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)). Then sets a unique IQN, removes persistent targets and, for a drill, turns off DNS registration. |
 | OpenNetwork | Lambda `open_network` | Drill: isolated plus drill-iscsi security groups. Recovery: the production security groups. |
 | GuestLogin | GuestAttach `login` | Logins with the new IQN, two per LIF, and an MPIO check. Persistent, or without persistence when the host record has `bootLogin`; the attach then also points the startup task at the new instance, in a drill and a recovery, so the instance logs back in after a reboot ([#166](https://github.com/varunrai/fsx-ontap-drs/issues/166)). |
 | VerifySessions | Lambda `verify_sessions` | Checks on ONTAP that only the assigned IQN is logged in from this instance. Otherwise it re-isolates the instance and fails. |
