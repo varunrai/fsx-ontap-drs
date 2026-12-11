@@ -1416,6 +1416,14 @@ class FenceNoWaitTests(unittest.TestCase):
         self.assertEqual([r["tsih"] for r in c.iscsi_cli_sessions("svm1", PROD_IQN)], [1, 3])
         self.assertEqual(seen["path"], "/private/cli/vserver/iscsi/session")
         self.assertEqual(seen["initiator-name"], PROD_IQN)
+class PostConvertPlanTests(unittest.TestCase):
+    """#244: the plan bounds the guest's wait for DRS post-convert (OPTIMAL launches restart once after boot)."""
+
+    def test_plan_carries_the_post_convert_wait_bound(self):
+        orch, _, _ = build(drill=True)
+        self.assertEqual(plan_of(orch.prepare(DR))["postConvertWaitSeconds"], 900)
+
+
 class BootLoginPlanTests(unittest.TestCase):
     """#153: the plan tells the guest to log in without persistence when the source uses boot login."""
 

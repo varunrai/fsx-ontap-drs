@@ -211,3 +211,64 @@ Describe 'Boot login (#153)' {
         { Write-FsxnBootLoginConfig -InstanceId 'i-0aaaaaaaaaaaaaaaa' -Targets @('10.0.1.10; calc') } | Should -Throw '*invalid target*'
     }
 }
+
+Describe 'Wait-FsxnPostConvert (#244)' {
+    BeforeEach {
+        Mock Write-FsxnLog {}
+        Mock Start-Sleep {}
+        Mock Test-FsxnReplicationAgent { $true }
+        $script:iid = 'i-0aaaaaaaaaaaaaaaa'
+    }
+    It 'returns at once without the replication agent (nothing runs post-convert)' {
+        Mock Test-FsxnReplicationAgent { $false }
+        Mock Get-FsxnPostConvertMarker { throw 'must not be read' }
+        Wait-FsxnPostConvert -InstanceId $iid | Should -Be 'no-agent'
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+    It 'returns at once when post-convert already finished on this instance (FAST launch)' {
+        Mock Get-FsxnPostConvertMarker { 'i-0aaaaaaaaaaaaaaaa' }
+        Wait-FsxnPostConvert -InstanceId $iid | Should -Be 'complete'
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+    It 'waits while post-convert runs and returns when it writes this instance ID (OPTIMAL launch)' {
+        $script:reads = 0
+        Mock Get-FsxnPostConvertMarker { $script:reads++; if ($script:reads -le 2) { $null } else { 'i-0aaaaaaaaaaaaaaaa' } }
+        Wait-FsxnPostConvert -InstanceId $iid -TimeoutSec 900 -PollSec 10 | Should -Be 'complete'
+        Should -Invoke Start-Sleep -Times 2 -Exactly -ParameterFilter { $Seconds -eq 10 }
+    }
+    It 'does not take a marker from another launch (another instance ID) as done' {
+        Mock Get-FsxnPostConvertMarker { 'i-0bbbbbbbbbbbbbbbb' }
+        { Wait-FsxnPostConvert -InstanceId $iid -TimeoutSec 30 -PollSec 10 } | Should -Throw '*post-convert did not finish in 30 s*'
+        Should -Invoke Start-Sleep -Times 3 -Exactly
+    }
+    It 'fails closed when post-convert never finishes' {
+        Mock Get-FsxnPostConvertMarker { $null }
+        { Wait-FsxnPostConvert -InstanceId $iid -TimeoutSec 60 -PollSec 10 } | Should -Throw '*post-convert did not finish in 60 s*'
+        Should -Invoke Start-Sleep -Times 6 -Exactly
+    }
+    Context 'Invoke-FsxnIdentity' {
+        BeforeEach {
+            function global:Get-IscsiConnection { }
+            Mock Get-IscsiConnection { @() }
+            Mock Assert-FsxnPlanTarget {}
+            Mock Get-FsxnInitiatorIqn { 'iqn.1991-05.com.microsoft:drill-0a' }
+            $script:plan = @{ schema = 2; mode = 'drill'; instanceId = 'i-0aaaaaaaaaaaaaaaa'
+                iqn = 'iqn.1991-05.com.microsoft:drill-0a'; targets = @('10.0.1.10'); disks = @(@{ serial = 'abc' }) }
+        }
+        It 'waits for post-convert before any iSCSI work' {
+            Mock Wait-FsxnPostConvert { throw 'post-convert did not finish in 900 s' }
+            { Invoke-FsxnIdentity -PlanB64 (ConvertTo-B64 $plan) } | Should -Throw '*post-convert did not finish*'
+            Should -Invoke Wait-FsxnPostConvert -Times 1 -Exactly -ParameterFilter { $InstanceId -eq 'i-0aaaaaaaaaaaaaaaa' }
+            Should -Invoke Get-IscsiConnection -Times 0 -Exactly
+            Should -Invoke Get-FsxnInitiatorIqn -Times 0 -Exactly
+        }
+        It 'takes the bound from the plan, 900 s when the plan has none' {
+            Mock Wait-FsxnPostConvert { throw 'stop here' }
+            { Invoke-FsxnIdentity -PlanB64 (ConvertTo-B64 $plan) } | Should -Throw 'stop here'
+            Should -Invoke Wait-FsxnPostConvert -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 900 }
+            $plan.postConvertWaitSeconds = 300
+            { Invoke-FsxnIdentity -PlanB64 (ConvertTo-B64 $plan) } | Should -Throw 'stop here'
+            Should -Invoke Wait-FsxnPostConvert -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 300 }
+        }
+    }
+}
