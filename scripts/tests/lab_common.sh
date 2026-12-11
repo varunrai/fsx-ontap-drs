@@ -24,6 +24,7 @@ case "${@: -1}" in
   sources) one='{"APP01":"i-0123456789abcdef0"}'; printf '%s' "${FAKE_TF_SOURCES:-$one}" ;;
   fsx_file_system_ids) fs='{"primary":"fs-0aaaaaaaaaaaaaaaa"}'; printf '%s' "${FAKE_TF_FSX_IDS:-$fs}" ;;
   fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;
+  lock_max_hours) [[ -n "${FAKE_TF_LOCK_MAX_HOURS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_LOCK_MAX_HOURS" ;;
   *) exit 1 ;;
 esac
 STUB

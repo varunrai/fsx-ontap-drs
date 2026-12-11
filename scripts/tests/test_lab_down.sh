@@ -324,6 +324,19 @@ reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")
 reset "$(jq -c '.snap_locks=["2099-01-01T00:00:00Z"]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
 [[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'longer than' "$T/out" \
   && ok "lock beyond lock_max_hours: rc 3 even with --wait-locks" || bad "beyond cap (rc=$RC)"
+# #268: a drill that passes during the wait extends its restore point's lock to now + lock_max_hours; that lock ends
+# after lab-down's start + lock_max_hours but within lock_max_hours of the check that sees it, so it is waited out.
+NOW=$(date -u +%s); L1="$(date -u -d "@$((NOW + 3500))" +%Y-%m-%dT%H:%M:%S+00:00)"
+L2="$(date -u -d "@$((NOW + 3603))" +%Y-%m-%dT%H:%M:%S+00:00)"
+reset "$(jq -c --arg a "$L1" --arg b "$L2" --arg p "$PAST" '.snap_locks=[$a,$a,$b,$p]' <<<"$FULL")"
+EXTRA_ENV="FAKE_TF_LOCK_MAX_HOURS=1 LAB_DOWN_LOCK_SLEEP=5" run lab-down.sh --yes --wait-locks
+[[ $RC -eq 0 ]] && ! grep -q 'longer than' "$T/out" && grep -q "waiting: a lab snapshot is locked until ${L2%+00:00}Z" "$T/out" \
+  && grep -q '^terraform .*destroy' "$LOG" && ok "lock extended during the wait, within lock_max_hours of now: waited out (#268)" \
+  || bad "extended lock during the wait (rc=$RC)"
+NOW=$(date -u +%s); L3="$(date -u -d "@$((NOW + 3700))" +%Y-%m-%dT%H:%M:%S+00:00)"
+reset "$(jq -c --arg a "$L3" '.snap_locks=[$a]' <<<"$FULL")"; EXTRA_ENV="FAKE_TF_LOCK_MAX_HOURS=1" run lab-down.sh --yes --wait-locks
+[[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'longer than lock_max_hours (1 h)' "$T/out" \
+  && ok "lock beyond now + lock_max_hours at the first check: rc 3, nothing changed" || bad "first-check cap (rc=$RC)"
 reset "$(jq -c '.snap_locks=["garbage"]' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && ok "unreadable lock: rc 3, nothing deleted" || bad "unreadable lock (rc=$RC)"
 reset "$(jq -c '.ontap_fail=["/storage/volumes"]' <<<"$FULL")"; run lab-down.sh --yes
