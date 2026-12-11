@@ -15,6 +15,8 @@
 #>
 
 $script:FsxnDrRoot = 'C:\ProgramData\FsxnDr'
+# The DRS replication agent; its post-convert step runs on every launched instance (#244).
+$script:FsxnAgentRoot = 'C:\Program Files (x86)\AWS Replication Agent'
 
 # ---------------------------------------------------------------- logging
 function Write-FsxnLog {
@@ -425,11 +427,52 @@ function Start-FsxnDiskReport {
     catch { Write-FsxnLog "disk report not scheduled: $_" 'WARN' }
 }
 
+function Test-FsxnReplicationAgent { Test-Path -LiteralPath $script:FsxnAgentRoot }
+
+function Get-FsxnPostConvertMarker {
+    # DRS's post-convert step writes this file when it has finished on a launched instance, with that instance's
+    # ID (lab run 11): about 40 s after boot on a FAST launch; on an OPTIMAL launch only after its own restart,
+    # about 10 minutes after the first boot. The source itself has no such file.
+    $f = Join-Path $script:FsxnAgentRoot 'post_launch_scripts_ran'
+    if (Test-Path -LiteralPath $f) { return ([string](Get-Content -LiteralPath $f -Raw)).Trim() }
+    return $null
+}
+
+function Wait-FsxnPostConvert {
+    # #244: DRS's post-convert step resets the network adapter and restarts Windows a few minutes after an OPTIMAL
+    # launch boots (L-42), which cut the attach off. Wait until it has finished on this instance; its restart
+    # usually ends this command first, and the Automation runs the identity step once more after the reboot.
+    # A marker with another instance's ID (copied from an earlier launch) does not count. Fails closed at the bound.
+    param([Parameter(Mandatory)][string]$InstanceId, [int]$TimeoutSec = 900, [int]$PollSec = 10)
+    if (-not (Test-FsxnReplicationAgent)) {
+        Write-FsxnLog 'post-convert: no DRS replication agent on this instance; nothing to wait for'
+        return 'no-agent'
+    }
+    $waited = 0
+    while ($true) {
+        $marker = Get-FsxnPostConvertMarker
+        if ($marker -eq $InstanceId) {
+            Write-FsxnLog "post-convert: complete on $InstanceId (waited $waited s)"
+            return 'complete'
+        }
+        if ($waited -ge $TimeoutSec) { throw "post-convert did not finish in $TimeoutSec s (marker: '$marker')" }
+        if ($waited % 60 -eq 0) {
+            $svc = (Get-Service AwsReplicationPostConvertService -ErrorAction SilentlyContinue).Status
+            Write-FsxnLog "post-convert: not finished on $InstanceId yet (service: $svc, marker: '$marker'), waited $waited of $TimeoutSec s"
+        }
+        Start-Sleep -Seconds $PollSec
+        $waited += $PollSec
+    }
+}
+
 function Invoke-FsxnIdentity {
     # Runs while the instance is still in the isolated SG (no iSCSI egress).
     param([Parameter(Mandatory)][string]$PlanB64)
     $plan = ConvertFrom-FsxnPlan -PlanB64 $PlanB64
     Assert-FsxnPlanTarget -Plan $plan
+    # #244: nothing touches iSCSI until DRS's post-convert step has finished (its restart would cut the attach off).
+    $bound = if ($plan.postConvertWaitSeconds) { [int]$plan.postConvertWaitSeconds } else { 900 }
+    Wait-FsxnPostConvert -InstanceId $plan.instanceId -TimeoutSec $bound | Out-Null
     $current = Get-FsxnInitiatorIqn
     # Get-IscsiSession reports IsConnected=False for live MPIO sessions; connections are reliable (L-13).
     $connected = @(Get-IscsiConnection -ErrorAction SilentlyContinue)

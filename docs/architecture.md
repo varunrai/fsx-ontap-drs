@@ -76,7 +76,7 @@ WaitForSsmOnline
 Prepare        Lambda prepare         mode and plan; drill: clones, recovery: fence and IQN rotation
 Unpack         script                 splits Prepare's response into mode, hostname, plan
 BranchOnMode   noop -> Finalize
-GuestIdentity  guest, Phase=identity  unique IQN, no persistent targets, drill: DNS registration off
+GuestIdentity  guest, Phase=identity  waits for DRS post-convert; unique IQN, no persistent targets, drill: DNS off
 OpenNetwork    Lambda open_network    drill: isolated + drill-iSCSI SG; recovery: production SG
 GuestLogin     guest, Phase=login     persistent logins with the new IQN, MPIO check
 VerifySessions Lambda verify_sessions only the assigned IQN logged in, else re-isolate and fail
@@ -84,6 +84,14 @@ GuestAttach    guest, Phase=attach    disks online, letters restored, services r
 Finalize       Lambda finalize        containment check and SNS notification
 on failure     NotifyFailure (re-isolates drills) -> FailExecution (DRS marks the action failed)
 ```
+
+GuestIdentity first waits until DRS's post-convert step has finished on the instance
+([#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)). That step runs on every launch. On a FAST launch it is
+done about 40 seconds after boot. On an OPTIMAL launch it resets the network adapter and restarts Windows a few minutes
+after boot, and finishes about 10 minutes after the first boot. It is finished when
+`C:\Program Files (x86)\AWS Replication Agent\post_launch_scripts_ran` holds the instance's own ID. The wait is bounded
+by the plan's `postConvertWaitSeconds` (900) and fails closed. Post-convert's restart usually cuts the step off, so
+GuestIdentity has `maxAttempts: 2`: it runs once more after the reboot and finds post-convert finished.
 
 Lambda steps are `aws:invokeLambdaFunction` steps, so a function error always fails the step. Prepare's response
 comes back as one string; a short `Unpack` step ([unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py))

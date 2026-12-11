@@ -35,6 +35,16 @@ class TemplateTests(unittest.TestCase):
         allowed = re.search(r"allowedValues: \[([^\]]*)\]", block).group(1)
         self.assertEqual({v.strip() for v in allowed.split(",")}, {"default", *logic.SELECTIONS})
 
+    def test_guest_identity_runs_again_after_a_post_convert_restart(self):
+        """#244: an OPTIMAL launch's post-convert restart can cut GuestIdentity off; the step then runs once more
+        (the phase is re-runnable) and still fails closed."""
+        identity = dict(steps())["GuestIdentity"]
+        self.assertRegex(identity, r"\n    maxAttempts: 2\n")
+        self.assertIn("onFailure: step:NotifyFailure", identity)
+        for n, b in steps():
+            if n != "GuestIdentity":
+                self.assertNotIn("maxAttempts", b, n)
+
     def test_lambda_steps_use_invoke_lambda_function(self):
         lam = {n for n, b in steps() if "aws:invokeLambdaFunction" in b}
         self.assertEqual(lam, {"Prepare", "OpenNetwork", "VerifySessions", "Finalize", "NotifyFailure"})

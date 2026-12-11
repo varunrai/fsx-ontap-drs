@@ -92,6 +92,8 @@ mainSteps:
   - name: GuestIdentity
     action: aws:runCommand
     timeoutSeconds: 1200  # may reboot once (kernel initiator reset, L-17)
+    # #244: an OPTIMAL launch's post-convert restart can cut this phase off; it is re-runnable, so run it once more.
+    maxAttempts: 2
     onFailure: step:NotifyFailure
     inputs:
       DocumentName: '${guest_document}'

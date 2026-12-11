@@ -9,6 +9,9 @@ from .logic import DRILL, NOOP, FailClosed
 
 from .config import normalize_host  # noqa: F401
 
+# #244: the longest the guest waits for DRS's post-convert step before any iSCSI work (OPTIMAL: about 10 minutes).
+POST_CONVERT_WAIT_SECONDS = 900
+
 
 class OrchestratorBase:
     """Dependencies plus the helpers every workflow uses. Workflows are mixins on top of it."""
@@ -124,6 +127,9 @@ class OrchestratorBase:
             # #153: the source logs in from its FsxnBootLogin startup task, so the guest logs in without
             # persistence and, on a recovery, points the task at the new instance.
             "bootLogin": bool(rec.get("bootLogin")),
+            # #244: the guest waits at most this long for DRS's post-convert step (an OPTIMAL launch finishes it
+            # about 10 minutes after the first boot) before any iSCSI work.
+            "postConvertWaitSeconds": POST_CONVERT_WAIT_SECONDS,
         }
         plan.update(extra or {})
         return plan
