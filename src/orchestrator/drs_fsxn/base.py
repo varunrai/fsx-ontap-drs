@@ -115,6 +115,16 @@ class OrchestratorBase:
             return luns
         raise FailClosed(f"no production LUNs mapped to {list(iqns)}")
 
+    def _igroups_mapping(self, luns):
+        """#278: every igroup that maps any of these LUNs, found from the LUNs themselves (by uuid). _prod_luns finds
+        the LUNs through the igroups that hold the host's IQN, so it never sees a second igroup that maps the same LUN
+        to another initiator; the checks before a restore or an IQN rotation read this list instead."""
+        names = set()
+        for lun in luns:
+            for lun_map in self.ontap.lun_maps(self.cfg.svm, **{"lun.uuid": lun["uuid"]}):
+                names.add((lun_map.get("igroup") or {}).get("name"))
+        return sorted(names - {None})
+
     def _plan(self, ctx, mode, iqn, disks, extra=None):
         rec = ctx["rec"]
         plan = {

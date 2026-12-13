@@ -853,8 +853,9 @@ class RestorePointsMixin:
         return max(times) if times else None
 
     def _assert_only_host_initiators(self, host, iqn, luns):
-        """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN)."""
-        for igroup in sorted({lun.get("igroup") for lun in luns} - {None}):
+        """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN). #278: the
+        igroups are read from the LUN maps, so one that maps a LUN without the host's IQN is checked too."""
+        for igroup in self._igroups_mapping(luns):
             extra = self._igroup_members(igroup) - {iqn}
             if extra:
                 raise FailClosed(f"restore of {host} refused: igroup {igroup} also holds {sorted(extra)}; another "

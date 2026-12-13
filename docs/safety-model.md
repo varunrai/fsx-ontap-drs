@@ -69,14 +69,15 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
 - **Restoring LUNs from a snapshot** (`restore_luns`, [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) is
   operator-started only (`scripts/restore-lun.sh`); nothing calls it automatically. Before any write it refuses
   unless `confirmHostname` names the host, the host's instance is `stopped`, the snapshot is on every volume (for
-  several volumes: taken by the consistency group, which holds all of them), every igroup that holds the host's IQN
-  holds nothing else, and no machine other than the stopped host holds a session as that IQN. While the host has an
+  several volumes: taken by the consistency group, which holds all of them), every igroup that maps the host's LUNs
+  holds the host's IQN and nothing else, and no machine other than the stopped host holds a session as that IQN. While the host has an
   anomaly, the snapshot must also have been taken before `anomaly.since` by ONTAP's `create_time`
   ([#274](https://github.com/varunrai/fsx-ontap-drs/issues/274)): without `snapshot` the restore uses the newest
   verified point (`lastVerifiedGood`, then `verifiedHistory`) that is older and on every volume, and a named snapshot
-  that is not older is refused. `allowAfterAnomaly` lifts this for an operator who checked the snapshot. The LUNs are found
-  through the igroups that hold the host's IQN, so a second igroup that maps the same LUN to another initiator is not
-  seen: one host per IQN and per LUN is a prerequisite ([onboarding](./onboarding.md#prerequisites)). It then takes the
+  that is not older is refused. `allowAfterAnomaly` lifts this for an operator who checked the snapshot. The igroups are read
+  from the LUN maps of each LUN, so a second igroup that maps a LUN to another initiator also refuses the restore, as
+  it refuses a recovery before anything is changed ([#278](https://github.com/varunrai/fsx-ontap-drs/issues/278)).
+  It then takes the
   LUNs offline, keeps the current state as an unlocked `pre_restore_<epoch>` snapshot (read back on every volume
   before any overwrite), restores each LUN with single-file SnapRestore, which keeps every newer snapshot, and brings
   it online; volume SnapRestore is never used. A failure leaves the remaining LUNs offline. It never starts the host.
