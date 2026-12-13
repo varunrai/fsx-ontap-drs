@@ -273,6 +273,8 @@ def main(argv):
         ris = st.get("recovery_instances", [])
         if q == "length(items)":
             out(str(len(ris)))
+        elif q and "isDrill" in q:  # #321: drs-test.sh terminate asks whether it is a drill; "ri_drill": false = recovery
+            out(f"{'True' if st.get('ri_drill', True) else 'False'}\ts-0bbbbbbbbbbbbbbbb")
         elif opt(a, "--output") == "json":
             out(ris)
         else:

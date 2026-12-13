@@ -6,7 +6,8 @@
 #   drs-test.sh inspect [instance]         iSCSI sessions on the SVM + drill resources
 #   drs-test.sh verify <instance>          guest view: IQN, sessions, MPIO paths, disks, marker files, guest log
 #   drs-test.sh prod-check                 source still healthy: sessions, write+read marker
-#   drs-test.sh terminate <instance>       terminate recovery instance and wait for teardown
+#   drs-test.sh terminate <instance>       terminate a drill instance and wait for teardown (an instance from a real
+#                                          recovery needs CONFIRM=yes)
 #   drs-test.sh settings '<json>'          update host record settings, e.g. '{"allowFenceStop":true}'
 #   drs-test.sh --backend NAME <command>   the file system (registry name, #125) for inspect and settings; also
 #                                          DRS_FSXN_BACKEND. Needed when the deployment serves several file systems.
@@ -118,6 +119,19 @@ case "${1:-}" in
     " ;;
   terminate)
     [[ -n "${2:-}" ]] || die "instance id required"
+    require_instance_id "$2"
+    # #321: a drill instance is terminated as asked; an instance from a real recovery may be serving production, so
+    # it needs CONFIRM=yes like the recovery itself. Anything else (not a DRS recovery instance, lookup failed) stops.
+    kind="$(aws drs describe-recovery-instances --filters "recoveryInstanceIDs=$2" \
+      --query 'items[0].[isDrill,sourceServerID]' --output text)" || die "could not look up recovery instance $2"
+    read -r is_drill src_server <<<"$kind"
+    case "$is_drill" in
+      True) ;;
+      False)
+        [[ "${CONFIRM:-}" == "yes" ]] || die "$2 is from a real recovery of source server $src_server, not a drill," \
+          "and may be serving production; set CONFIRM=yes to terminate it" ;;
+      *) die "$2 is not a DRS recovery instance (nothing terminated)" ;;
+    esac
     aws drs terminate-recovery-instances --recovery-instance-ids "$2" >/dev/null
     log "terminating $2; waiting for teardown via EventBridge"
     for i in $(seq 1 40); do
