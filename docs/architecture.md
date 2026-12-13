@@ -82,7 +82,7 @@ GuestLogin     guest, Phase=login     persistent logins with the new IQN, MPIO c
 VerifySessions Lambda verify_sessions only the assigned IQN logged in, else re-isolate and fail
 GuestAttach    guest, Phase=attach    disks online, letters restored, services restarted
 Finalize       Lambda finalize        containment check and SNS notification
-on failure     NotifyFailure (re-isolates drills) -> FailExecution (DRS marks the action failed)
+on failure     NotifyFailure (re-isolates drills, and recoveries with a wrong or uncheckable IQN) -> FailExecution
 ```
 
 GuestIdentity first waits until DRS's post-convert step has finished on the instance
