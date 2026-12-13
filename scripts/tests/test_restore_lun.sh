@@ -46,4 +46,9 @@ grep -qi 'not listed' "$T/out" && ok "plan warns that LUNs it does not list (a d
 reset "$(jq -c '.restore_error="restore of APP01 refused: its instance is running, not stopped"' <<<"$FULL")"
 run restore-lun.sh --hostname APP01 --yes
 [[ $RC -eq 1 && $(invokes) -eq 1 ]] && grep -q 'not stopped' "$T/out" && ok "Lambda refusal: rc 1, no restore call, reason shown" || bad "refusal (rc=$RC)"
+# #281: a profile whose default output is text must not turn the refusal into a success
+reset "$(jq -c '.restore_error="restore of APP01 refused: its instance is running, not stopped" | .default_output="text"' <<<"$FULL")"
+run restore-lun.sh --hostname APP01 --yes
+[[ $RC -eq 1 && $(invokes) -eq 1 ]] && grep -q 'not stopped' "$T/out" && grep -q '^lambda invoke.*--output json' "$LOG" \
+  && ok "text default output: the Lambda error still fails (rc 1)" || bad "text default output (rc=$RC)"
 exit $fail
