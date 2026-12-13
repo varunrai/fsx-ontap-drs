@@ -1,7 +1,7 @@
 """Deterministic masking of identifiers in a status dict (stdlib only).
 
 The hosted status page is served without authentication, so every string in the
-status is scrubbed: IPs, IQNs, EC2/EBS/SG/subnet/FSx/DRS ids, account ids, ARNs and
+status is scrubbed: IPs, IQNs, EC2/EBS/SG/subnet/VPC/ENI/AMI/FSx/SVM/DRS ids, account ids, ARNs and
 SSM execution UUIDs. Masks are HMAC-SHA256 derived from a caller-supplied key, so the
 same input always masks the same way (the page matches ids/IPs across fields) while an
 outsider cannot reverse or confirm a guess without the key.
@@ -26,7 +26,8 @@ _PATTERN = re.compile(
     r"|(?P<fsxid>\bFsxId(?P<fsxhex>[0-9a-f]+))"
     # Real AWS forms only (8 or 17 hex), and the prefix must start a token, so hostnames
     # like sql-fs-01 or web-s-1a are not mistaken for ids.
-    r"|(?P<id>(?<![\w-])(?:i|vol|sg|subnet|fs|s|drsjob|lt)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b)"
+    # #324: also FSx volume and SVM ids, EBS snapshots, network interfaces, VPCs and AMIs.
+    r"|(?P<id>(?<![\w-])(?:i|vol|sg|subnet|fs|fsvol|svm|snap|eni|vpc|ami|s|drsjob|lt)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b)"
     r"|(?P<ip>\b\d{1,3}(?:\.\d{1,3}){3}\b)"
     r"|(?P<acct>\b\d{12}\b)"
 )

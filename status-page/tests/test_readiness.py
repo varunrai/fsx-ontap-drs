@@ -448,6 +448,28 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(check(res, cid)["status"], "pending", cid)
         self.assertEqual(res["progress"]["step"], 2)
 
+    def test_hosted_page_hides_free_text(self):  # #324
+        hosted = {**CFG, "hideFreeText": True}
+        secret = "ONTAP said: svm_prod volume vol_secret_data"
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(20, "FAILED", reason=secret)]
+        c = check(run(inp, hosted), "lastDrill")
+        self.assertEqual(c["status"], "crit")
+        self.assertNotIn("svm_prod", c["text"])
+        self.assertIn("not shown on the hosted page", c["text"])
+        self.assertIn(secret, check(run(inp), "lastDrill")["text"])  # the local page still shows it
+        inp = ready_inputs()
+        inp["progress"] = progress("failed", 1, pf="fail")
+        inp["progress"]["error"] = f"Lambda returned FunctionError: {secret}"
+        self.assertNotIn("svm_prod", run(inp, hosted)["progress"]["error"])
+        self.assertIn("svm_prod", run(inp)["progress"]["error"])
+        inp = ready_inputs()
+        inp["backupTests"] = {"app01_data": backup_test(1, "fail", secret)}
+        c = check(run(inp, hosted), "backup")
+        self.assertEqual(c["status"], "warn")
+        self.assertNotIn("svm_prod", c["text"])
+        self.assertIn("fail", c["text"])
+
     def test_progress_failed(self):
         inp = ready_inputs()
         inp["progress"] = progress("failed", 1, pf="fail")

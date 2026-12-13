@@ -351,6 +351,7 @@ class LambdaEntryTest(unittest.TestCase):
                          ("subnet-0aaaaaaaaaaaaaaaa", "prof", "doc-pl"))
         self.assertEqual((cfg["drillMaxAgeDays"], cfg["progressStaleHours"]), (14, 1))
         self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (4, 1, 7))
+        self.assertIs(cfg["hideFreeText"], True)  # #324: the hosted page never serves free text
         self.assertIsInstance(seen["readiness"], lh.collector.ReadinessFetcher)
         self.assertEqual(seen["readiness"]._ttl, 60)
 

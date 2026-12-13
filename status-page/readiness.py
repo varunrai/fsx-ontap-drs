@@ -267,11 +267,17 @@ def _server_entry(job, sid):
     return next((x for x in job.get("participatingServers") or [] if sid and x.get("sourceServerID") == sid), None)
 
 
-def drill_outcome(job, sid, now):
+# #324: free text from DRS, onboard.sh or the backup test can carry ONTAP messages, names and paths that the hosted
+# page's redaction cannot recognise; with cfg["hideFreeText"] (hosted page) it is replaced by where to look.
+HIDDEN = "not shown on the hosted page; see the operator's logs"
+
+
+def drill_outcome(job, sid, now, hide_free_text=False):
     """One DRS drill job for this source server -> (kind, detail, phase):
     kind: running (job open), waiting (job closed at launch, post-launch action not finished), stalled (the action
     never started), failed (detail = the reason), ok. DRS closes the job (COMPLETED, launch LAUNCHED) when the instance
-    is launched; the post-launch run has no status until DRS starts it, so a missing status is NOT a failure."""
+    is launched; the post-launch run has no status until DRS starts it, so a missing status is NOT a failure.
+    hide_free_text (#324): DRS's failureReason is replaced by where to look."""
     srv = _server_entry(job, sid) or {}
     launch = srv.get("launchStatus")
     status = srv.get("launchActionsStatus") or {}
@@ -283,6 +289,8 @@ def drill_outcome(job, sid, now):
         name = (bad.get("action") or {}).get("name") or ACTION_NAME
         why = bad.get("failureReason") or ("DRS gave no reason: check the AttachLuns automation execution, the "
                                            "guest log group and the SNS alert")
+        if hide_free_text and bad.get("failureReason"):
+            why = f"DRS's reason is {HIDDEN} (the DRS job log of {job.get('jobID')})"
         return "failed", f"post-launch action '{name}' failed: {why}", None
     if job.get("status") in ("STARTED", "PENDING"):
         phase = ("DRS is converting the replicated disk" if launch == "PENDING" else
@@ -348,7 +356,7 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
                                            "(no drill in the DRS job history)", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
-    kind, detail, phase = drill_outcome(last, sid, now)
+    kind, detail, phase = drill_outcome(last, sid, now, hide_free_text=bool(cfg.get("hideFreeText")))
     if kind == "failed":
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed: {detail}", fix["drill"])
     if kind == "stalled":
@@ -461,7 +469,8 @@ def _backup(volumes, tests, cfg, now, fix):
         if at is None:
             problems.append(f"{vol}: unreadable record")
         elif t.get("result") != "pass":
-            problems.append(f"{vol}: last test failed ({t.get('reason') or t.get('result')})")
+            reason = None if cfg.get("hideFreeText") else t.get("reason")  # #324: the script's free text
+            problems.append(f"{vol}: last test failed ({reason or t.get('result')})")
         elif (now - at).total_seconds() > max_days * 86400:
             problems.append(f"{vol}: last test {_age((now - at).total_seconds())} ago (limit {max_days:g} d)")
         else:
@@ -577,4 +586,6 @@ def evaluate(inp, cfg, now):
     if prog:
         progress = {k: prog.get(k) for k in ("status", "step", "stepName", "startedAt", "updatedAt", "error")}
         progress["stale"] = stale
+        if cfg.get("hideFreeText") and progress.get("error"):  # #324: onboard.sh's die text (up to 300 characters)
+            progress["error"] = f"onboard.sh failed; the message is {HIDDEN} (the onboard.sh output)"
     return {"state": state, "checks": checks, "progress": progress}
