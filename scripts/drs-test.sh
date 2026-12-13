@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test driver for the tests in docs/validation/evidence.md.
-#   drs-test.sh drill                      start a drill, wait for launch + post-launch action
-#   drs-test.sh recovery                   start a REAL recovery (requires CONFIRM=yes)
+#   drs-test.sh drill                      start a drill, wait for launch + post-launch action; prints the instance,
+#                                          and exits non-zero if the job, the launch or a post-launch action fails
+#   drs-test.sh recovery                   start a REAL recovery (requires CONFIRM=yes); exits like drill
 #   drs-test.sh inspect [instance]         iSCSI sessions on the SVM + drill resources
 #   drs-test.sh verify <instance>          guest view: IQN, sessions, MPIO paths, disks, marker files, guest log
 #   drs-test.sh prod-check                 source still healthy: sessions, write+read marker
@@ -34,34 +35,49 @@ if [[ -z "$BACKEND" && -z "${DRS_FSXN_HOST:-}" ]]; then
 fi
 
 # start_launch <--is-drill|--no-is-drill>: start the launch, wait for the job and the post-launch actions,
-# print the recovery instance id.
+# print the recovery instance id. #282: exits non-zero unless the job completed, an instance launched and every
+# post-launch run succeeded; a failure after the launch names the instance, which is left for you to inspect.
 start_launch() {
-  local sid job iid status i runs_query
+  local sid job iid status launch i runs_query runs="" done=false filter
   runs_query='items[0].participatingServers[0].launchActionsStatus.runs[]'
   runs_query+='.{action:action.name,status:status,failure:failureReason}'
   sid="$(source_server_id "$HOST")"
+  [[ -n "$sid" ]] || die "no DRS source server for $HOST"
   job="$(aws drs start-recovery $1 --source-servers "sourceServerID=$sid" --query job.jobID --output text)"
+  filter="{\"jobIDs\":[\"$job\"]}"
   log "job $job started ($1)"
-  for i in $(seq 1 120); do
-    status="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" --query 'items[0].status' --output text)"
+  for i in $(seq 1 "${DRS_TEST_JOB_POLLS:-120}"); do
+    status="$(aws drs describe-jobs --filters "$filter" --query 'items[0].status' --output text)"
     [[ "$status" == "COMPLETED" ]] && break
     sleep 20
   done
+  [[ "$status" == "COMPLETED" ]] || die "job $job is still $status after the wait; check it in the DRS console"
+  launch="$(aws drs describe-jobs --filters "$filter" \
+    --query 'items[0].participatingServers[0].launchStatus' --output text)"
   # participatingServers carries no instance ID; LAUNCH_END in the job log does.
   iid="$(aws drs describe-job-log-items --job-id "$job" \
     --query "items[?event=='LAUNCH_END'] | [0].eventData.targetInstanceID" --output text)"
+  [[ "$launch" == "LAUNCHED" && "$iid" =~ ^i-[0-9a-f]+$ ]] \
+    || die "job $job completed without a launched instance (launch $launch, instance ${iid:-none})"
   log "job $job $status, recovery instance $iid"
   log "waiting for post-launch actions"
-  for i in $(seq 1 120); do
-    local runs
-    runs="$(aws drs describe-jobs --filters "{\"jobIDs\":[\"$job\"]}" --query "$runs_query" --output json)"
+  for i in $(seq 1 "${DRS_TEST_RUN_POLLS:-120}"); do
+    runs="$(aws drs describe-jobs --filters "$filter" --query "$runs_query" --output json)"
     # done when there is at least one run and none is still in progress
     if ! jq -e 'map(select(.status=="IN_PROGRESS" or .status==null)) | length > 0' <<<"$runs" >/dev/null \
       && jq -e 'length > 0' <<<"$runs" >/dev/null; then
-      jq . <<<"$runs" >&2; break
+      jq . <<<"$runs" >&2; done=true; break
     fi
     sleep 30
   done
+  $done || die "the post-launch actions of $iid did not finish in time; the instance is left running for you"
+  if ! jq -e 'all(.status == "SUCCEEDED")' <<<"$runs" >/dev/null; then
+    local why
+    why="$(jq -r 'map(select(.status != "SUCCEEDED") | "\(.action): \(.status) \(.failure // "")") | join("; ")' \
+      <<<"$runs")"
+    die "post-launch action failed on $iid: $why; the instance is left as it is; inspect it, then terminate it" \
+      "with: $0 terminate $iid"
+  fi
   echo "$iid"
 }
 
