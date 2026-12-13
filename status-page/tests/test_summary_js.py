@@ -26,6 +26,12 @@ class StateLineTest(unittest.TestCase):
         self.assertEqual(got["tone"], "ok")
         self.assertIn("3 of 3 hosts ready", got["text"])
 
+    def test_a_failed_read_never_says_nothing_needs_attention(self):  # #286
+        got = run("S.stateLine({hosts:[%s], errors:['ontap: timed out']})" % HOST)
+        self.assertEqual(got["tone"], "warn")
+        self.assertNotIn("nothing needs attention", got["text"])
+        self.assertIn("some data could not be read", got["text"])
+
     def test_no_hosts_does_not_throw(self):
         got = run("S.stateLine({hosts:[]})")
         self.assertEqual(got["tone"], "warn")

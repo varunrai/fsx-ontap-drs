@@ -39,7 +39,7 @@
     if (ui.data) render(ui.data);
   }
 
-  const STATE_LABEL = { protected: "protected", drill: "drill active", recovered: "failed over", failback: "failback", unprotected: "unprotected" };
+  const STATE_LABEL = { protected: "protected", drill: "drill active", recovered: "failed over", failback: "failback", unprotected: "unprotected", unknown: "state unknown" };
   const STEP_LABEL = {
     Trigger: "Trigger + reboot", WaitForSsmOnline: "SSM online", Prepare: "Prepare", GuestIdentity: "Set IQN",
     OpenNetwork: "Open SG", GuestLogin: "iSCSI login", VerifySessions: "Verify sessions", GuestAttach: "Attach disks",

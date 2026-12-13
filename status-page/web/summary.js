@@ -16,10 +16,13 @@
     if (!hosts.length) return { tone: "warn", text: "No protected hosts yet." };
     const ready = hosts.filter(isReady).length, needs = hosts.filter(needsAttention).length;
     const busy = hosts.filter((h) => !isReady(h) && !isCritical(h) && h.health !== "warn" && ["syncing", "onboarding", "drilling"].includes(h.readiness?.state)).length;
+    // #286: while a read failed the page cannot say that nothing needs attention
+    const partial = ((d && d.errors) || []).length > 0;
     const tone = hosts.some(isCritical) ? "crit"
-      : hosts.some((h) => h.health === "warn" || (h.readiness && !["ready", "failed-over", "syncing", "drilling"].includes(h.readiness.state))) ? "warn" : "ok";
+      : partial || hosts.some((h) => h.health === "warn" || (h.readiness && !["ready", "failed-over", "syncing", "drilling"].includes(h.readiness.state))) ? "warn" : "ok";
     const text = `${ready} of ${hosts.length} host${hosts.length === 1 ? "" : "s"} ready`
-      + (needs ? `, ${needs} need${needs === 1 ? "s" : ""} attention` : busy ? "" : ", nothing needs attention") + (busy ? `, ${busy} still setting up` : "") + ".";
+      + (needs ? `, ${needs} need${needs === 1 ? "s" : ""} attention` : busy || partial ? "" : ", nothing needs attention") + (busy ? `, ${busy} still setting up` : "")
+      + (partial ? ", some data could not be read" : "") + ".";
     return { tone, text };
   }
 
@@ -32,7 +35,7 @@
     return out.sort((a, b) => (a.level === "crit" ? 0 : 1) - (b.level === "crit" ? 0 : 1) || a.host.localeCompare(b.host));
   }
 
-  const GROUP_LABELS = { mpio: "MPIO degraded", postlaunch: "Post-launch failed", fenced: "Old instance still running", lag: "Replication lag", clones: "Drill clones past TTL" };
+  const GROUP_LABELS = { unread: "Status not fully read", mpio: "MPIO degraded", postlaunch: "Post-launch failed", fenced: "Old instance still running", lag: "Replication lag", clones: "Drill clones past TTL" };
 
   // The bell's list: every alert with a stable id, worst first, and the same problem on several hosts folded into one group.
   // count is alerts (group members), not entries; setup hosts are neutral and not counted; seenIds is an array or undefined.

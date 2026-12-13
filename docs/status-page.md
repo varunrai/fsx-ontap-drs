@@ -216,7 +216,9 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   restore point yet: `untested`, like "Last drill". No backup restore test recorded: `n/a`, because the backup
   module is optional.
 - A check that could not be read shows `unknown` (counted as a warning) and the source appears in the partial-data
-  banner.
+  banner. A failed ONTAP, DRS, EC2 or host-record read also gives each host a warning that names it, and a DR state
+  that depends on DRS shows `unknown` rather than `unprotected` or `protected`
+  ([#286](https://github.com/varunrai/fsx-ontap-drs/issues/286)).
 - During onboarding, checks for steps that have not run yet are `pending`, not failures.
 - While a host is failed over or failing back, replication, the launch settings and the last drill describe the old
   direction, so they show `n/a`. So does the verified restore point: no drill can renew it until failback. During a failback the production subnet is accepted in the launch template.
