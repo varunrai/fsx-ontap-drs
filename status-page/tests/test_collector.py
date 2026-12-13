@@ -315,6 +315,26 @@ class BuildStatusTest(unittest.TestCase):
         self.assertNotIn("letter", src["luns"][0])
         self.assertEqual(src["luns"][0]["sizeGiB"], 50.0)
 
+    def test_a_malformed_report_is_skipped_and_named(self):  # #287: any guest can write any report
+        for bad in ({"d": [1]}, {"d": 5}, "b", {"t": 1e20, "d": []}, {"t": {"x": 1}, "d": []},
+                    {"d": [{"s": "x", "p": [{"l": "E", "b": "big"}]}]}, {"d": [{"s": 7, "p": []}]},
+                    {"d": [{"s": "x", "p": "nope"}]}, {"d": [{"s": "x", "p": [{"l": 5}]}]}):
+            raw = base_raw()
+            raw["diskReports"].append({"Name": "/drs-fsxn/disks/i-0ffffffffffffffff", "Value": json.dumps(bad)})
+            st = collector.build_status(raw, CFG, NOW)
+            self.assertEqual(len(st["hosts"]), 1, bad)
+            src = next(i for i in st["hosts"][0]["instances"] if i["role"] == "source")
+            self.assertEqual(src["luns"][0]["letter"], "D", bad)  # the good reports still apply
+            if bad != "b":  # a JSON string is no report at all (no disks), as before
+                self.assertTrue(any("disk report i-0ffffffffffffffff: unreadable" in e for e in st["errors"]), bad)
+
+    def test_parse_disk_report_reads_a_good_report(self):
+        t, by_serial = collector.parse_disk_report(json.dumps({"t": 1736506800, "d": [
+            {"s": "S1", "n": 2, "p": [{"l": "E", "lb": "LOGS", "b": 2 * 1024 ** 3, "f": 1024 ** 3}]}]}))
+        self.assertEqual(t, "2025-01-10T11:00:00+00:00")
+        self.assertEqual(by_serial["S1"], {"letter": "E", "label": "LOGS", "diskNumber": 2, "fsSizeGiB": 2.0,
+                                           "fsUsedGiB": 1.0})
+
 
 class AlertTagsTest(unittest.TestCase):
     def test_alert_kinds_refs_targets(self):

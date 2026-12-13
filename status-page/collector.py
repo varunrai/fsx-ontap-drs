@@ -471,21 +471,51 @@ def parse_drill_comment(comment):
     return dict(re.findall(r"(\w+)=(\S+)", comment))
 
 
+def _bytes(value):
+    """A byte count from a guest report: a non-negative int (not a bool); anything else is ValueError."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"not a byte count: {value!r}")
+    return value
+
+
 def parse_disk_report(text):
-    """Guest disk report (FsxnDr.ps1 Get-FsxnDiskReport) -> (time, {serial: fs info})."""
+    """Guest disk report (FsxnDr.ps1 Get-FsxnDiskReport) -> (time, {serial: fs info}).
+
+    #287: any guest with the host role can write any report, so its shape is checked: ValueError for a report that
+    is not the expected one (build_status skips it and names it in errors), never an exception from deeper down."""
     rep = _json(text)
+    disks = rep.get("d")
+    if disks is None:
+        disks = []
+    if not isinstance(disks, list) or not all(isinstance(d, dict) for d in disks):
+        raise ValueError("disk list is not a list of objects")
     by_serial = {}
-    for d in rep.get("d") or []:
-        parts = [p for p in d.get("p") or [] if p.get("l")]
-        size = sum(p.get("b") or 0 for p in parts)
-        free = sum(p.get("f") or 0 for p in parts)
-        by_serial[d.get("s")] = {
+    for d in disks:
+        raw_parts = d.get("p") or []
+        if not isinstance(raw_parts, list) or not all(isinstance(p, dict) for p in raw_parts):
+            raise ValueError("partition list is not a list of objects")
+        parts = [p for p in raw_parts if p.get("l")]
+        if not all(isinstance(p["l"], str) and isinstance(p.get("lb") or "", str) for p in parts):
+            raise ValueError("drive letter or label is not text")
+        size = sum(_bytes(p.get("b") or 0) for p in parts)
+        free = sum(_bytes(p.get("f") or 0) for p in parts)
+        serial, number = d.get("s"), d.get("n")
+        if not isinstance(serial, str) or (number is not None and (isinstance(number, bool) or not isinstance(number, int))):
+            raise ValueError("disk serial or number has the wrong type")
+        by_serial[serial] = {
             "letter": ",".join(p["l"] for p in parts) or None,
             "label": ",".join(p.get("lb") or "" for p in parts) or None,
-            "diskNumber": d.get("n"), "fsSizeGiB": _gib(size) if parts else None,
+            "diskNumber": number, "fsSizeGiB": _gib(size) if parts else None,
             "fsUsedGiB": _gib(size - free) if parts else None,
         }
-    return _iso(rep.get("t")), by_serial
+    t = rep.get("t")
+    if t is not None and (isinstance(t, bool) or not isinstance(t, (str, int, float))):
+        raise ValueError("report time has the wrong type")
+    try:
+        when = _iso(t)
+    except (OverflowError, OSError, ValueError) as e:  # an epoch out of range
+        raise ValueError(f"report time {t!r} is not a time") from e
+    return (when if isinstance(when, str) else None), by_serial
 
 
 def _gib(b):
@@ -646,7 +676,11 @@ def build_status(raw, cfg, now=None):
     # Guest disk reports (<prefix>/disks/<instance-id>): the only source of drive letters.
     reports = {}
     for p in raw.get("diskReports") or []:
-        reports[p["Name"].rsplit("/", 1)[-1]] = parse_disk_report(p.get("Value"))
+        name = str(p.get("Name") or "").rsplit("/", 1)[-1]
+        try:
+            reports[name] = parse_disk_report(p.get("Value"))
+        except ValueError as e:  # #287: one bad report is skipped, the rest of the page stays
+            errors.append(f"disk report {name}: unreadable, skipped ({e})")
     latest_fs = {}  # serial -> fs info from the newest report (prod serials move between instances)
     for t, by_serial in sorted(reports.values(), key=lambda r: r[0] or ""):
         latest_fs.update(by_serial)
