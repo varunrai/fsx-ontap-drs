@@ -85,6 +85,16 @@ class SetSecurityGroupsTests(unittest.TestCase):
         adapter(ec2=ec2)[0].set_security_groups(IID, ["sg-a"])
         self.assertEqual(ec2.modified, [{"NetworkInterfaceId": "eni-0", "Groups": ["sg-a"]}])
 
+    def test_containment_closes_every_network_interface(self):  # #276
+        ec2 = FakeEc2({"NetworkInterfaces": [
+            {"NetworkInterfaceId": "eni-1", "Attachment": {"DeviceIndex": 1}},
+            {"NetworkInterfaceId": "eni-0", "Attachment": {"DeviceIndex": 0}}]})
+        adapter(ec2=ec2)[0].set_security_groups(IID, ["sg-iso"], all_interfaces=True)
+        self.assertEqual(ec2.modified, [{"NetworkInterfaceId": "eni-1", "Groups": ["sg-iso"]},
+                                        {"NetworkInterfaceId": "eni-0", "Groups": ["sg-iso"]}])
+        with self.assertRaisesRegex(FailClosed, "no network interface"):
+            adapter(ec2=FakeEc2({"NetworkInterfaces": []}))[0].set_security_groups(IID, ["sg-iso"], all_interfaces=True)
+
     def test_missing_instance_fails_closed_with_a_reason(self):
         with self.assertRaisesRegex(FailClosed, "not found"):
             adapter(ec2=FakeEc2(None))[0].set_security_groups(IID, ["sg-a"])

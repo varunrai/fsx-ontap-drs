@@ -82,16 +82,27 @@ class AwsAdapter:
     def stop_instance(self, instance_id, force=True):
         self.ec2.stop_instances(InstanceIds=[instance_id], Force=force)
 
-    def set_security_groups(self, instance_id, group_ids):
-        """Replace the security groups of the instance's primary network interface (device index 0)."""
+    def set_security_groups(self, instance_id, group_ids, all_interfaces=False):
+        """Replace the security groups of the instance's primary network interface (device index 0), or with
+        all_interfaces of every one: containment closes them all, since the session checks count the IPs of all of
+        them (#276); opening the network stays on the primary one."""
         instance = self.instance(instance_id)
         if not instance:
             raise FailClosed(f"cannot set security groups: {instance_id} not found")
-        primary = next((interface["NetworkInterfaceId"] for interface in instance.get("NetworkInterfaces", [])
-                        if interface.get("Attachment", {}).get("DeviceIndex") == 0), None)
-        if not primary:
-            raise FailClosed(f"cannot set security groups: {instance_id} has no primary network interface")
-        self.ec2.modify_network_interface_attribute(NetworkInterfaceId=primary, Groups=list(group_ids))
+        interfaces = instance.get("NetworkInterfaces", [])
+        if all_interfaces:
+            targets = [interface["NetworkInterfaceId"] for interface in interfaces
+                       if interface.get("NetworkInterfaceId")]
+            if not targets:
+                raise FailClosed(f"cannot set security groups: {instance_id} has no network interface")
+        else:
+            primary = next((interface["NetworkInterfaceId"] for interface in interfaces
+                            if interface.get("Attachment", {}).get("DeviceIndex") == 0), None)
+            if not primary:
+                raise FailClosed(f"cannot set security groups: {instance_id} has no primary network interface")
+            targets = [primary]
+        for interface in targets:
+            self.ec2.modify_network_interface_attribute(NetworkInterfaceId=interface, Groups=list(group_ids))
 
     def tag_instance(self, instance_id, tags):
         self.ec2.create_tags(

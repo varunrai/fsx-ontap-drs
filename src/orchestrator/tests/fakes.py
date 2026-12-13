@@ -380,9 +380,15 @@ class FakeOntap:
 
     def shutdown_iscsi_session(self, svm, tpgroup, tsih):
         self.calls.append(("shutdown_session", tpgroup, tsih))
+        gone = [r for r in self.cli_sessions if (r["tpgroup"], r["tsih"]) == (tpgroup, tsih)]
         self.cli_sessions = [r for r in self.cli_sessions if (r["tpgroup"], r["tsih"]) != (tpgroup, tsih)]
         if self.relogin_after_shutdown:  # a live initiator logs straight back in (#151 T6)
             self.cli_sessions.append({"initiator_name": self.relogin_after_shutdown, "tpgroup": tpgroup, "tsih": tsih + 100})
+        # the REST view loses an initiator once its last session is shut down (#276 reads it back)
+        for row in gone:
+            iqn = row["initiator_name"]
+            if not any(r["initiator_name"] == iqn for r in self.cli_sessions):
+                self.sessions = [s for s in self.sessions if (s.get("initiator") or {}).get("name") != iqn]
 
 
 class FakeAws:
@@ -395,6 +401,7 @@ class FakeAws:
         self.ips = {}
         self.stopped = []
         self.sgs = {}
+        self.sg_all_interfaces = {}
         self.tags = {}
         self.notifications = []
         self.instances = {}
@@ -419,8 +426,9 @@ class FakeAws:
         self.stopped.append(iid)
         self.states[iid] = "stopping"
 
-    def set_security_groups(self, iid, groups):
+    def set_security_groups(self, iid, groups, all_interfaces=False):
         self.sgs[iid] = list(groups)
+        self.sg_all_interfaces[iid] = all_interfaces
 
     def tag_instance(self, iid, tags):
         self.tags.setdefault(iid, {}).update(tags)
