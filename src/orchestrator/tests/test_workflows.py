@@ -1158,6 +1158,49 @@ class DrillTests(unittest.TestCase):
             orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
         self.assertIn("containment: FAILED (RuntimeError: EC2 throttled)", aws.notifications[-1][1])
 
+    # #316: who started the attach Automation
+    ROLE_ARN = "arn:aws:sts::123456789012:assumed-role/drs-fsxn-recovery/{}"
+
+    def _started_by(self, drill, session, **params):
+        orch, ontap, aws = build(drill=drill)
+        orch.cfg.recovery_role_name = "drs-fsxn-recovery"
+        aws.executed_by["exec-1"] = self.ROLE_ARN.format(session)
+        ontap.calls.clear()
+        return orch, ontap, aws
+
+    def test_an_instance_may_start_the_attach_only_for_itself(self):
+        for drill in (True, False):
+            orch, ontap, aws = self._started_by(drill, "i-0eeeeeeeeeeeeeeee")
+            aws.states[SRC] = "stopped"
+            with self.assertRaisesRegex(FailClosed, "#316: instance i-0eeeeeeeeeeeeeeee started the attach for another"):
+                orch.prepare(DR, execution_id="exec-1")
+            self.assertEqual(ontap.calls, [], drill)
+
+    def test_an_instance_may_not_set_a_break_glass_parameter(self):
+        for kw in ({"allow_fence_stop": "true"}, {"mode_override": "recovery"}):
+            orch, ontap, aws = self._started_by(False, DR)
+            with self.assertRaisesRegex(FailClosed, "break-glass parameter"):
+                orch.prepare(DR, execution_id="exec-1", **kw)
+            self.assertEqual(ontap.calls, [], kw)
+
+    def test_an_instance_starting_its_own_attach_with_defaults_proceeds(self):
+        orch, _, aws = self._started_by(True, DR)
+        out = orch.prepare(DR, execution_id="exec-1", mode_override="auto", allow_fence_stop="default")
+        self.assertEqual(plan_of(out)["mode"], "drill")
+        self.assertTrue(any("#316: started by the instance itself" in n for n in out["notes"]))
+
+    def test_an_operator_or_the_early_trigger_is_not_limited(self):
+        orch, _, aws = self._started_by(False, DR)
+        aws.states[SRC] = "stopped"
+        aws.executed_by["exec-1"] = "arn:aws:sts::123456789012:assumed-role/Admin/someone"
+        self.assertEqual(plan_of(orch.prepare(DR, execution_id="exec-1", allow_fence_stop="true"))["mode"], "recovery")
+
+    def test_an_unreadable_starter_fails_closed(self):
+        orch, ontap, _ = self._started_by(True, DR)
+        with self.assertRaisesRegex(FailClosed, "could not read who started Automation exec-gone"):
+            orch.prepare(DR, execution_id="exec-gone")
+        self.assertEqual(ontap.calls, [])
+
     def test_unregistered_host_fails_closed(self):
         orch, _, aws = build(drill=True)
         del aws.params[HOST_PARAM]

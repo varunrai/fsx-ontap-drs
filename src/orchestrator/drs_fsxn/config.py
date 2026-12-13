@@ -30,6 +30,9 @@ class Config:
     session_recheck_seconds: int = 5
     # #150: Automation started for a DRS launch as soon as the instance runs (empty = early trigger off).
     early_trigger_document: str = ""
+    # #316: the role of DRS-launched instances; an Automation it started may attach only the instance itself, with no
+    # break-glass parameter (empty = not checked, as before)
+    recovery_role_name: str = ""
     # #180: the longest any lock this code sets or extends may last (lab: a few hours, so teardown is never blocked).
     lock_max_hours: int = 840
     # #180: a drill that passed extends its restore point's lock to this many hours (clipped to lock_max_hours).
@@ -69,6 +72,7 @@ class Config:
             fence_wait_seconds=number("FENCE_WAIT_SECONDS", 0),
             session_recheck_seconds=number("SESSION_RECHECK_SECONDS", 5),
             early_trigger_document=env.get("EARLY_TRIGGER_DOCUMENT", ""),
+            recovery_role_name=env.get("RECOVERY_ROLE_NAME", ""),
             lock_max_hours=number("LOCK_MAX_HOURS", 840),
             verified_lock_hours=number("VERIFIED_LOCK_HOURS", 840),
             verified_warn_hours=number("VERIFIED_WARN_HOURS", 48),

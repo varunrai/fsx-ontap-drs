@@ -104,7 +104,8 @@ def _actions(orch):
     return {
         "prepare": lambda e: orch.prepare(e["instanceId"], mode_override=mode(e),
                                           allow_fence_stop=e.get("allowFenceStop"),
-                                          snapshot_selection=e.get("snapshotSelection")),
+                                          snapshot_selection=e.get("snapshotSelection"),
+                                          execution_id=e.get("executionId")),
         "open_network": lambda e: orch.open_network(e["instanceId"], mode(e)),
         "verify_sessions": lambda e: orch.verify_sessions(e["instanceId"], mode(e)),
         "finalize": lambda e: orch.finalize(e["instanceId"], e.get("mode", ""), e.get("hostname", ""),

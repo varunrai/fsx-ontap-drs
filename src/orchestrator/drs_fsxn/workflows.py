@@ -48,7 +48,9 @@ class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, Rest
         super().__init__(*args, **kwargs)
         self.lab = LabTools(self.cfg, self.ontap)
 
-    def prepare(self, instance_id, mode_override="auto", allow_fence_stop=None, snapshot_selection=None):
+    def prepare(self, instance_id, mode_override="auto", allow_fence_stop=None, snapshot_selection=None,
+                execution_id=None):
+        self._assert_starter(instance_id, execution_id, mode_override, allow_fence_stop)
         mode, reason, ri = self._detect(instance_id, mode_override)
         self._note(f"mode={mode} ({reason})")
         if mode == NOOP:

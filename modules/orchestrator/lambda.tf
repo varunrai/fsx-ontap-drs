@@ -60,6 +60,8 @@ resource "aws_lambda_function" "orchestrator" {
       ENABLE_LAB_ACTIONS          = tostring(var.enable_lab_actions)
       # same name as aws_ssm_document.early_trigger (referencing it would be a cycle); empty turns #150 off
       EARLY_TRIGGER_DOCUMENT = var.enable_early_trigger ? "${var.name_prefix}-EarlyTrigger" : ""
+      # #316: an Automation this role started (a DRS-launched instance) may attach only that instance
+      RECOVERY_ROLE_NAME = "${var.name_prefix}-recovery"
     })
   }
 

@@ -153,5 +153,14 @@ cannot put `drs-fsxn:host` on an ordinary instance (verified live, [#52](https:/
 `ec2:ModifyNetworkInterfaceAttribute` cannot be limited by tag, because a recovery instance's network interface
 carries no tags (verified). It stays on all resources, and the [B-22](validation/evidence.md#b-22) rule above is enforced by code, not by IAM.
 
+The recovery role (drill and recovery instances) may start the attach Automation, which IAM cannot limit to the
+instance itself or to default parameters. `prepare` therefore reads who started the run (`ExecutedBy`): a run started
+by the recovery role must be for that same instance (the role session name is the instance ID) and must leave
+`ModeOverride` and `AllowFenceStop` at their defaults, or it fails closed before anything changes
+([#316](https://github.com/varunrai/fsx-ontap-drs/issues/316)). An operator, or the Lambda's early trigger, is not
+limited. The recovery role is also denied every read of the host records, which `AmazonSSMManagedInstanceCore` would
+otherwise allow. The `ExecutedBy` format for an instance-profile session is taken from the AWS documentation and has
+not been confirmed in the lab yet.
+
 Defense in depth that is **not yet implemented** (CHAP for production initiators, a narrower orchestrator ONTAP
 role) is listed in [SECURITY.md](../SECURITY.md).

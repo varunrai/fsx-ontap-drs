@@ -133,6 +133,11 @@ class AwsAdapter:
             if not token:
                 return params
 
+    def automation_started_by(self, execution_id):
+        """#316: the ARN of the identity that started the Automation execution (its ExecutedBy)."""
+        response = self.ssm.get_automation_execution(AutomationExecutionId=execution_id)
+        return (response.get("AutomationExecution") or {}).get("ExecutedBy") or ""
+
     def start_automation(self, document, parameters):
         """Start an SSM Automation; returns its execution id."""
         response = self.ssm.start_automation_execution(DocumentName=document, Parameters=parameters)
