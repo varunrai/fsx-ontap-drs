@@ -5,6 +5,8 @@ How it talks to ONTAP:
     connect_wait seconds (L-33: the endpoint follows FSxN's active AZ and is unreachable during a Multi-AZ failover).
     A POST, PATCH or DELETE is sent once and never retried: a change must not be applied twice (fail closed).
   - ONTAP answers a long-running POST, PATCH or DELETE with a job; post/patch/delete wait for it (_wait_job).
+  - A collection GET (get, records) follows _links.next to the last page (#280), so a session gate, fence or LUN list
+    never works from a partial page; past MAX_PAGES it fails.
   - Some operations exist only in the ONTAP CLI. They go through the CLI passthrough under /private/cli.
 
 Lab findings referenced below (docs/validation/evidence.md):
@@ -36,6 +38,7 @@ JOB_POLL_SECONDS = 2            # _wait_job: pause between job status reads
 JOB_TIMEOUT_SECONDS = 300
 QUEUE_POLL_SECONDS = 5          # purge_recovery_queue: pause between queue reads
 QUEUE_TIMEOUT_SECONDS = 300
+MAX_PAGES = 50                  # #280: a collection read follows _links.next at most this many pages, then fails
 
 
 class OntapClient:
@@ -107,12 +110,39 @@ class OntapClient:
         raise OntapError(f"ONTAP job {uuid} timed out")
 
     def get(self, path, **params):
-        return self._request("GET", path, params)
+        """A GET. For a collection, every page (#280): ONTAP returns a partial page with `_links.next` past
+        max_records or when its return_timeout runs out, and a missed page would silently drop sessions or LUNs. The
+        answer is the first page with the later pages' records appended and num_records updated."""
+        answer = self._request("GET", path, params)
+        if not isinstance(answer, dict) or "records" not in answer:
+            return answer
+        records, pages, link = list(answer.get("records") or []), 1, self._next_page(answer)
+        if not link:
+            return answer  # one page: as ONTAP sent it
+        while link:
+            if pages >= MAX_PAGES:
+                raise OntapError(f"GET {path}: more than {MAX_PAGES} pages; refusing a partial list")
+            page = self._request("GET", link)
+            records += page.get("records") or []
+            pages, link = pages + 1, self._next_page(page)
+        out = {**answer, "records": records, "num_records": len(records)}
+        out.pop("_links", None)
+        return out
+
+    @staticmethod
+    def _next_page(answer):
+        """The path (below /api) of the next page, or None. Only a path on this endpoint is followed."""
+        href = (((answer or {}).get("_links") or {}).get("next") or {}).get("href")
+        if not href:
+            return None
+        if not href.startswith("/api/"):
+            raise OntapError(f"unexpected next-page link {href!r}; refusing a partial list")
+        return href[len("/api"):]
 
     def records(self, path, **params):
-        """The `records` of a collection GET (up to 1000 unless max_records is given)."""
+        """The `records` of a collection GET, every page (#280), 1000 per page unless max_records is given."""
         params.setdefault("max_records", 1000)
-        return self._request("GET", path, params).get("records", [])
+        return self.get(path, **params).get("records", [])
 
     def post(self, path, body):
         return self._wait_job(self._request("POST", path, None, body))
