@@ -106,7 +106,7 @@ The test driver is `scripts/drs-test.sh`:
 | `scripts/drs-test.sh inspect [instance]` | iSCSI sessions on the SVM and drill resources |
 | `scripts/drs-test.sh verify <instance>` | Guest view: IQN, sessions, MPIO paths, disks, marker files, guest log |
 | `scripts/drs-test.sh prod-check` | The source is still healthy: sessions, write and read a marker |
-| `scripts/drs-test.sh terminate <instance>` | Terminate the recovery instance and wait for teardown (about 40 seconds). It does not ask: check that the id is a drill instance, not a recovered server now serving production |
+| `scripts/drs-test.sh terminate <instance>` | Terminate the drill instance and wait for teardown (about 40 seconds). An instance from a real recovery needs `CONFIRM=yes` |
 | `CONFIRM=yes scripts/drs-test.sh recovery` | Start a **real** recovery (modifies the production igroup) |
 | `scripts/drs-test.sh settings '{"allowFenceStop":true}'` | Update host-record settings |
 | `scripts/drs-test.sh --backend <name> <command>` | The file system of a host when the lab has several (`inspect`, `settings`; see `host_backends`) |

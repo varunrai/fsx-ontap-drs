@@ -306,8 +306,9 @@ This starts a drill, waits for the launch and the post-launch action, and prints
 - `scripts/drs-test.sh inspect <instance>` and `verify <instance>` show the iSCSI sessions, IQN, MPIO paths and disks.
 - `scripts/drs-test.sh prod-check` confirms the source is still healthy. It writes a marker line to
   `D:\drs-marker.txt` on the source, so use it only if that is acceptable.
-- `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the clones to be removed. It does not ask
-  for confirmation, so make sure the id is the drill instance and not a recovered server serving production.
+- `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the clones to be removed. An instance from
+  a real recovery, which may be serving production, needs `CONFIRM=yes`, and an id that is not a DRS recovery
+  instance is refused ([#321](https://github.com/varunrai/fsx-ontap-drs/issues/321)).
 
 A real recovery (`CONFIRM=yes scripts/drs-test.sh recovery`) modifies production igroups. Read the
 [safety model](./safety-model.md) first, set `allowFenceStop` if the old source may still be running (also

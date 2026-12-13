@@ -13,7 +13,13 @@ echo "$*" >>"$STUB_LOG"
 [[ "$2" == "${FAIL:-none}" ]] && { echo "An error occurred (ValidationException)" >&2; exit 254; }
 case "$1 $2" in
   "lambda invoke") printf '{"drillVolumes":[]}' >"${@: -1}"; echo '{"StatusCode":200}' ;;
-  "drs describe-recovery-instances") echo TERMINATED ;;
+  "drs describe-recovery-instances")
+    case "$*" in
+      *isDrill*) [[ "${RI_KIND:-drill}" == drill ]] && printf 'True\ts-0aaaaaaaaaaaaaaaa\n'
+                 [[ "${RI_KIND:-drill}" == recovery ]] && printf 'False\ts-0aaaaaaaaaaaaaaaa\n'
+                 [[ "${RI_KIND:-drill}" == none ]] && echo "None" ;;
+      *) echo TERMINATED ;;
+    esac ;;
 esac
 exit 0
 STUB
@@ -50,4 +56,18 @@ check "failed delete: logged with the command to run later, exit 0" \
   eval '[[ $RC -eq 0 ]] && said "could not delete the recovery-instance record $RI" \
     && said "aws drs delete-recovery-instance --recovery-instance-id $RI" && said "drill resources removed" \
     && ! said "recovery-instance record deleted"'
+# #321: an instance from a real recovery may serve production: it needs CONFIRM=yes
+run RI_KIND=recovery
+check "recovery instance without CONFIRM=yes: refused, nothing terminated" \
+  eval '[[ $RC -ne 0 ]] && said "real recovery of source server s-0aaaaaaaaaaaaaaaa" && said "CONFIRM=yes" \
+    && ! called "drs terminate-recovery-instances"'
+run RI_KIND=recovery CONFIRM=yes
+check "recovery instance with CONFIRM=yes: terminated" \
+  eval '[[ $RC -eq 0 ]] && called "drs terminate-recovery-instances"'
+run RI_KIND=none
+check "not a DRS recovery instance: refused, nothing terminated" \
+  eval '[[ $RC -ne 0 ]] && said "not a DRS recovery instance" && ! called "drs terminate-recovery-instances"'
+run FAIL=describe-recovery-instances
+check "lookup fails: refused, nothing terminated" \
+  eval '[[ $RC -ne 0 ]] && said "could not look up" && ! called "drs terminate-recovery-instances"'
 exit $fail
