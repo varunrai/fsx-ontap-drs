@@ -67,6 +67,42 @@ class ConnectionRetryTests(unittest.TestCase):
         self.assertEqual(t.sleeps, [])
 
 
+class PaginationTests(unittest.TestCase):
+    """#280: ONTAP returns a partial page with _links.next past max_records or when return_timeout runs out."""
+    NEXT = {"next": {"href": "/api/protocols/san/iscsi/sessions?start.tsih=7&max_records=1000"}}
+
+    def test_records_follow_every_page(self):
+        c = client(FakeTime(), [{"records": [1, 2], "num_records": 2, "_links": self.NEXT},
+                                {"records": [3], "num_records": 1, "_links": {"self": {"href": "/api/x"}}}])
+        self.assertEqual(c.records("/protocols/san/iscsi/sessions"), [1, 2, 3])
+        self.assertEqual(c.requests, [("GET", "/protocols/san/iscsi/sessions"),
+                                      ("GET", "/protocols/san/iscsi/sessions?start.tsih=7&max_records=1000")])
+
+    def test_get_merges_the_pages_of_a_collection(self):
+        c = client(FakeTime(), [{"records": [1], "num_records": 1, "_links": self.NEXT}, {"records": [2]}])
+        self.assertEqual(c.get("/x"), {"records": [1, 2], "num_records": 2})
+
+    def test_a_single_object_is_returned_as_it_is(self):
+        c = client(FakeTime(), [{"uuid": "u1", "_links": {"self": {"href": "/api/x/u1"}}}])
+        self.assertEqual(c.get("/x/u1"), {"uuid": "u1", "_links": {"self": {"href": "/api/x/u1"}}})
+
+    def test_endless_pages_fail_instead_of_returning_a_partial_list(self):
+        c = client(FakeTime(), [{"records": [1], "_links": self.NEXT}])  # the replay repeats the last answer
+        with self.assertRaisesRegex(OntapError, "pages; refusing a partial list"):
+            c.records("/x")
+
+    def test_a_next_link_off_the_api_is_refused(self):
+        c = client(FakeTime(), [{"records": [1], "_links": {"next": {"href": "https://elsewhere/api/x"}}}])
+        with self.assertRaisesRegex(OntapError, "unexpected next-page link"):
+            c.records("/x")
+
+    def test_a_later_page_waits_for_the_endpoint_like_the_first(self):
+        t = FakeTime()
+        c = client(t, [{"records": [1], "_links": self.NEXT}, OntapConnectionError("down"), {"records": [2]}])
+        self.assertEqual(c.records("/x"), [1, 2])
+        self.assertEqual(len(t.sleeps), 1)
+
+
 class WaitAndPurgeTests(unittest.TestCase):
     def test_job_that_never_finishes_times_out_without_real_waiting(self):
         t = FakeTime()
