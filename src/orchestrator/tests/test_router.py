@@ -176,6 +176,29 @@ class RouterTests(unittest.TestCase):
         self.assertIn("error", out["backends"]["a"])
         self.assertNotIn("error", out["backends"]["b"])
 
+    def test_backends_without_time_left_are_skipped_and_reported(self):  # #290
+        for action in ("ladder_check", "sweep"):
+            r, _, aws, _, _ = router()
+            t = [0.0]
+            r._clock, r.deadline = (lambda: t[0]), 540.0
+            real_get = r._get
+
+            def slow_get(name, real_get=real_get):
+                if name == "a":
+                    t[0] += 400  # backend a waited out an unreachable ONTAP
+                return real_get(name)
+            r._get = slow_get
+            out = getattr(r, action)()
+            self.assertNotIn("error", out["backends"]["a"], action)
+            self.assertIn("TimeoutError: not run", out["backends"]["b"]["error"], action)
+            self.assertTrue(any(f"{action} failed on backend b" in n[0] for n in aws.notifications), action)
+
+    def test_without_a_deadline_every_backend_runs(self):  # #290: tests, scripts and the default
+        r, _, _, _, _ = router()
+        self.assertIsNone(r.deadline)
+        out = r.ladder_check()
+        self.assertFalse([n for n, res in out["backends"].items() if "error" in res])
+
     def test_register_refuses_other_backend(self):
         r, _, _, _, _ = router()
         with self.assertRaisesRegex(ValueError, "registered on backend 'b'"):
