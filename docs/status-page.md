@@ -180,7 +180,7 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
 | Locked snapshots | every volume of the host has a locked snapshot newer than 2 hours | the newest one is older (the ladder has stopped) | a volume has no snapshot with a running lock: nothing to restore a damaged LUN from; or the LUNs span volumes and the record is not on `latest` (#196); or the hourly check recorded ladder drift (`ladderDrift`, #202), shown with its problems and the `onboard.sh --ladder` fix |
 | Verified restore point | `lastVerifiedGood` stays locked for more than 48 hours | its lock runs out within 48 hours: drill again | its lock ran out, or the lock time cannot be read |
 | Backup restore test | every volume's last `backup-restore-test.sh` passed within 30 days | failed, older than 30 days, unreadable, or a volume never tested | |
-| Anomaly | no anomaly on the host record | | an anomaly is set: drills and restores pick a snapshot from before it |
+| Anomaly | no anomaly on the host record | | an anomaly is set: `newestLocked` and `matchDrsPit` drills pick a snapshot from before it; for a restore, name one yourself ([lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapshot)) |
 
 - **A running drill shows as in progress.** From the moment `drs-test.sh drill` starts the DRS job, the "Last drill"
   check is `running` with the phase (DRS converting the disk, launching the instance, running the post-launch
@@ -249,7 +249,7 @@ python3 status-page/server.py --no-terraform --region <region> --function <orche
 ```
 
 `python3 status-page/server.py --help` lists the rest (`--port`, `--ttl`, `--dump`, `--param-prefix`, the
-security-group options and `--redact`).
+security-group options, the readiness limits, `--backend`, `--backends-file`, `--discover` and `--redact`).
 
 ### Local and read-only
 
@@ -298,6 +298,9 @@ Module variables (`modules/orchestrator/variables.tf`):
 | `status_readiness_ttl_seconds` | `300` | Readiness: how long the per-host launch settings are cached |
 | `status_ladder_stale_hours` | `2` | Readiness: a volume whose newest locked snapshot is older than this is a warning |
 | `status_backup_test_max_age_days` | `30` | Readiness: a backup restore test older than this is a warning |
+| `status_discovery_name_prefix` | `drs-fsxn` | Discovery: other deployments whose Lambda name starts with this ([above](#how-backends-are-defined)) |
+| `status_discovery_secret_arns` | `[]` | Discovery: the read-only ONTAP secrets of the other deployments the page may read |
+| `verified_warn_hours` | `48` | Readiness: the verified restore point's lock ends within this (shared with the sweep's alert) |
 
 `examples/lab` and `examples/existing` expose `enable_status_page`, `status_ontap_secret_arn` and
 `status_ontap_host`. The lab passes its own file system id; `examples/existing` takes `fsx_file_system_id`, which

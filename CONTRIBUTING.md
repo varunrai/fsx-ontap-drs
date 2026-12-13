@@ -10,11 +10,14 @@ reviewed strictly (see "Safety controls" below).
 3. Commit, push the branch and open a pull request to `main` that references the issue.
 4. CI must be green. After the merge, delete the branch and close the issue.
 
-## Run the tests exactly as CI does
+## Run the tests
 
-The scripts need bash >= 4.4 (macOS ships 3.2; `scripts/common.sh` stops with a clear message on older versions).
+The scripts need bash >= 4.4 (macOS ships 3.2; `scripts/common.sh` stops with a clear message on older versions),
+`jq` and LF line endings. On Windows, work in WSL with a clone made there (or `git clone -c core.autocrlf=false`):
+with `core.autocrlf=true` the shell scripts are checked out with CRLF and bash fails on them. Git Bash is not
+supported ([onboarding](docs/onboarding.md#operator-machine)).
 
-CI (`.github/workflows/ci.yml`) runs these on every pull request. Run them from the repository root.
+CI (`.github/workflows/ci.yml`) runs the equivalent of these on every pull request. Run them from the repository root.
 
 ```bash
 # Python unit tests
@@ -22,18 +25,19 @@ python3 -m unittest discover -s src/orchestrator/tests
 python3 -m unittest discover -s status-page/tests
 python3 -m unittest discover -s src/onboarding/tests
 
-# Shell: syntax check, then the hermetic tests (no AWS calls)
-bash -n scripts/*.sh scripts/tests/*.sh
+# Shell: syntax check of every script, then the hermetic tests (no AWS calls)
+for f in scripts/*.sh scripts/tests/*.sh; do bash -n "$f" || echo "syntax error: $f"; done
 (set -e; for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done)
 
-# Pester (PowerShell Core with Pester 5+)
+# Pester (Pester 5+)
 pwsh -c "Invoke-Pester src/guest/tests -CI"
 
-# Terraform: format, then init and validate the module and both examples
+# Terraform: format, then init and validate both modules and both examples; terraform test where there are tests
 terraform fmt -check -recursive
-for d in modules/orchestrator examples/lab examples/existing; do
+for d in modules/orchestrator modules/backup examples/lab examples/existing; do
   terraform -chdir=$d init -backend=false -input=false
   terraform -chdir=$d validate
+  if [ -d "$d/tests" ]; then terraform -chdir=$d test; fi   # mock providers, no AWS credentials
 done
 
 # Scrub gate
@@ -42,6 +46,12 @@ bash scripts/check-no-ids.sh
 ```
 
 Python 3.12 and Ubuntu are what CI uses. Run `terraform fmt -recursive` before committing Terraform changes.
+
+- CI's syntax step is `bash -n scripts/*.sh scripts/tests/*.sh`, which checks only the first file (`bash -n` takes
+  the others as arguments to it). Use the loop above until CI is changed.
+- The guest library runs under Windows PowerShell 5.1 on the servers. `pwsh` (PowerShell 7) behaves differently in
+  places (a lone object has no `.Count` in 5.1), so run Pester under `powershell.exe` too when you change
+  `src/guest/`.
 
 ## Never commit identifiers
 
@@ -64,10 +74,28 @@ request that touches them should say which control changed and which test covers
 ## Style
 
 - Keep changes focused; do not reformat unrelated files.
-- Orchestrator: put new code in the module for its concern (`drill.py`, `recovery.py`, `launch.py`, `onboarding.py`;
-  see [the code layout](docs/architecture.md#orchestrator-code-layout)), not back in `workflows.py`. Adapters import
+- Orchestrator: put new code in the module for its concern (`drill.py`, `recovery.py`, `launch.py`, `onboarding.py`,
+  `restore_points.py`; see [the code layout](docs/architecture.md#orchestrator-code-layout)), not back in
+  `workflows.py`. Adapters import
   boto3 lazily or duck-type its errors, because the unit tests run without it.
 - Terraform: keep the existing style, avoid renaming variables or outputs unless required (the scripts read
   output names).
 - Scripts must be idempotent where the existing ones are, and every command shown in docs must exist in
   `scripts/`.
+
+## Documentation
+
+Each fact has one home; other pages link to it rather than repeat it.
+
+| Page | Owns |
+|---|---|
+| [README.md](README.md) | What the project is, scope, status, where to start |
+| [docs/architecture.md](docs/architecture.md) | How a drill, a recovery and the restore points work; the host record; several file systems; the code layout |
+| [docs/safety-model.md](docs/safety-model.md) | The control layers, mode detection and every fail-closed rule |
+| [docs/workflow.md](docs/workflow.md) | What Terraform deploys, what each script does in which order, and the reference tables (scripts, Lambda actions, module inputs) |
+| [docs/onboarding.md](docs/onboarding.md), [docs/lab-guide.md](docs/lab-guide.md) | The operator procedures, for an existing server and for the lab |
+| [docs/status-page.md](docs/status-page.md), [status-page/README.md](status-page/README.md) | The status page for operators, and its data sources and schema |
+| [docs/validation/evidence.md](docs/validation/evidence.md) | What was tested in the lab and what it found; IDs such as `L-17` are stable and code refers to them |
+
+When a change alters behaviour, update the page that owns it in the same pull request. Do not renumber or reuse an
+evidence ID; add new ones at the end of their section. Write identifiers as placeholders (see above).

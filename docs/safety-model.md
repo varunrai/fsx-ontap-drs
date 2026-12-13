@@ -24,7 +24,7 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 | Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |
 | Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. | Anything the layers above missed |
 | Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) | Locked ONTAP snapshots on the production volumes ([ladder](./onboarding.md#ladder)). Every lock the code sets or extends is clipped to `LOCK_MAX_HOURS` (lab: 3 h). Locks are only ever extended, never shortened, and the Lambda never deletes a locked snapshot or one whose lock it cannot read. Only a host whose LUNs are in one volume has them: ONTAP cannot lock snapshots on consistency-group members ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). Drills clone a locked snapshot by default; a passed drill marks it `lastVerifiedGood`; the daily sweep alerts when that point is missing or its lock is ending. An hourly `ladder_check` freezes it when snapshot space grows suspiciously fast (anomaly), and alerts when the ladder itself is weakened, detached or stalled (`ladderDrift`, [#202](https://github.com/varunrai/fsx-ontap-drs/issues/202)). [How the ladder works](./architecture.md#locked-restore-points-the-ladder). | A corrupted or encrypted production LUN replacing every restore point; an operator or compromised credential deleting snapshots |
-| Ownership | Only the Lambda modifies ONTAP or the host record. Destructive ONTAP operations touch only `drl_*` FlexClones that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
+| Ownership | Only the Lambda modifies ONTAP or the host record. Its changes to production objects are named ones: the recovery's IQN rotation in the production igroups, the ladder's snapshot policy and locking on a host's volume (`ensure_ladder`, never shortened), and the operator-started `restore_luns`. Every other destructive ONTAP operation (teardown, sweep) touches only `drl_*` FlexClones and snapshots that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
 Also: drill clones are capped by a QoS policy so a drill cannot starve production ([G-08](validation/evidence.md#g-08)), and the DRS agent
 replicates only the boot disk and does not adopt disks attached later: `autoReplicateNewDisks` is off per source server ([G-04](validation/evidence.md#g-04), [L-36](validation/evidence.md#l-36)).
@@ -60,16 +60,18 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
     does not complete.
   - If the old source is already stopped or has no sessions, the recovery proceeds without a stop and the IQN
     rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale ([L-22](validation/evidence.md#l-22)).
-- **No locked restore point for the drill's selection** (`newestLocked`, `matchDrsPit`, `lastVerifiedGood`): the
-  drill does not start and nothing is cloned. Several volumes fail closed for these selections, with or without
+- **No locked restore point for the drill's selection** (`newestLocked`, `matchDrsPit`; for `lastVerifiedGood`: no
+  recorded point, or it is gone from a volume): the drill does not start and nothing is cloned. Several volumes fail closed for these selections, with or without
   a consistency group: ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)), so such a host has no locked restore points, and `register_source` accepts it
   only with `snapshotSelection=latest`. An `anomaly.since` that
   cannot be read, or has no time zone, fails closed.
 - **Restoring LUNs from a snapshot** (`restore_luns`, [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) is
   operator-started only (`scripts/restore-lun.sh`); nothing calls it automatically. Before any write it refuses
   unless `confirmHostname` names the host, the host's instance is `stopped`, the snapshot is on every volume (for
-  several volumes: taken by the consistency group, which holds all of them), every igroup mapping the LUNs holds
-  only the host's IQN, and no machine other than the stopped host holds a session as that IQN. It then takes the
+  several volumes: taken by the consistency group, which holds all of them), every igroup that holds the host's IQN
+  holds nothing else, and no machine other than the stopped host holds a session as that IQN. The LUNs are found
+  through the igroups that hold the host's IQN, so a second igroup that maps the same LUN to another initiator is not
+  seen: one host per IQN and per LUN is a prerequisite ([onboarding](./onboarding.md#prerequisites)). It then takes the
   LUNs offline, keeps the current state as an unlocked `pre_restore_<epoch>` snapshot (read back on every volume
   before any overwrite), restores each LUN with single-file SnapRestore, which keeps every newer snapshot, and brings
   it online; volume SnapRestore is never used. A failure leaves the remaining LUNs offline. It never starts the host.
@@ -79,9 +81,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   `anomaly = {since, volume, signal, pct}` on the host record, where `since` is the previous sample. It then extends
   the lock of the newest verified point taken before `since` by `VERIFIED_LOCK_HOURS` (capped): `lastVerifiedGood`,
   or an older entry of `verifiedHistory` when `lastVerifiedGood` is not older than `since`. Then it sends
-  `DRS-FSxN ANOMALY <host>`. While it is set, drills and the verified mark only use snapshots taken strictly before
-  `since`, and the status page shows the host as
-  drift. A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
+  `DRS-FSxN ANOMALY <host>`. While it is set, `newestLocked` and `matchDrsPit` drills and the verified mark only use
+  snapshots taken strictly before `since`, and the status page shows the host as drift. The freeze does not move
+  `lastVerifiedGood`, so it can still name a snapshot not older than `since`: a `lastVerifiedGood` drill and a
+  restore without an explicit snapshot use it as recorded. After an anomaly, name the snapshot yourself. A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
   reason, kept in `anomalyHistory`).
   - **This is the "pause" of #180.** Snapshots and backups never overwrite an older point, so nothing is copied over
     the good copy. The risk is that good points age out, and the freeze prevents that.
