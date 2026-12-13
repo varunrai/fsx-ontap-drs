@@ -11,7 +11,7 @@ Usage: $0 <instance-id> --fsx-id <fs-...> [--cg <name>] [--svm <name>] [--iqn <i
   --svm           SVM name; scopes the igroup, lun-map, consistency-group and LIF queries (default: with a backend,
                   that backend's SVM; without one, the Terraform output svm_name when available, else the
                   orchestrator's configured SVM). With several backends the Lambda refuses an SVM not the backend's
-  --iqn           host IQN (otherwise read from the instance over SSM)
+  --iqn           host IQN (otherwise read from the instance over SSM); with SSM, checked against the host's own
   --region        AWS region (otherwise REGION/AWS_REGION or Terraform outputs)
   --backend       the file system's name in the orchestrator's backend registry (#125; also DRS_FSXN_BACKEND);
                   otherwise the registry entry whose FSx id is --fsx-id
@@ -56,16 +56,17 @@ SSM_ONLINE=false
 [[ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INSTANCE" \
   --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)" == "Online" ]] && SSM_ONLINE=true
 
-MPIO=null HOSTNAME_HINT="" SESS=null
+MPIO=null HOSTNAME_HINT="" SESS=null IQN_ACTUAL=""
 if [[ "$SSM_ONLINE" == true ]]; then
   log "guest facts over SSM"
   state="$(run_ps "$INSTANCE" "\$f = (Get-WindowsFeature Multipath-IO).Installed
 if (-not \$f -or -not (Get-Command Get-MSDSMSupportedHW -ErrorAction SilentlyContinue)) { 'none'; exit }
 if (Get-MSDSMSupportedHW | ? { \$_.VendorId -eq 'MSFT2005' -and \$_.ProductId -eq 'iSCSIBusType_0x9' }) { 'claimed' } else { 'installed' }" | tr -d '\r\n ' || true)"
   [[ "$state" == "claimed" ]] && MPIO=true || { [[ -n "$state" ]] && MPIO=false; }
-  [[ -n "$IQN" ]] \
-    || IQN="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" \
-      | tr -d '\r\n ' || true)"
+  # #279: always read the host's own IQN, also with --iqn: a typed IQN of another server must fail the preflight.
+  IQN_ACTUAL="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" \
+    | tr -d '\r\n ' || true)"
+  [[ -n "$IQN" ]] || IQN="$IQN_ACTUAL"
   HOSTNAME_HINT="$(run_ps "$INSTANCE" '$env:COMPUTERNAME' | tr -d '\r\n ' || true)"
   # connections per target address (the design expects 2 to each LIF); unknown when the query fails
   sess="$(run_ps "$INSTANCE" '@(Get-IscsiConnection -ErrorAction SilentlyContinue | Group-Object TargetAddress | ForEach-Object { $_.Count }) -join ","' | tr -d '\r\n ' || true)"
@@ -123,10 +124,11 @@ fi
 
 # The facts onboarding.preflight checks; an empty value is null (unknown).
 facts="$(jq -cn --arg dt "$DEPLOY" --argjson ssm "$SSM_ONLINE" --argjson mpio "$MPIO" --arg iqn "$IQN" \
-  --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" \
+  --arg iqna "$IQN_ACTUAL" --argjson luns "$LUNS" --argjson vols "$VOLS" --arg cg "$CGN" --arg cgerr "$CGERR" \
   --argjson lifs "$LIFS" --argjson sess "$SESS" --arg drs "$DRS" '{
     fsx_deployment_type: (if $dt == "" then null else $dt end), ssm_online: $ssm, mpio_claimed: $mpio,
-    host_iqn: (if $iqn == "" then null else $iqn end), igroup_lun_count: $luns, volume_names: $vols,
+    host_iqn: (if $iqn == "" then null else $iqn end), host_iqn_actual: (if $iqna == "" then null else $iqna end),
+    igroup_lun_count: $luns, volume_names: $vols,
     consistency_group: (if $cg == "" then null else $cg end),
     consistency_group_error: (if $cgerr == "" then null else $cgerr end), lif_reachable: $lifs, iscsi_sessions: $sess,
     drs_agent_state: (if $drs == "" then null else $drs end)}')"

@@ -61,11 +61,23 @@ def evaluate(facts):
     else:
         out.append(_unknown("mpio_claimed", "MPIO state"))
 
-    iqn = f.get("host_iqn")
-    if not _is_opt(iqn, str):
+    # #279: host_iqn is the IQN onboarding will register (--iqn, or the one read from the host); host_iqn_actual is
+    # the one read from the host over SSM. A given IQN that is another server's would later fence that server.
+    iqn, actual = f.get("host_iqn"), f.get("host_iqn_actual")
+    if not _is_opt(iqn, str) or not _is_opt(actual, str):
         out.append(_bad("host_iqn", "host IQN"))
+    elif not iqn:
+        out.append(Check("host_iqn", "warn", IQN_FIX))
+    elif actual and iqn.strip().lower() != actual.strip().lower():
+        out.append(Check("host_iqn", "fail", f"--iqn {iqn} is not this host's IQN: the host reports {actual}. "
+                                             "Registering another server's IQN would let a recovery of this host "
+                                             "fence that server; pass the host's own IQN"))
+    elif actual:
+        out.append(Check("host_iqn", "pass", f"{iqn} (read from the host)"))
     else:
-        out.append(Check("host_iqn", "pass", iqn) if iqn else Check("host_iqn", "warn", IQN_FIX))
+        out.append(Check("host_iqn", "warn", f"{iqn} could not be compared with the host's own IQN (not readable "
+                                             "over SSM); check it on the host with "
+                                             "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress"))
 
     luns = f.get("igroup_lun_count")
     if luns is not None and (isinstance(luns, bool) or not isinstance(luns, int)):
