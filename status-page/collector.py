@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import readiness as readiness_mod
@@ -197,23 +198,54 @@ def _metrics(cli, cfg, now):
     return {r["Id"]: r.get("Values", []) for r in res.get("MetricDataResults", [])}
 
 
-def _automations(cli, doc, now):
-    """The newest 10 executions of the automation document in the last 24 h -> (executions, errors).
+# #288: a finished execution never changes, so it is read once per client and kept; the others are read again.
+FINISHED_EXECUTIONS = {"Success", "Failed", "TimedOut", "Cancelled", "CompletedWithSuccess", "CompletedWithFailure",
+                       "Rejected", "Exited"}
+MAX_EXECUTION_READS = 40  # uncached executions read per refresh; the rest follow on later refreshes
+_EXECUTIONS = weakref.WeakKeyDictionary()  # cli -> {execution id: finished execution}
+_EXECUTIONS_LOCK = threading.Lock()
 
+
+def _automations(cli, doc, now):
+    """Every execution of the automation document in the last 24 h, newest first -> (executions, errors).
+
+    #288: no cap shared by all hosts (in a drill of many hosts, or after retries, a host's failed run dropped out of
+    the newest 10, and with it its crit alert). Finished executions come from the client's cache; at most
+    MAX_EXECUTION_READS others are read per refresh, newest first, and any left over are named in errors.
     #251: one execution that cannot be read (SSM throttles) is left out and named in errors; the others stay."""
     since = (now - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     execs = cli.call("ssm", "describe-automation-executions", "--filters", json.dumps([
         {"Key": "DocumentNamePrefix", "Values": [doc]},
         {"Key": "StartTimeAfter", "Values": [since]}]))["AutomationExecutionMetadataList"]
     execs.sort(key=lambda e: e.get("ExecutionStartTime", ""), reverse=True)
-    out, failed = [], []
-    for e in execs[:10]:
+    listed = {f"{doc}|{e.get('AutomationExecutionId')}" for e in execs}
+    with _EXECUTIONS_LOCK:
+        cache = _EXECUTIONS.setdefault(cli, {})
+        for key in [k for k in cache if k.startswith(f"{doc}|") and k not in listed]:
+            del cache[key]  # older than the window
+        cached = dict(cache)
+    out, failed, left, reads = [], [], 0, 0
+    for e in execs:
+        eid = e["AutomationExecutionId"]
+        if f"{doc}|{eid}" in cached:
+            out.append(cached[f"{doc}|{eid}"])
+            continue
+        if reads >= MAX_EXECUTION_READS:
+            left += 1
+            continue
+        reads += 1
         try:
-            out.append(cli.call("ssm", "get-automation-execution", "--automation-execution-id",
-                                e["AutomationExecutionId"])["AutomationExecution"])
+            ex = cli.call("ssm", "get-automation-execution", "--automation-execution-id", eid)["AutomationExecution"]
         except Exception as err:  # noqa: BLE001 - one unread execution must not hide the others
             failed.append(err)
-    errors = [f"automations: {len(failed)} of {min(len(execs), 10)} executions unread ({failed[0]})"] if failed else []
+            continue
+        out.append(ex)
+        if ex.get("AutomationExecutionStatus") in FINISHED_EXECUTIONS:
+            with _EXECUTIONS_LOCK:
+                _EXECUTIONS.setdefault(cli, {})[f"{doc}|{eid}"] = ex
+    errors = [f"automations: {len(failed)} of {len(execs)} executions unread ({failed[0]})"] if failed else []
+    if left:
+        errors.append(f"automations: {left} older executions not read yet (read on the next refreshes)")
     return out, errors
 
 
