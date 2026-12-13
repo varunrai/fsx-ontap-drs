@@ -46,7 +46,8 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
   instance is in the module's isolated security group, read from instance metadata. It passed on real DRS drills
   and recoveries; no live test has tried to make it refuse ([F-10](docs/validation/evidence.md#f-10)).
 - **Instance metadata**: `scripts/configure-drs.sh` sets IMDSv2 (`HttpTokens: required`) in the DR launch template.
-- **The local status page** binds to `127.0.0.1` only and is read-only. The optional hosted page (off by default)
+- **The local status page** binds to `127.0.0.1` only, is read-only, and refuses requests whose `Host` is not
+  `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding). The optional hosted page (off by default)
   has **no authentication yet**: anyone with its URL can read the redacted data, so enable it only on a lab or test
   account ([docs/status-page.md](docs/status-page.md#hosted-status-page-optional-off-by-default)).
 

@@ -226,7 +226,7 @@ class ClientGoneTest(unittest.TestCase):
         try:
             with contextlib.redirect_stderr(err):
                 c = socket.create_connection(srv.server_address)
-                c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
+                c.sendall(b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % srv.server_address[1])
                 c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # RST on close
                 c.close()
                 time.sleep(1.5)
@@ -240,6 +240,53 @@ class ClientGoneTest(unittest.TestCase):
         self.assertNotIn("Traceback", out)
         self.assertNotIn("BrokenPipeError", out)
         self.assertIn("client went away", out)
+
+
+class HostCheckTest(unittest.TestCase):
+    """#323: a DNS-rebinding page must not read the topology: only Host 127.0.0.1:<port> or localhost:<port>."""
+
+    def _serve(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        class Cache:
+            def get(self):
+                return {"hosts": ["APP01"]}
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(Cache()))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def _get(self, port, host, path="/api/status", method="GET"):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest(method, path, skip_host=True)
+        if host is not None:
+            conn.putheader("Host", host)
+        conn.endheaders()
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, body
+
+    def test_a_foreign_host_is_refused(self):
+        port = self._serve()
+        for host in ("attacker.example.com", f"attacker.example.com:{port}", "127.0.0.1", "127.0.0.1:1", None):
+            status, body = self._get(port, host)
+            self.assertEqual(status, 403, host)
+            self.assertNotIn(b"APP01", body, host)
+        self.assertEqual(self._get(port, "attacker.example.com", path="/")[0], 403)
+        self.assertEqual(self._get(port, "attacker.example.com", path="/", method="HEAD")[0], 403)
+
+    def test_the_two_local_names_are_served(self):
+        port = self._serve()
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}", f"LOCALHOST:{port}"):
+            status, body = self._get(port, host)
+            self.assertEqual(status, 200, host)
+            self.assertIn(b"APP01", body, host)
+
 
 if __name__ == "__main__":
     unittest.main()
