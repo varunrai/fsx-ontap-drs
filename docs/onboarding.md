@@ -166,19 +166,21 @@ scripts/preflight.sh <instance-id> --fsx-id <fs-id> [--cg <name>] [--svm <name>]
 Read-only. Each line is `PASS`, `WARN` or `FAIL`, and the exit code is 1 if anything failed. It checks:
 
 - **Fails** when FSxN is not Multi-AZ (or its type cannot be read), MPIO is not claiming iSCSI, no LUNs are mapped
-  to the host IQN, several volumes have no consistency group, an iSCSI LIF does not answer on TCP 3260 from the
+  to the host IQN, a supplied `--iqn` differs from the IQN the server reports
+  ([#279](https://github.com/varunrai/fsx-ontap-drs/issues/279)), several volumes have no consistency group, an iSCSI LIF does not answer on TCP 3260 from the
   server, or DRS replication is `DISCONNECTED` or `STALLED`.
-- **Warns** when the instance is not online in SSM, the host IQN is unknown, the host has fewer than two sessions
+- **Warns** when the instance is not online in SSM, the host IQN is unknown or a supplied `--iqn` cannot be compared
+  with the server's (no SSM), the host has fewer than two sessions
   per LIF, or replication is not yet `CONTINUOUS`.
 
 Where the facts come from:
 - Guest facts (MPIO, IQN, LIF reachability, sessions) come over SSM.
 - ONTAP facts (LUN maps, consistency group, LIFs) come from the orchestrator Lambda's read-only `preflight_facts`
   action, so the module from step 1 must be deployed. Without `--svm` it scopes the queries to its own SVM.
-  `--iqn` and `--cg` let you supply values instead of discovering them. A supplied `--iqn` is used as given: it is
-  not compared with the IQN the server reports, so copy it from the server
-  (`(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress`).
-  `onboard.sh` passes its own `--iqn` to preflight the same way.
+  `--iqn` and `--cg` let you supply values instead of discovering them. The server's own IQN is still read over SSM,
+  and a supplied `--iqn` that differs (ignoring case) fails the preflight: registering another server's IQN would let
+  a recovery of this host fence that server. `onboard.sh` passes its own `--iqn` to preflight, so a wrong one stops
+  the onboarding before anything changes.
 - A fact that cannot be determined is a **warning**, not a failure, so a run with unknown optional facts still
   exits 0. Read the warnings: if no check passed at all, the summary says `this result is NOT a success`, but the
   exit code is still 0. If ONTAP is unreachable (for example during an FSxN failover), the reads can wait several

@@ -16,6 +16,7 @@ def healthy(**over):
         "ssm_online": True,
         "mpio_claimed": True,
         "host_iqn": "iqn.1991-05.com.microsoft:app01.example.com",
+        "host_iqn_actual": "iqn.1991-05.com.microsoft:app01.example.com",
         "igroup_lun_count": 2,
         "volume_names": ["app01_data"],
         "consistency_group": None,
@@ -194,6 +195,27 @@ class PreflightMessagesTest(unittest.TestCase):
         c = get(preflight.evaluate(healthy(mpio_claimed=False)), "mpio_claimed")
         self.assertEqual(c.status, "fail")
         self.assertIn("Enable-MSDSMAutomaticClaim -BusType iSCSI -Confirm:$false", c.detail)
+
+    def test_an_iqn_that_is_not_the_hosts_fails(self):  # #279
+        c = get(preflight.evaluate(healthy(host_iqn="iqn.1991-05.com.microsoft:app02.example.com")), "host_iqn")
+        self.assertEqual(c.status, "fail")
+        self.assertIn("app02.example.com is not this host's IQN", c.detail)
+        self.assertIn("reports iqn.1991-05.com.microsoft:app01.example.com", c.detail)
+        self.assertFalse(preflight.ok(preflight.evaluate(healthy(host_iqn="iqn.1991-05.com.microsoft:app02"))))
+
+    def test_iqn_comparison_ignores_case(self):  # #279: Windows may report another case than the one typed
+        c = get(preflight.evaluate(healthy(host_iqn="IQN.1991-05.com.microsoft:APP01.example.com")), "host_iqn")
+        self.assertEqual(c.status, "pass")
+
+    def test_a_given_iqn_that_cannot_be_compared_warns(self):  # #279: was a pass before
+        c = get(preflight.evaluate(healthy(host_iqn_actual=None, ssm_online=False)), "host_iqn")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("could not be compared", c.detail)
+
+    def test_wrong_typed_actual_iqn_warns(self):
+        c = get(preflight.evaluate(healthy(host_iqn_actual=5)), "host_iqn")
+        self.assertEqual(c.status, "warn")
+        self.assertIn("unexpected type", c.detail)
 
     def test_empty_iqn_hints_at_the_iscsi_service(self):
         c = get(preflight.evaluate(healthy(host_iqn=None)), "host_iqn")

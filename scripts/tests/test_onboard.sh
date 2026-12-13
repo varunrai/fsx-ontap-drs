@@ -94,6 +94,14 @@ reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"
 [[ $RC -ne 0 ]] && no_mutations && grep -q 'fsx_multi_az *FAIL' "$T/out" \
   && ok "preflight fail aborts (rc=$RC), no mutating calls" || bad "preflight fail (rc=$RC)"
 
+# #279: --iqn is compared with the IQN the host reports over SSM; another server's IQN stops the onboarding
+reset "$FRESH"; run onboard.sh --instance-id "$INST" --hostname APP01 --iqn iqn.1991-05.com.microsoft:app02
+[[ $RC -ne 0 ]] && no_mutations && grep -q 'host_iqn *FAIL.*app02 is not this host' "$T/out" \
+  && ok "another server's --iqn fails the preflight, no mutating calls" || bad "wrong --iqn (rc=$RC)"
+reset "$FRESH"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --iqn "$IQN"
+[[ $RC -eq 0 ]] && grep -q 'host_iqn *PASS.*read from the host' "$T/out" && grep -q 'Get-InitiatorPort' "$STATE" \
+  && ok "the host's own --iqn passes and is still read over SSM" || bad "own --iqn (rc=$RC)"
+
 # (e) fresh state: mutating calls in order preflight -> agent -> register_source -> launch template/trigger
 reset "$FRESH"; run onboard.sh "${ARGS[@]}"
 p=$(line_of '^fsx describe-file-systems'); i=$(line_of 'ssm send-command .*AwsReplicationWindowsInstaller')
