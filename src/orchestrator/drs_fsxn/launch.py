@@ -20,6 +20,7 @@ Codes used below:
 """
 
 import json
+import re
 
 from . import logic
 from .logic import DRILL, NOOP, RECOVERY, FailClosed
@@ -113,6 +114,37 @@ class LaunchMixin:
         if not sessions:
             raise FailClosed(f"{instance_id} has no iSCSI session as {expected}")
         return {"mode": mode, "sessions": len(sessions), "iqn": expected}
+
+    # arn:<partition>:sts::<account>:assumed-role/<role>/<session>; an EC2 instance profile's session is the instance id
+    _ASSUMED_ROLE = re.compile(r"arn:[^:]+:sts::\d+:assumed-role/(?P<role>[^/]+)/(?P<session>[^/]+)")
+
+    def _assert_starter(self, instance_id, execution_id, mode_override, allow_fence_stop):
+        """#316: an Automation started by a DRS-launched instance (the recovery role) attaches only that instance and
+        never with a break-glass parameter. Otherwise a compromised drill or recovery instance could start AttachLuns
+        against another recovery instance with AllowFenceStop=true and re-run a recovery.
+
+        Not checked without a configured recovery role or an execution id (a direct invocation: operators and tests).
+        Any other starter (an operator, the Lambda's early trigger) is not limited. A failed lookup fails closed.
+        """
+        role = self.cfg.recovery_role_name
+        if not role or not execution_id:
+            return
+        try:
+            started_by = self.aws.automation_started_by(execution_id)
+        except Exception as e:  # noqa: BLE001 - fail closed: the caller could not be checked
+            raise FailClosed(f"#316: could not read who started Automation {execution_id} ({type(e).__name__}: "
+                             f"{e}); nothing was changed") from e
+        m = self._ASSUMED_ROLE.fullmatch(started_by or "")
+        if not m or m["role"] != role:
+            return
+        if m["session"] != instance_id:
+            raise FailClosed(f"#316: instance {m['session']} started the attach for another instance {instance_id}; "
+                             "an instance may attach only itself. Nothing was changed")
+        if (mode_override or "auto") != "auto" or str(allow_fence_stop or "default") != "default":
+            raise FailClosed(f"#316: instance {instance_id} started its attach with a break-glass parameter "
+                             f"(ModeOverride={mode_override}, AllowFenceStop={allow_fence_stop}); only an operator may "
+                             "set them. Nothing was changed")
+        self._note(f"#316: started by the instance itself ({started_by})")
 
     def _contain_after_failure(self, instance_id):
         """Failure path: never leave a failed drill with iSCSI access; check recoveries for wrong IQNs.

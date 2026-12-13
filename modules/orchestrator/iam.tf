@@ -124,6 +124,12 @@ data "aws_iam_policy_document" "lambda" {
     resources = [aws_sns_topic.alerts.arn]
   }
   statement {
+    # #316: who started an attach Automation (ExecutedBy): an instance may attach only itself.
+    sid       = "AttachStarter"
+    actions   = ["ssm:GetAutomationExecution"]
+    resources = ["arn:${local.partition}:ssm:${local.region}:${local.account_id}:automation-execution/*"]
+  }
+  statement {
     # #150: start the EarlyTrigger Automation (definition, document and execution must all be allowed, L-27).
     sid     = "EarlyTrigger"
     actions = ["ssm:StartAutomationExecution"]
@@ -241,7 +247,8 @@ resource "aws_iam_role_policy" "recovery_disk_report" {
 }
 
 # Recovery/drill instances launched by DRS (same profile for both; DRS has one launch template).
-# They need no access to the host records or ONTAP: everything privileged runs in the Lambda.
+# They need no access to the host records or ONTAP: everything privileged runs in the Lambda. AmazonSSMManagedInstanceCore
+# allows ssm:GetParameter* on every parameter, so the host records are denied explicitly (#316, recovery_no_records).
 resource "aws_iam_role" "recovery" {
   name               = "${var.name_prefix}-recovery"
   assume_role_policy = data.aws_iam_policy_document.ec2_trust.json
@@ -290,6 +297,22 @@ resource "aws_iam_role_policy" "recovery_trigger" {
   name   = "fsxn-dr-post-launch-trigger"
   role   = aws_iam_role.recovery.id
   policy = data.aws_iam_policy_document.recovery_trigger.json
+}
+
+# #316: a compromised replica must not read the host records (IQNs, instance ids, settings) of any backend.
+data "aws_iam_policy_document" "recovery_no_records" {
+  statement {
+    sid       = "NoHostRecords"
+    effect    = "Deny"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"]
+    resources = flatten([for a in distinct(local.param_arns) : ["${a}/host", "${a}/host/*"]])
+  }
+}
+
+resource "aws_iam_role_policy" "recovery_no_records" {
+  name   = "fsxn-dr-no-host-records"
+  role   = aws_iam_role.recovery.id
+  policy = data.aws_iam_policy_document.recovery_no_records.json
 }
 
 resource "aws_iam_role_policy" "recovery_logs" {

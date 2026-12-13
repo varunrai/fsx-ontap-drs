@@ -164,10 +164,11 @@ class Router:
             return False
 
     # ------------------------------------------------------------------ one backend per action
-    def prepare(self, instance_id, mode_override="auto", allow_fence_stop=None, snapshot_selection=None):
+    def prepare(self, instance_id, mode_override="auto", allow_fence_stop=None, snapshot_selection=None,
+                execution_id=None):
         return self.for_instance(instance_id, mode_override).prepare(
             instance_id, mode_override=mode_override, allow_fence_stop=allow_fence_stop,
-            snapshot_selection=snapshot_selection)
+            snapshot_selection=snapshot_selection, execution_id=execution_id)
 
     def open_network(self, instance_id, mode_override="auto"):
         return self.for_instance(instance_id, mode_override).open_network(instance_id, mode_override)

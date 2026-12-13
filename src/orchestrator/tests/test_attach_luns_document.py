@@ -64,6 +64,10 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("onFailure: step:FailExecution", notify)
         self.assertIn("nextStep: FailExecution", notify)
 
+    def test_prepare_sends_its_execution_id(self):  # #316: the Lambda checks who started the run
+        prepare = dict(steps())["Prepare"]
+        self.assertIn('"executionId": "{{ automation:EXECUTION_ID }}"', prepare)
+
     def test_payloads_are_json_with_only_safe_substitutions(self):
         payloads = re.findall(r"^      Payload: '(.*)'$", TEMPLATE, re.M)
         self.assertEqual(len(payloads), 5)
@@ -85,7 +89,8 @@ class TemplateTests(unittest.TestCase):
     def test_prepare_payload_passes_every_option(self):
         prepare = json.loads(re.sub(r"\{\{ ([^}]+) \}\}", r"\1", re.search(r"Payload: '(.*)'", dict(steps())["Prepare"]).group(1)))
         self.assertEqual(prepare, {"action": "prepare", "instanceId": "InstanceId", "modeOverride": "ModeOverride",
-                                   "allowFenceStop": "AllowFenceStop", "snapshotSelection": "SnapshotSelection"})
+                                   "allowFenceStop": "AllowFenceStop", "snapshotSelection": "SnapshotSelection",
+                                   "executionId": "automation:EXECUTION_ID"})  # #316
 
 
 class UnpackTests(unittest.TestCase):

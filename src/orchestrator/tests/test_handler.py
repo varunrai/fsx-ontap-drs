@@ -60,6 +60,10 @@ class DispatchTests(unittest.TestCase):
         with mock.patch.object(handler, "_build", return_value=orch):
             return orch, handler.lambda_handler(event, None)
 
+    def test_prepare_passes_the_execution_id(self):  # #316
+        orch, _ = self._call({"action": "prepare", "instanceId": "i-0123456789abcdef0", "executionId": "e-1"})
+        self.assertEqual(orch.prepare.call_args.kwargs["execution_id"], "e-1")
+
     def test_unknown_action_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "unknown action 'nope'"):
             self._call({"action": "nope"})

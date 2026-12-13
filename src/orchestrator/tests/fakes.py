@@ -401,6 +401,7 @@ class FakeAws:
         self.ips = {}
         self.stopped = []
         self.sgs = {}
+        self.executed_by = {}  # #316: automation execution id -> ExecutedBy ARN
         self.sg_all_interfaces = {}
         self.tags = {}
         self.notifications = []
@@ -453,6 +454,11 @@ class FakeAws:
 
     def instance(self, iid):
         return self.instances.get(iid)
+
+    def automation_started_by(self, execution_id):
+        if execution_id not in self.executed_by:
+            raise RuntimeError(f"AutomationExecutionNotFound: {execution_id}")
+        return self.executed_by[execution_id]
 
     def start_automation(self, document, parameters):
         self.automations.append((document, parameters))

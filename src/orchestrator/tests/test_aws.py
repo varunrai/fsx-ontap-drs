@@ -63,6 +63,17 @@ class ListParamsTests(unittest.TestCase):
         self.assertFalse(ssm.calls[0]["Recursive"])
 
 
+class AutomationStarterTests(unittest.TestCase):  # #316
+    def test_reads_executed_by(self):
+        class Ssm:
+            def get_automation_execution(self, AutomationExecutionId):
+                return {"AutomationExecution": {"AutomationExecutionId": AutomationExecutionId,
+                                                "ExecutedBy": "arn:aws:sts::123456789012:assumed-role/r/i-0123456789abcdef0"}}
+        aws, _ = adapter()
+        aws.ssm = Ssm()
+        self.assertEqual(aws.automation_started_by("e-1"), "arn:aws:sts::123456789012:assumed-role/r/i-0123456789abcdef0")
+
+
 class RecoveryInstanceTests(unittest.TestCase):
     def test_not_found_waits_between_attempts_but_not_after_the_last(self):
         drs = FakeDrs()

@@ -51,7 +51,8 @@ mainSteps:
     onFailure: step:NotifyFailure
     inputs:
       FunctionName: '${function_name}'
-      Payload: '{"action": "prepare", "instanceId": "{{ InstanceId }}", "modeOverride": "{{ ModeOverride }}", "allowFenceStop": "{{ AllowFenceStop }}", "snapshotSelection": "{{ SnapshotSelection }}"}'
+      # #316: the execution id lets the Lambda check who started the run (an instance may attach only itself)
+      Payload: '{"action": "prepare", "instanceId": "{{ InstanceId }}", "modeOverride": "{{ ModeOverride }}", "allowFenceStop": "{{ AllowFenceStop }}", "snapshotSelection": "{{ SnapshotSelection }}", "executionId": "{{ automation:EXECUTION_ID }}"}'
   # invokeLambdaFunction returns the response as one string; this splits it into outputs (3.5 s).
   - name: Unpack
     action: aws:executeScript
