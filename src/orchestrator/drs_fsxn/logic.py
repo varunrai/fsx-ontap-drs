@@ -143,6 +143,13 @@ def recovery_iqn(hostname, instance_id):
     return f"iqn.1991-05.com.microsoft:{host}-{_instance_suffix(instance_id)}"
 
 
+def is_instance_iqn(iqn, instance_id):
+    """#276: True for an IQN the orchestrator assigns to this instance only (its drill or recovery IQN). Sessions
+    under such an IQN can be shut down without reaching any other machine."""
+    iqn = (iqn or "").lower()
+    return iqn.startswith("iqn.1991-05.com.microsoft:") and iqn.endswith(f"-{_instance_suffix(instance_id)}")
+
+
 def clone_lun_path(parent_lun_path, parent_volume, clone_volume):
     prefix = f"/vol/{parent_volume}/"
     if not parent_lun_path.startswith(prefix):

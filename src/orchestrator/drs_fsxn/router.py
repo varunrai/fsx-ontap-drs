@@ -181,7 +181,7 @@ class Router:
         except Exception as e:  # noqa: BLE001 - contain first, then fail closed with the cause
             groups = self.cfg.isolated_sg_ids
             if groups:
-                self.aws.set_security_groups(instance_id, groups)
+                self.aws.set_security_groups(instance_id, groups, all_interfaces=True)
             done = f"instance isolated in {groups}" if groups else "no isolated security group configured"
             raise FailClosed(f"{action} {instance_id}: routing failed ({type(e).__name__}: {e}); {done}") from e
 

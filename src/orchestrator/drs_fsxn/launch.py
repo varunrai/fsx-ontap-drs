@@ -107,8 +107,8 @@ class LaunchMixin:
         try:
             sessions = self._instance_sessions(instance_id, expected)
         except FailClosed as e:
-            self._isolate(instance_id, str(e))
-            self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN CONTAINED {instance_id}", str(e))
+            cut = self._isolate(instance_id, str(e))
+            self.aws.notify(self.cfg.sns_topic, f"DRS-FSxN CONTAINED {instance_id}", f"{e}; {cut}")
             raise
         if not sessions:
             raise FailClosed(f"{instance_id} has no iSCSI session as {expected}")
@@ -131,11 +131,9 @@ class LaunchMixin:
         try:
             mode, _, recovery_instance = self._detect(instance_id)
         except Exception as e:  # cannot classify: isolate (fail closed)
-            self._isolate(instance_id, f"mode unknown after failure: {e}")
-            return "isolated (mode unknown)"
+            return f"isolated (mode unknown); {self._isolate(instance_id, f'mode unknown after failure: {e}')}"
         if mode == DRILL:
-            self._isolate(instance_id, "drill failed")
-            return "isolated (drill)"
+            return f"isolated (drill); {self._isolate(instance_id, 'drill failed')}"
         if mode == RECOVERY:
             # A failed recovery is isolated when a session uses an IQN other than its assigned one, and also when
             # that cannot be checked (#277): an unknown host or an unreachable ONTAP must not leave it open.
@@ -143,16 +141,15 @@ class LaunchMixin:
                 host, _, _ = self._host_of(recovery_instance)
                 expected = self._expected_iqn(mode, host, instance_id)
             except Exception as e:  # noqa: BLE001 - fail closed
-                self._isolate(instance_id, f"failed recovery, host unknown ({type(e).__name__}: {e})")
-                return "isolated (host unknown, sessions not checked)"
+                cut = self._isolate(instance_id, f"failed recovery, host unknown ({type(e).__name__}: {e})")
+                return f"isolated (host unknown); {cut}"
             try:
                 self._assert_no_unexpected_sessions(instance_id, expected)
             except FailClosed as e:
-                self._isolate(instance_id, str(e))
-                return "isolated (unexpected sessions)"
+                return f"isolated (unexpected sessions); {self._isolate(instance_id, str(e))}"
             except Exception as e:  # noqa: BLE001 - fail closed
-                self._isolate(instance_id, f"failed recovery, sessions not checked ({type(e).__name__}: {e})")
-                return "isolated (sessions could not be checked)"
+                cut = self._isolate(instance_id, f"failed recovery, sessions not checked ({type(e).__name__}: {e})")
+                return f"isolated (sessions could not be checked); {cut}"
         return "no containment needed"
 
     def finalize(self, instance_id, mode, hostname, status="Success", detail=""):
@@ -176,8 +173,8 @@ class LaunchMixin:
             try:
                 self._assert_no_unexpected_sessions(instance_id, self._expected_iqn(mode, hostname, instance_id))
             except FailClosed as e:
-                self._isolate(instance_id, str(e))
-                status, detail = "Contained", f"{e}; instance re-isolated"
+                cut = self._isolate(instance_id, str(e))
+                status, detail = "Contained", f"{e}; instance re-isolated; {cut}"
 
         # 2. A drill that passed marks the snapshot it cloned as verified-good (#180), and says why when it cannot.
         outcome = {}

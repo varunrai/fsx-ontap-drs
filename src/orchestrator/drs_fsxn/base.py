@@ -97,9 +97,54 @@ class OrchestratorBase:
         self._instance_sessions(instance_id, expected_iqn)
 
     def _isolate(self, instance_id, reason):
-        if self.cfg.isolated_sg_ids:
-            self.aws.set_security_groups(instance_id, self.cfg.isolated_sg_ids)
-        self._note(f"CONTAINED {instance_id}: {reason}")
+        """Contain an instance: the isolated security groups on every network interface, then cut its live iSCSI
+        sessions (#276), which a security group change alone leaves up (tracked connections are not interrupted).
+
+        Raises FailClosed when no isolated security group is configured: nothing would be contained. Returns what was
+        done to the sessions, for the caller's notification."""
+        if not self.cfg.isolated_sg_ids:
+            raise FailClosed(f"cannot contain {instance_id} ({reason}): no isolated security group is configured")
+        self.aws.set_security_groups(instance_id, self.cfg.isolated_sg_ids, all_interfaces=True)
+        cut = self._cut_sessions(instance_id)
+        self._note(f"CONTAINED {instance_id}: {reason}; {cut}")
+        return cut
+
+    def _cut_sessions(self, instance_id):
+        """#276: end the instance's iSCSI sessions on ONTAP. The isolated security groups are already on, so the
+        instance cannot log back in.
+
+        Sessions under the instance's own drill or recovery IQN are shut down. A session from its IPs under any other
+        IQN (a G-01 violation, such as the production IQN) is not: a shutdown by IQN would also end the real owner's
+        sessions. The instance is stopped instead, as it is when its sessions are still there after the shutdown.
+        Never raises: what could not be done is in the returned text."""
+        svm = self.cfg.svm
+        try:
+            ips = self.aws.instance_private_ips(instance_id)
+            live = logic.sessions_from_ips(self.ontap.iscsi_sessions(svm), ips)
+            if not live:
+                return "no iSCSI sessions"
+            iqns = sorted({(s.get("initiator") or {}).get("name") or "" for s in live})
+            own = [iqn for iqn in iqns if logic.is_instance_iqn(iqn, instance_id)]
+            shut = 0
+            for iqn in own:
+                for row in self.ontap.iscsi_cli_sessions(svm, iqn):
+                    self.ontap.shutdown_iscsi_session(svm, row["tpgroup"], row["tsih"])
+                    shut += 1
+            if own:
+                self.sleep(self.cfg.session_recheck_seconds)
+            left = logic.sessions_from_ips(self.ontap.iscsi_sessions(svm), ips)
+        except Exception as e:  # noqa: BLE001 - the security groups are on; say what is not done
+            return f"iSCSI sessions not cut ({type(e).__name__}: {e}): check them on ONTAP"
+        done = f"{shut} iSCSI session(s) shut down"
+        if not left:
+            return done
+        names = sorted({(s.get("initiator") or {}).get("name") for s in left})
+        try:
+            self.aws.stop_instance(instance_id, force=True)
+        except Exception as e:  # noqa: BLE001
+            return (f"{done}; {len(left)} session(s) as {names} remain and the instance could not be stopped "
+                    f"({type(e).__name__}: {e}): stop it")
+        return f"{done}; {len(left)} session(s) as {names} remain, so the instance is being stopped"
 
     def _prod_luns(self, *iqns):
         # Union over all IQNs: a retry after a partial multi-igroup rotation has LUNs under both.

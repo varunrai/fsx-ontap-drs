@@ -1005,6 +1005,66 @@ class DrillTests(unittest.TestCase):
         self.assertEqual(aws.sgs[DR], ["sg-iso"])
         self.assertIn("isolated (drill)", aws.notifications[-1][1])
 
+    # #276: a security group change leaves tracked connections up, so containment also ends the sessions
+    @staticmethod
+    def _logged_in(ontap, iqn, ip="10.0.2.50", tsihs=(1, 2)):
+        ontap.sessions.append({"initiator": {"name": iqn}, "connections": [{"initiator_address": {"address": ip}}]})
+        ontap.cli_sessions += [{"initiator_name": iqn, "tpgroup": f"lif{t}", "tsih": t} for t in tsihs]
+
+    def test_containment_shuts_down_the_drill_iqn_sessions(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        self._logged_in(ontap, logic.drill_iqn(DR))
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual([c for c in ontap.calls if c[0] == "shutdown_session"],
+                         [("shutdown_session", "lif1", 1), ("shutdown_session", "lif2", 2)])
+        self.assertEqual(ontap.sessions, [])
+        self.assertTrue(aws.sg_all_interfaces[DR])
+        self.assertEqual(aws.stopped, [])
+        self.assertIn("isolated (drill); 2 iSCSI session(s) shut down", aws.notifications[-1][1])
+
+    def test_containment_never_shuts_down_a_foreign_iqn_and_stops_the_instance_instead(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        self._logged_in(ontap, PROD_IQN)  # G-01: the drill logged in as production
+        self._logged_in(ontap, PROD_IQN, ip="10.0.1.20", tsihs=(7,))  # the real production server
+        with self.assertRaisesRegex(FailClosed, "G-01"):
+            orch.verify_sessions(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] in ("shutdown_session", "cli_sessions")])
+        self.assertEqual(aws.stopped, [DR])
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("instance is being stopped", aws.notifications[-1][1])
+
+    def test_containment_stops_an_instance_whose_sessions_come_back(self):
+        orch, ontap, aws = build(drill=True)
+        orch.prepare(DR)
+        orch.open_network(DR)
+        self._logged_in(ontap, logic.drill_iqn(DR), tsihs=(1,))
+        ontap.relogin_after_shutdown = logic.drill_iqn(DR)
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.stopped, [DR])
+        self.assertIn("remain, so the instance is being stopped", aws.notifications[-1][1])
+
+    def test_containment_says_when_it_cannot_reach_ontap(self):
+        orch, ontap, aws = build(drill=True)
+
+        def unreachable(svm):
+            raise OntapConnectionError("ONTAP endpoint not reachable")
+        ontap.iscsi_sessions = unreachable
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("iSCSI sessions not cut (OntapConnectionError", aws.notifications[-1][1])
+
+    def test_containment_without_an_isolated_group_fails_closed_and_says_so(self):
+        orch, _, aws = build(drill=True)
+        orch.cfg.isolated_sg_ids = []
+        with self.assertRaisesRegex(FailClosed, "no isolated security group"):
+            orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertNotIn(DR, aws.sgs)
+        self.assertIn("containment: FAILED", aws.notifications[-1][1])
+
     def test_contain_isolates_when_drs_lookup_raises(self):
         # M-1: deliberate fail-safe; if DRS cannot be queried the instance is treated as possibly ours.
         orch, _, aws = build(drill=True)
@@ -1056,7 +1116,7 @@ class DrillTests(unittest.TestCase):
     def test_a_containment_failure_is_still_notified_then_raised(self):  # #277
         orch, _, aws = build(drill=True)
 
-        def ec2_down(iid, groups):
+        def ec2_down(iid, groups, all_interfaces=False):
             raise RuntimeError("EC2 throttled")
         aws.set_security_groups = ec2_down
         with self.assertRaisesRegex(FailClosed, "containment of .* failed: EC2 throttled"):

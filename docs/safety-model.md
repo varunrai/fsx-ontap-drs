@@ -22,7 +22,7 @@ IDs such as [G-01](validation/evidence.md#g-01), [L-17](validation/evidence.md#l
 | Identity | Unique IQN per instance: `...:drill-<id>` (drill igroup only) or `...:<host>-<id>` (recovery) | The same IQN on source and replica ([G-03](validation/evidence.md#g-03)) |
 | ONTAP fence | Recovery **rotates** the production igroup initiator: add the new IQN, force-remove the old one | The old source returning after a partition ([G-23](validation/evidence.md#g-23)), live sessions from the old source ([G-02](validation/evidence.md#g-02)) |
 | Decision | Mode comes from two DRS signals, re-derived at every privileged step (see below) | Wrong mode ([G-05](validation/evidence.md#g-05)) |
-| Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. | Anything the layers above missed |
+| Gate and containment | `verify_sessions` after login (before any disk work) and a `finalize` re-check. An unexpected IQN re-isolates the instance and fails the action. Every failed drill is re-isolated. Re-isolation puts the isolated security groups on every network interface and ends the instance's iSCSI sessions on ONTAP, because a security group change leaves open connections up ([#276](https://github.com/varunrai/fsx-ontap-drs/issues/276)). | Anything the layers above missed |
 | Restore points ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)) | Locked ONTAP snapshots on the production volumes ([ladder](./onboarding.md#ladder)). Every lock the code sets or extends is clipped to `LOCK_MAX_HOURS` (lab: 3 h). Locks are only ever extended, never shortened, and the Lambda never deletes a locked snapshot or one whose lock it cannot read. Only a host whose LUNs are in one volume has them: ONTAP cannot lock snapshots on consistency-group members ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). Drills clone a locked snapshot by default; a passed drill marks it `lastVerifiedGood`; the daily sweep alerts when that point is missing or its lock is ending. An hourly `ladder_check` freezes it when snapshot space grows suspiciously fast (anomaly), and alerts when the ladder itself is weakened, detached or stalled (`ladderDrift`, [#202](https://github.com/varunrai/fsx-ontap-drs/issues/202)). [How the ladder works](./architecture.md#locked-restore-points-the-ladder). | A corrupted or encrypted production LUN replacing every restore point; an operator or compromised credential deleting snapshots |
 | Ownership | Only the Lambda modifies ONTAP or the host record. Its changes to production objects are named ones: the recovery's IQN rotation in the production igroups, the ladder's snapshot policy and locking on a host's volume (`ensure_ladder`, never shortened), and the operator-started `restore_luns`. Every other destructive ONTAP operation (teardown, sweep) touches only `drl_*` FlexClones and snapshots that carry the marker comment. | Teardown touching production ([G-14](validation/evidence.md#g-14)) |
 
@@ -115,6 +115,14 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   its assigned one, and also when that cannot be checked: its host or host record cannot be read, or ONTAP cannot
   be reached ([#277](https://github.com/varunrai/fsx-ontap-drs/issues/277)). If the containment itself fails, the
   notification still goes out and says so, and the action fails.
+- **Re-isolation ends the live sessions too** ([#276](https://github.com/varunrai/fsx-ontap-drs/issues/276)). The
+  iSCSI rules reference security groups, so their connections are tracked, and EC2 does not interrupt a tracked
+  connection when the groups change. After the swap, which covers every network interface, the Lambda shuts down the
+  sessions of the instance's own drill or recovery IQN on ONTAP; the new groups keep it from logging back in. It never
+  shuts down sessions of another IQN (a G-01 violation, such as the production IQN), because that would also end the
+  real owner's sessions: the instance is force-stopped instead, as it is when its sessions are still there after the
+  shutdown. When ONTAP cannot be reached the notification says the sessions were not cut. No isolated security group
+  configured is an error, not a silent "CONTAINED".
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
   treated as possibly ours and isolated, because isolation is the fail-safe direction. A production instance
