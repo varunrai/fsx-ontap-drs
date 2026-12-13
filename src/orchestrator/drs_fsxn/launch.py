@@ -137,23 +137,40 @@ class LaunchMixin:
             self._isolate(instance_id, "drill failed")
             return "isolated (drill)"
         if mode == RECOVERY:
-            # A failed recovery is isolated only when a session uses an IQN other than its assigned one.
-            host, _, _ = self._host_of(recovery_instance)
+            # A failed recovery is isolated when a session uses an IQN other than its assigned one, and also when
+            # that cannot be checked (#277): an unknown host or an unreachable ONTAP must not leave it open.
             try:
-                self._assert_no_unexpected_sessions(instance_id, self._expected_iqn(mode, host, instance_id))
+                host, _, _ = self._host_of(recovery_instance)
+                expected = self._expected_iqn(mode, host, instance_id)
+            except Exception as e:  # noqa: BLE001 - fail closed
+                self._isolate(instance_id, f"failed recovery, host unknown ({type(e).__name__}: {e})")
+                return "isolated (host unknown, sessions not checked)"
+            try:
+                self._assert_no_unexpected_sessions(instance_id, expected)
             except FailClosed as e:
                 self._isolate(instance_id, str(e))
                 return "isolated (unexpected sessions)"
+            except Exception as e:  # noqa: BLE001 - fail closed
+                self._isolate(instance_id, f"failed recovery, sessions not checked ({type(e).__name__}: {e})")
+                return "isolated (sessions could not be checked)"
         return "no containment needed"
 
     def finalize(self, instance_id, mode, hostname, status="Success", detail=""):
         """Last step of every run, also after a failure: containment, the verified-good mark, one notification.
 
-        Raises FailClosed when the instance had to be contained after a run that reported success.
+        Raises FailClosed when the instance had to be contained after a run that reported success, and when the
+        containment after a failure failed (after the notification, which says so).
         """
-        # 1. Containment.
+        # 1. Containment. #277: when containment itself fails, the notification still goes out, saying so.
+        contain_error = None
         if status != "Success":
-            detail = f"{detail}; containment: {self._contain_after_failure(instance_id)}"
+            try:
+                contained = self._contain_after_failure(instance_id)
+            except Exception as e:  # noqa: BLE001 - reported below, then raised
+                contain_error = e
+                contained = (f"FAILED ({type(e).__name__}: {e}); check the instance's security groups and iSCSI "
+                             "sessions by hand")
+            detail = f"{detail}; containment: {contained}"
         elif mode in (DRILL, RECOVERY):
             # Any session with an unexpected IQN re-isolates the instance (G-01).
             try:
@@ -172,6 +189,8 @@ class LaunchMixin:
         self.aws.notify(self.cfg.sns_topic, subject, json.dumps(
             {"instanceId": instance_id, "mode": mode, "host": hostname, "status": status, "detail": detail,
              **outcome}))
+        if contain_error is not None:
+            raise FailClosed(f"containment of {instance_id} failed: {contain_error}") from contain_error
         if status == "Contained":
             raise FailClosed(detail)
         return {"status": status}

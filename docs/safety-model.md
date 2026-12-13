@@ -111,6 +111,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   or is gone. It never repairs, freezes or blocks anything: existing locks are untouched. A failed read leaves
   `ladderDrift` as it was (no false clear).
 - **`verify_sessions` sees an IQN other than the assigned one:** the instance is re-isolated and the action fails.
+- **After a failure** a drill is always re-isolated. A recovery is re-isolated when a session uses an IQN other than
+  its assigned one, and also when that cannot be checked: its host or host record cannot be read, or ONTAP cannot
+  be reached ([#277](https://github.com/varunrai/fsx-ontap-drs/issues/277)). If the containment itself fails, the
+  notification still goes out and says so, and the action fails.
 - **A failure only ever isolates DRS recovery instances.** Calls for a source or production instance are rejected
   ([B-22](validation/evidence.md#b-22)). One deliberate exception: if the DRS lookup itself fails (throttling, an outage), the instance is
   treated as possibly ours and isolated, because isolation is the fail-safe direction. A production instance

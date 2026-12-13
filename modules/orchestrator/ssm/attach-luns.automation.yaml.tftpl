@@ -154,7 +154,7 @@ mainSteps:
       Payload: '{{ Unpack.FinalizePayload }}'
   - name: NotifyFailure
     action: aws:invokeLambdaFunction
-    timeoutSeconds: 120
+    timeoutSeconds: 300  # #277: above the ONTAP client's 150 s wait for an unreachable endpoint
     onFailure: step:FailExecution
     nextStep: FailExecution
     inputs:

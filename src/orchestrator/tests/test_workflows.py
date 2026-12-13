@@ -1016,6 +1016,53 @@ class DrillTests(unittest.TestCase):
         orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
         self.assertEqual(aws.sgs[DR], ["sg-iso"])
 
+    def test_failed_recovery_with_only_its_own_sessions_stays_open(self):
+        orch, ontap, aws = build(drill=False)
+        ontap.sessions = [{"initiator": {"name": logic.recovery_iqn("APP01", DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertNotIn(DR, aws.sgs)
+        self.assertIn("no containment needed", aws.notifications[-1][1])
+
+    def test_failed_recovery_with_a_foreign_iqn_session_is_isolated(self):
+        orch, ontap, aws = build(drill=False)
+        ontap.sessions = [{"initiator": {"name": PROD_IQN},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("isolated (unexpected sessions)", aws.notifications[-1][1])
+
+    def test_failed_recovery_is_isolated_when_ontap_is_unreachable(self):  # #277
+        orch, ontap, aws = build(drill=False)
+
+        def unreachable(svm):
+            raise OntapConnectionError("ONTAP endpoint not reachable after 150 s")
+        ontap.iscsi_sessions = unreachable
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertEqual(aws.sgs[DR], ["sg-iso"])
+        self.assertIn("isolated (sessions could not be checked)", aws.notifications[-1][1])
+
+    def test_failed_recovery_is_isolated_when_its_host_is_unknown(self):  # #277
+        for break_it in ("record", "hint"):
+            orch, _, aws = build(drill=False)
+            if break_it == "record":
+                del aws.params[HOST_PARAM]
+            else:
+                aws.sources["s-1"]["sourceProperties"]["identificationHints"].pop("hostname")
+            orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+            self.assertEqual(aws.sgs[DR], ["sg-iso"], break_it)
+            self.assertIn("isolated (host unknown", aws.notifications[-1][1])
+
+    def test_a_containment_failure_is_still_notified_then_raised(self):  # #277
+        orch, _, aws = build(drill=True)
+
+        def ec2_down(iid, groups):
+            raise RuntimeError("EC2 throttled")
+        aws.set_security_groups = ec2_down
+        with self.assertRaisesRegex(FailClosed, "containment of .* failed: EC2 throttled"):
+            orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertIn("containment: FAILED (RuntimeError: EC2 throttled)", aws.notifications[-1][1])
+
     def test_unregistered_host_fails_closed(self):
         orch, _, aws = build(drill=True)
         del aws.params[HOST_PARAM]
