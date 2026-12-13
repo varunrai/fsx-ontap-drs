@@ -519,6 +519,41 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(FailClosed, "no locked restore point"):
             orch.prepare(DR)
 
+    def _last_verified(self, **rec):
+        orch, ontap, aws = build(drill=True, rec_extra={"snapshotSelection": "lastVerifiedGood",
+                                                        "lastVerifiedGood": {"snapshot": LOCKED}, **rec})
+        return orch, ontap, aws
+
+    def _no_clone(self, ontap):
+        self.assertFalse([c for c in ontap.calls if c[0] in ("create_flexclone", "create_igroup", "create_snapshot")])
+
+    def test_last_verified_good_with_an_expired_lock_fails_closed(self):  # #275
+        orch, ontap, _ = self._last_verified()
+        orch.sleep(2 * 86400)  # LOCK_UNTIL is one day after the test clock
+        with self.assertRaisesRegex(FailClosed, "not locked on app01_data"):
+            orch.prepare(DR)
+        self._no_clone(ontap)
+
+    def test_last_verified_good_never_locked_fails_closed(self):  # #275
+        orch, ontap, _ = self._last_verified()
+        for snaps in ontap.snaps.values():
+            for snap in snaps:
+                snap.pop("snaplock_expiry_time", None)
+        with self.assertRaisesRegex(FailClosed, "not locked"):
+            orch.prepare(DR)
+        self._no_clone(ontap)
+
+    def test_last_verified_good_from_the_anomaly_on_fails_closed(self):  # #275
+        for since in ("2026-11-14T00:30:00Z", "2026-11-14T01:00:00Z"):  # LOCKED was taken at 01:00
+            orch, ontap, _ = self._last_verified(anomaly={"since": since})
+            with self.assertRaisesRegex(FailClosed, "not taken before the anomaly"):
+                orch.prepare(DR)
+            self._no_clone(ontap)
+
+    def test_last_verified_good_older_than_the_anomaly_is_drilled(self):  # #275
+        orch, ontap, _ = self._last_verified(anomaly={"since": "2026-11-14T02:00:00Z"})
+        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], LOCKED)
+
     def test_anomaly_since_caps_selection(self):
         orch, ontap, _ = build(drill=True, rec_extra={"anomaly": {"since": "2026-11-14T02:30:00Z"}})
         ontap.add_snapshot("app01_data", "drsfsxn_hourly.later", "2026-11-14T03:00:00Z", lock=LOCK_UNTIL)
