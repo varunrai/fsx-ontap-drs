@@ -494,7 +494,12 @@ def main(argv):
             r = {}
         with open(a[-1], "w") as f:
             json.dump(r, f)
-        out({"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200})
+        meta = {"StatusCode": 200, "FunctionError": "Unhandled"} if failing else {"StatusCode": 200}
+        # #281: without --output the CLI uses the profile's format; "default_output" stands in for the profile
+        if (opt(a, "--output") or st.get("default_output", "json")) == "text":
+            out("\t".join(str(v) for v in meta.values()))
+        else:
+            out(meta)
     elif (svc, op) == ("backup", "list-backup-jobs"):
         state = opt(a, "--by-state")
         if "backup_job_lists" in st:  # #253: the running jobs end after this many lists

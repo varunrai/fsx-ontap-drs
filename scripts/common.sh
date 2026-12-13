@@ -9,6 +9,9 @@ set -euo pipefail
 # AWS CLI v2 pages long output (less) when attached to a terminal, which would leave a script waiting for a
 # keypress (#102: onboard.sh stopped at the DRS agent step). Never page; overrides cli_pager in the CLI config.
 export AWS_PAGER=""
+# #281: the scripts parse JSON from calls that name no --output; a profile with output = text, table or yaml must not
+# change what they read (a Lambda FunctionError was read as success). Overrides the output setting of the profile.
+export AWS_DEFAULT_OUTPUT=json
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
@@ -134,7 +137,7 @@ require_region() {
 invoke_lambda() {
   local out; out="$(mktemp)"
   local meta
-  meta="$(aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+  meta="$(aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out --output json \
     --cli-read-timeout 600 --payload "$1" "$out")" || { rm -f "$out"; die "aws lambda invoke $FN failed"; }
   if jq -e '.FunctionError' <<<"$meta" >/dev/null; then
     # The Lambda's own message goes into die's text too, so a caller that keeps the error shows the reason (#222).
