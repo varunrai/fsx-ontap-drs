@@ -626,9 +626,10 @@ class RestorePointsMixin:
         except FailClosed:
             return None
 
-    def _freeze_candidates(self, record, since):
+    def _freeze_candidates(self, record, since, skipped="not frozen"):
         """Verified points the freeze may keep, newest first: lastVerifiedGood, then verifiedHistory. A point not
-        older than `since` may hold damage and is skipped (#222); one without a readable createTime is kept."""
+        older than `since` may hold damage and is skipped (#222); one without a readable createTime is kept.
+        `skipped` ends the note for a skipped point (the restore reuses this list, #274)."""
         marks = [record.get("lastVerifiedGood") or {}]
         marks += sorted(record.get("verifiedHistory") or [], key=lambda m: str(m.get("createTime") or ""),
                         reverse=True)
@@ -643,7 +644,7 @@ class RestorePointsMixin:
                 created = None
             if since is not None and created is not None and created.tzinfo is not None and created >= since:
                 self._note(f"#180: verified point {name} is not older than the anomaly at {logic.iso_utc(since)}; "
-                           "not frozen")
+                           f"{skipped}")
                 continue
             names.append(name)
         return names
@@ -696,12 +697,14 @@ class RestorePointsMixin:
         return {"host": host, "cleared": anomaly}
 
     # ------------------------------------------------------------------ restore (operator only)
-    def restore_luns(self, hostname, snapshot=None, confirm_hostname="", dry_run=False):
+    def restore_luns(self, hostname, snapshot=None, confirm_hostname="", dry_run=False, allow_after_anomaly=False):
         """#180: restore the host's LUNs in place from a snapshot (default: lastVerifiedGood).
 
         Operator-started only (scripts/restore-lun.sh). Every check runs before any write:
           - the confirmation names the host, and the host's instance is stopped;
           - the snapshot exists on every volume (for several volumes: one the consistency group took, G-09);
+          - with an anomaly recorded, the snapshot was taken before it (#274): the default is then the newest
+            verified point older than the anomaly; allow_after_anomaly lifts this after the operator checked it;
           - no other machine holds an iSCSI session as the host's IQN.
         Then the LUNs go offline, the damaged state is kept as an unlocked pre_restore_<epoch> snapshot, and each LUN
         file is restored with single-file SnapRestore, which keeps every newer (locked) snapshot. Starting the host
@@ -719,15 +722,14 @@ class RestorePointsMixin:
         if state != "stopped":
             raise FailClosed(f"restore of {host} refused: its instance {instance_id} is {state}, not stopped; "
                              "stop it first")
-        name = snapshot or (record.get("lastVerifiedGood") or {}).get("snapshot")
-        if not name:
-            raise FailClosed(f"restore of {host} refused: no snapshot given and no lastVerifiedGood recorded")
+        since = None if allow_after_anomaly else self._anomaly_since(record)  # an unreadable one fails closed
         luns = self._prod_luns(record["iqn"])
         volumes = sorted({logic.lun_volume(lun) for lun in luns})
         vols = {volume: self.ontap.volume(svm, volume) for volume in volumes}
-        missing = [volume for volume, vol in vols.items() if not self._has_snapshot(vol, name)]
-        if missing:
-            raise FailClosed(f"restore of {host} refused: snapshot {name} is not on {missing} (expired or pruned?)")
+        name = self._restore_snapshot(host, record, vols, snapshot, since)
+        if allow_after_anomaly and record.get("anomaly"):
+            self._note(f"#274: restore of {host} from {name} with allowAfterAnomaly: the anomaly since "
+                       f"{record['anomaly'].get('since')} was not checked")
         cg = self._restore_cg(record, volumes, name)  # None for a single volume
         self._assert_only_host_initiators(host, record["iqn"], luns)
         self._assert_no_foreign_sessions(host, instance_id, record["iqn"])
@@ -796,6 +798,59 @@ class RestorePointsMixin:
             used = logic.dig(space, "snapshot", "used")
             if isinstance(used, int):
                 self.aws.put_param(self.cfg.ladder_param(volume), json.dumps({"used": used, "at": now}))
+
+    def _restore_snapshot(self, host, record, vols, snapshot, since):
+        """The snapshot a restore uses, checked on every volume; FailClosed when there is none it may use.
+
+        #274: with an anomaly (`since`), a snapshot taken at or after it may hold the damage. A given name must then
+        be older (by ONTAP's create_time); the default is the newest verified point older than `since` that every
+        volume still holds, which is lastVerifiedGood only when that one is older. `since` is None without an
+        anomaly, and when the operator passed allowAfterAnomaly.
+        """
+        last = (record.get("lastVerifiedGood") or {}).get("snapshot")
+        if snapshot or since is None:
+            name = snapshot or last
+            if not name:
+                raise FailClosed(f"restore of {host} refused: no snapshot given and no lastVerifiedGood recorded")
+            missing = [volume for volume, vol in vols.items() if not self._has_snapshot(vol, name)]
+            if missing:
+                raise FailClosed(f"restore of {host} refused: snapshot {name} is not on {missing} "
+                                 "(expired or pruned?)")
+            if since is not None:
+                taken = self._snapshot_taken(vols, name)
+                if taken is None or taken >= since:
+                    when = logic.iso_utc(taken) if taken else "an unreadable time"
+                    raise FailClosed(f"restore of {host} refused: snapshot {name} was taken at {when}, not before the "
+                                     f"anomaly at {logic.iso_utc(since)}, so it may hold the damage; pick an older "
+                                     "snapshot, or pass allowAfterAnomaly (restore-lun.sh --allow-after-anomaly) "
+                                     "after checking it")
+            return name
+
+        for candidate in self._freeze_candidates(record, since, skipped="not restored"):
+            taken = self._snapshot_taken(vols, candidate)
+            if taken is not None and taken < since:
+                if candidate != last:
+                    self._note(f"#274: restore of {host} uses verified point {candidate}, the newest older than the "
+                               f"anomaly at {logic.iso_utc(since)} on every volume (lastVerifiedGood {last} is not)")
+                return candidate
+        raise FailClosed(f"restore of {host} refused: no verified point older than the anomaly at "
+                         f"{logic.iso_utc(since)} is on every volume; give an older snapshot, or pass "
+                         "allowAfterAnomaly (restore-lun.sh --allow-after-anomaly) after checking the newer ones")
+
+    def _snapshot_taken(self, vols, name):
+        """When snapshot `name` was taken: its latest ONTAP create_time over the volumes (aware datetime). None when a
+        volume does not hold it or a time is unreadable or has no time zone."""
+        times = []
+        for vol in vols.values():
+            snap = self._find_snapshot(vol["uuid"], name)
+            try:
+                taken = logic.parse_iso((snap or {}).get("create_time") or "")
+            except ValueError:
+                return None
+            if taken.tzinfo is None:
+                return None
+            times.append(taken)
+        return max(times) if times else None
 
     def _assert_only_host_initiators(self, host, iqn, luns):
         """Every igroup that maps the host's LUNs holds the host's IQN and nothing else (one host per IQN)."""

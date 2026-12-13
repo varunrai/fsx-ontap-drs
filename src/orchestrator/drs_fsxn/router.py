@@ -205,8 +205,9 @@ class Router:
     def ensure_ladder(self, hostname, schedules, first_snapshot=True):
         return self.for_host(hostname).ensure_ladder(hostname, schedules, first_snapshot)
 
-    def restore_luns(self, hostname, snapshot=None, confirm_hostname="", dry_run=False):
-        return self.for_host(hostname).restore_luns(hostname, snapshot, confirm_hostname, dry_run)
+    def restore_luns(self, hostname, snapshot=None, confirm_hostname="", dry_run=False, allow_after_anomaly=False):
+        return self.for_host(hostname).restore_luns(hostname, snapshot, confirm_hostname, dry_run,
+                                                    allow_after_anomaly)
 
     def clear_anomaly(self, hostname, confirm_hostname, reason):
         return self.for_host(hostname).clear_anomaly(hostname, confirm_hostname, reason)

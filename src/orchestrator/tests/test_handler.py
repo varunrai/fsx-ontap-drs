@@ -75,15 +75,25 @@ class DispatchTests(unittest.TestCase):
     def test_restore_luns_is_routed(self):
         orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01",
                               "dryRun": True})
-        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", True)
+        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", True, False)
         orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01"})
-        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", False)
+        orch.restore_luns.assert_called_once_with("APP01", None, "APP01", False, False)
+        orch, _ = self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01",
+                              "snapshot": "s1", "allowAfterAnomaly": True})
+        orch.restore_luns.assert_called_once_with("APP01", "s1", "APP01", False, True)
 
     def test_restore_luns_dry_run_must_be_a_boolean(self):
         """review #193: a quoted "true" must not become a real restore."""
         for bad in ("true", "false", 1, None):
             with self.assertRaisesRegex(ValueError, "dryRun"):
                 self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01", "dryRun": bad})
+
+    def test_restore_luns_allow_after_anomaly_must_be_a_boolean(self):
+        """#274: a quoted "false" must not lift the anomaly check."""
+        for bad in ("true", "false", 1, None):
+            with self.assertRaisesRegex(ValueError, "allowAfterAnomaly"):
+                self._call({"action": "restore_luns", "hostname": "APP01", "confirmHostname": "APP01",
+                            "allowAfterAnomaly": bad})
 
     def test_ladder_check_and_clear_anomaly_are_routed(self):
         orch, _ = self._call({"action": "ladder_check"})

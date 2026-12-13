@@ -245,9 +245,9 @@ volume for what the workload rewrites in the longest retention ([R-F4](validatio
 5. **Every hour** `ladder_check` runs two checks: the anomaly check and the drift check (below).
 6. **Restore** (`scripts/restore-lun.sh`, Lambda action `restore_luns`, never automatic). With the host stopped it
    keeps the current state as an unlocked `pre_restore_<epoch>` snapshot and puts each LUN back with single-file
-   SnapRestore from the chosen snapshot (default `lastVerifiedGood`); every newer snapshot stays. The restore does
-   not compare the snapshot with a recorded anomaly: after an anomaly, name one taken before its `since`
-   ([lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapshot)). Lab run 9: 3 to 4 s on ONTAP, about 2 min
+   SnapRestore from the chosen snapshot (default `lastVerifiedGood`); every newer snapshot stays. While the host has
+   an anomaly, only a snapshot taken before its `since` is used: the default becomes the newest verified point older
+   than it ([safety model](./safety-model.md#fail-closed-rules)). Lab run 9: 3 to 4 s on ONTAP, about 2 min
    40 s to 5 min from host stop to healthy disks ([R-06](validation/evidence.md#r-06)).
 7. **The AWS Backup copy** backs up every volume tagged `drs-fsxn:protect=true` to a vault outside the file system,
    optionally copied to a logically air-gapped vault and to another account or Region. A volume restored from it

@@ -69,7 +69,11 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   operator-started only (`scripts/restore-lun.sh`); nothing calls it automatically. Before any write it refuses
   unless `confirmHostname` names the host, the host's instance is `stopped`, the snapshot is on every volume (for
   several volumes: taken by the consistency group, which holds all of them), every igroup that holds the host's IQN
-  holds nothing else, and no machine other than the stopped host holds a session as that IQN. The LUNs are found
+  holds nothing else, and no machine other than the stopped host holds a session as that IQN. While the host has an
+  anomaly, the snapshot must also have been taken before `anomaly.since` by ONTAP's `create_time`
+  ([#274](https://github.com/varunrai/fsx-ontap-drs/issues/274)): without `snapshot` the restore uses the newest
+  verified point (`lastVerifiedGood`, then `verifiedHistory`) that is older and on every volume, and a named snapshot
+  that is not older is refused. `allowAfterAnomaly` lifts this for an operator who checked the snapshot. The LUNs are found
   through the igroups that hold the host's IQN, so a second igroup that maps the same LUN to another initiator is not
   seen: one host per IQN and per LUN is a prerequisite ([onboarding](./onboarding.md#prerequisites)). It then takes the
   LUNs offline, keeps the current state as an unlocked `pre_restore_<epoch>` snapshot (read back on every volume
@@ -83,8 +87,8 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   or an older entry of `verifiedHistory` when `lastVerifiedGood` is not older than `since`. Then it sends
   `DRS-FSxN ANOMALY <host>`. While it is set, `newestLocked` and `matchDrsPit` drills and the verified mark only use
   snapshots taken strictly before `since`, and the status page shows the host as drift. The freeze does not move
-  `lastVerifiedGood`, so it can still name a snapshot not older than `since`: a `lastVerifiedGood` drill and a
-  restore without an explicit snapshot use it as recorded. After an anomaly, name the snapshot yourself. A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
+  `lastVerifiedGood`, so it can still name a snapshot not older than `since`: a `lastVerifiedGood` drill uses it as
+  recorded, and a restore skips it (above). A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
   reason, kept in `anomalyHistory`).
   - **This is the "pause" of #180.** Snapshots and backups never overwrite an older point, so nothing is copied over
     the good copy. The risk is that good points age out, and the freeze prevents that.

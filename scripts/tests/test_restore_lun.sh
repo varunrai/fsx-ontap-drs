@@ -31,6 +31,13 @@ first="$(grep '^lambda invoke' "$LOG" | sed -n 1p)"; second="$(grep '^lambda inv
 grep -q 'pre_restore_' "$T/out" && grep -qi 'start the instance' "$T/out" && ! grep -q '^ec2 start-instances' "$LOG" \
   && ok "prints the kept state and leaves starting the host to the operator" || bad "after restore"
 
+# #274: the anomaly override reaches both invokes only when asked for
+reset "$FULL"; run restore-lun.sh --hostname APP01 --snapshot drsfsxn_hourly.2026-12-08_0905 --allow-after-anomaly --yes
+[[ $RC -eq 0 && $(grep -c '"allowAfterAnomaly":true' "$LOG") -eq 2 ]] \
+  && ok "--allow-after-anomaly: sent with the plan and the restore" || bad "allow-after-anomaly (rc=$RC)"
+reset "$FULL"; run restore-lun.sh --hostname APP01 --yes
+[[ $RC -eq 0 ]] && ! grep -q 'allowAfterAnomaly' "$LOG" && ok "no override unless asked for" || bad "override by default"
+
 # review #193: --dry-run wins over --yes (a habitual --yes must not turn a plan into a restore)
 reset "$FULL"; run restore-lun.sh --hostname APP01 --dry-run --yes
 [[ $RC -eq 0 && $(invokes) -eq 1 ]] && ! grep -q '"dryRun":false' "$LOG" && ok "--dry-run --yes: plan only" || bad "dry-run wins (rc=$RC)"
