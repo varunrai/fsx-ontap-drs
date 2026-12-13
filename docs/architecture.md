@@ -235,8 +235,9 @@ volume for what the workload rewrites in the longest retention ([R-F4](validatio
 2. **Every schedule tick** ONTAP takes a snapshot and locks it. It removes the oldest snapshots beyond a copy's
    `count`, but never one whose lock is still running, so keep `count` × interval close to the retention.
 3. **Drills** clone a locked snapshot by default (`snapshotSelection`): `newestLocked`, or `matchDrsPit` (the newest
-   locked snapshot at or before the DRS point in time). With an anomaly recorded, these two count only snapshots
-   taken strictly before its `since`; a `lastVerifiedGood` drill clones the recorded point as it is. The clone gets
+   locked snapshot at or before the DRS point in time). `lastVerifiedGood` clones the recorded verified point only
+   while it is still locked. With an anomaly recorded, all three count only snapshots taken strictly before its
+   `since`. The clone gets
    policy `none` and locking off at once, so
    it never takes locked snapshots of its own ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)).
 4. **A passed drill** marks the snapshot it cloned as `lastVerifiedGood` and extends its lock to
@@ -259,9 +260,8 @@ Every hour `ladder_check` compares each protected volume's snapshot space with t
 space grows when blocks are overwritten, so a rewrite of much of the volume in an hour, which is what ransomware
 does, shows here. Growth of `anomaly_growth_pct` (default 20) percent of the volume per hour sets `anomaly` on the
 host with `since` = the previous sample's time, extends the verified point's lock and sends
-`DRS-FSxN ANOMALY <host>`. While it is set, `newestLocked` and `matchDrsPit` drills and the verified mark only use
-snapshots taken before `since`. A `lastVerifiedGood` drill and a restore without `--snapshot` use the recorded
-`lastVerifiedGood`, which can be newer than `since`: check it before you use either. Only an operator clears the
+`DRS-FSxN ANOMALY <host>`. While it is set, drills, restores and the verified mark only use snapshots taken before
+`since`; a restore without `--snapshot` takes the newest verified point older than it. Only an operator clears the
 anomaly (`clear_anomaly`). Details and edge cases: [safety model](./safety-model.md#fail-closed-rules).
 
 ### Drift check (#202)

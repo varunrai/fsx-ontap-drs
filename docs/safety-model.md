@@ -61,7 +61,8 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   - If the old source is already stopped or has no sessions, the recovery proceeds without a stop and the IQN
     rotation still fences it. Sessions of an instance EC2 reports as stopped or terminated are stale ([L-22](validation/evidence.md#l-22)).
 - **No locked restore point for the drill's selection** (`newestLocked`, `matchDrsPit`; for `lastVerifiedGood`: no
-  recorded point, or it is gone from a volume): the drill does not start and nothing is cloned. Several volumes fail closed for these selections, with or without
+  recorded point, it is gone from a volume, its lock has run out, or it is not older than an anomaly's `since`,
+  [#275](https://github.com/varunrai/fsx-ontap-drs/issues/275)): the drill does not start and nothing is cloned. Several volumes fail closed for these selections, with or without
   a consistency group: ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)), so such a host has no locked restore points, and `register_source` accepts it
   only with `snapshotSelection=latest`. An `anomaly.since` that
   cannot be read, or has no time zone, fails closed.
@@ -85,10 +86,10 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   `anomaly = {since, volume, signal, pct}` on the host record, where `since` is the previous sample. It then extends
   the lock of the newest verified point taken before `since` by `VERIFIED_LOCK_HOURS` (capped): `lastVerifiedGood`,
   or an older entry of `verifiedHistory` when `lastVerifiedGood` is not older than `since`. Then it sends
-  `DRS-FSxN ANOMALY <host>`. While it is set, `newestLocked` and `matchDrsPit` drills and the verified mark only use
+  `DRS-FSxN ANOMALY <host>`. While it is set, drills of every locked selection and the verified mark only use
   snapshots taken strictly before `since`, and the status page shows the host as drift. The freeze does not move
-  `lastVerifiedGood`, so it can still name a snapshot not older than `since`: a `lastVerifiedGood` drill uses it as
-  recorded, and a restore skips it (above). A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
+  `lastVerifiedGood`, so it can still name a snapshot not older than `since`: a `lastVerifiedGood` drill then fails
+  closed, and a restore skips it (above). A later hit never moves `since`. Only an operator clears it, with `clear_anomaly` (`confirmHostname` and a
   reason, kept in `anomalyHistory`).
   - **This is the "pause" of #180.** Snapshots and backups never overwrite an older point, so nothing is copied over
     the good copy. The risk is that good points age out, and the freeze prevents that.

@@ -115,7 +115,8 @@ class DrillMixin:
         #180, by snapshotSelection:
           newestLocked (default)  the newest locked restore point, older than any anomaly;
           matchDrsPit             the newest one not later than the DRS point in time (G-12), older than any anomaly;
-          lastVerifiedGood        the host's recorded verified point, again;
+          lastVerifiedGood        the host's recorded verified point, again, if still locked and older than any
+                                  anomaly (#275);
           latest                  the old behaviour: a fresh, unlocked drill snapshot of now.
         No matching restore point: fail closed, nothing is cloned.
         """
@@ -134,8 +135,8 @@ class DrillMixin:
         anomaly = self._anomaly_since(record)  # snapshots taken after it may hold damaged data
         if selection == "lastVerifiedGood":
             name = logic.dig(record, "lastVerifiedGood", "snapshot")
-            if name and not all(any(s["name"] == name for s in snaps) for snaps in snapshots.values()):
-                name = None  # it is no longer on every volume
+            if name:
+                self._require_drillable(name, snapshots, now, anomaly)
         elif selection == "matchDrsPit":
             pit = ctx["ri"].get("pointInTimeSnapshotDateTime")
             limit = logic.parse_iso(pit) if pit else None
@@ -152,6 +153,27 @@ class DrillMixin:
                                "snapshotSelection=latest for a fresh, unlocked drill snapshot")
         self._note(f"#180: drill clones {name} ({selection})")
         return name
+
+    @staticmethod
+    def _require_drillable(name, snapshots, now, anomaly):
+        """#275: the recorded verified point is drilled only under the rules of the other selections: on every volume,
+        locked there now, and taken before any anomaly. FailClosed names the first rule it breaks."""
+        for volume, snaps in sorted(snapshots.items()):
+            snap = next((s for s in snaps if s["name"] == name), None)
+            if snap is None:
+                raise FailClosed(f"#180: lastVerifiedGood {name} is no longer on {volume} (expired or pruned?); no "
+                                 "locked restore point to drill")
+            if not logic.is_locked(snap, now):
+                raise FailClosed(f"#275: lastVerifiedGood {name} is not locked on {volume} (its lock expired or is "
+                                 "unreadable); drill another selection, or mark a newer point with a passing drill")
+            if anomaly is not None:
+                try:
+                    taken = logic.parse_iso(snap.get("create_time") or "")
+                except ValueError:
+                    taken = None
+                if taken is None or taken.tzinfo is None or taken >= anomaly:
+                    raise FailClosed(f"#275: lastVerifiedGood {name} was not taken before the anomaly at "
+                                     f"{logic.iso_utc(anomaly)} on {volume}; it may hold the damage")
 
     def _fresh_drill_snapshot(self, ctx, volumes, vols):
         """snapshotSelection=latest: a drill snapshot of now, named after the drill tag (created when missing).
