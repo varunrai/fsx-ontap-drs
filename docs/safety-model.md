@@ -116,7 +116,11 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   treated as possibly ours and isolated, because isolation is the fail-safe direction. A production instance
   passed to AttachLuns during a DRS API outage can therefore be isolated.
 - **ONTAP GET requests wait up to 150 s** for the management endpoint, which follows FSxN's active AZ ([L-33](validation/evidence.md#l-33)).
-  Write requests never retry.
+  Write requests never retry. After a GET waited the full time in vain, the same client fails further requests at
+  once for the next 150 s instead of waiting again, and the hourly `sweep` and `ladder_check` start a file system
+  only with at least 180 s of the invocation left; the ones skipped are alerted
+  ([#290](https://github.com/varunrai/fsx-ontap-drs/issues/290)). One unreachable file system therefore costs about
+  one wait, and the others are still checked.
 
 ## IAM limits
 

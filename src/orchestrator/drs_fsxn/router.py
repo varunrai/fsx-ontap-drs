@@ -19,12 +19,17 @@ group. With one backend every action goes straight to its orchestrator: no looku
 """
 
 import json
+import time
 
 from . import logic
 from .backends import DEFAULT
 from .config import normalize_host
 from .logic import NOOP, FailClosed, SafetyError
 from .workflows import Orchestrator
+
+# #290: a backend is started only with at least this many seconds of the invocation left, enough for one ONTAP GET
+# that waits out an unreachable endpoint (150 s) and the rest of its run; later backends are skipped and reported.
+BACKEND_RESERVE_SECONDS = 180
 
 
 class _MemoAws:
@@ -49,10 +54,12 @@ class _MemoAws:
 
 
 class Router:
-    def __init__(self, cfg, backends, aws, make_ontap, make_orchestrator=Orchestrator):
+    def __init__(self, cfg, backends, aws, make_ontap, make_orchestrator=Orchestrator, clock=time.time):
         if not backends:
             raise ValueError("no backends")
         self.cfg, self.backends = cfg, dict(backends)
+        # #290: when this invocation must end (epoch seconds; the handler sets it from the Lambda context), or None
+        self.deadline, self._clock = None, clock
         self.multi = len(self.backends) > 1
         self.aws = _MemoAws(aws) if self.multi else aws
         self._make_ontap, self._make_orchestrator = make_ontap, make_orchestrator
@@ -217,6 +224,11 @@ class Router:
         others (failure isolation)."""
         results, errors = {}, {}
         for name in sorted(self.backends):
+            if self.deadline is not None and self.deadline - self._clock() < BACKEND_RESERVE_SECONDS:
+                errors[name] = TimeoutError(f"not run: less than {BACKEND_RESERVE_SECONDS} s of the invocation left "
+                                            "(an earlier backend used the time, likely an unreachable ONTAP)")
+                results[name] = {"error": f"TimeoutError: {errors[name]}"}
+                continue
             try:
                 results[name] = call(self._get(name))
             except Exception as e:  # noqa: BLE001 - reported per backend by the caller

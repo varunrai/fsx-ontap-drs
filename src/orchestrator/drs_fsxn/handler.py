@@ -35,6 +35,7 @@ the backend of its host; register_source, inspect, ontap_get, preflight_facts an
 
 import json
 import os
+import time
 import traceback
 
 from .aws import AwsAdapter
@@ -139,6 +140,9 @@ def _strict_bool(event, key):
 def lambda_handler(event, context):
     print(json.dumps({"event": event}))
     orch = _build()
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    if callable(remaining):  # #290: lets ladder_check and sweep skip backends they have no time left for
+        orch.deadline = time.time() + float(remaining()) / 1000
 
     if event.get("detail-type") == "EC2 Instance State-change Notification":
         event = _from_state_change(event)

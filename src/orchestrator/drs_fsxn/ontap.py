@@ -56,16 +56,27 @@ class OntapClient:
         self.timeout = timeout
         # L-33: how long a GET waits for an unreachable endpoint. Mutations never retry (fail closed).
         self.connect_wait, self._sleep, self._clock = connect_wait, sleep, clock
+        # #290: after a GET used up its whole wait, the endpoint counts as down for another connect_wait seconds:
+        # later requests fail at once instead of each waiting again (one dead file system starved the others).
+        self._down_until = None
 
     # ------------------------------------------------------------------ http
     def _request(self, method, path, params=None, body=None):
-        """Send one request. Only a GET is retried, and only while the endpoint is unreachable (connect_wait)."""
+        """Send one request. Only a GET is retried, and only while the endpoint is unreachable (connect_wait). An
+        endpoint that a GET waited for in vain is not waited for again until connect_wait has passed (#290)."""
+        if self._down_until is not None and self._clock() < self._down_until:
+            raise OntapConnectionError(f"{method} {path} -> endpoint still unreachable (a request waited "
+                                       f"{self.connect_wait} s for it in vain); not retried yet")
         deadline = self._clock() + (self.connect_wait if method == "GET" else 0)
         while True:
             try:
-                return self._request_once(method, path, params, body)
+                answer = self._request_once(method, path, params, body)
+                self._down_until = None
+                return answer
             except OntapConnectionError:
                 if self._clock() >= deadline:
+                    if method == "GET":
+                        self._down_until = self._clock() + self.connect_wait
                     raise
                 self._sleep(CONNECT_RETRY_SECONDS)
 

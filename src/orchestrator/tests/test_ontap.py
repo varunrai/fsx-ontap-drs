@@ -50,6 +50,31 @@ class ConnectionRetryTests(unittest.TestCase):
             c.get("/x")
         self.assertLessEqual(t.now, 40)
 
+    def test_an_endpoint_waited_for_in_vain_is_not_waited_for_again_at_once(self):  # #290
+        t = FakeTime()
+        c = client(t, [OntapConnectionError("down")], connect_wait=150)
+        with self.assertRaises(OntapConnectionError):
+            c.get("/a")
+        waited, sent = t.now, len(c.requests)
+        for path in ("/b", "/c"):
+            with self.assertRaisesRegex(OntapConnectionError, "still unreachable"):
+                c.get(path)
+        self.assertEqual((t.now, len(c.requests)), (waited, sent))  # no wait, no request
+        t.now += 151  # after connect_wait it is tried (and waited for) again
+        with self.assertRaises(OntapConnectionError):
+            c.get("/d")
+        self.assertGreater(len(c.requests), sent)
+
+    def test_a_success_clears_the_unreachable_mark(self):  # #290
+        t = FakeTime()
+        c = client(t, [OntapConnectionError("down")], connect_wait=20)
+        with self.assertRaises(OntapConnectionError):
+            c.get("/a")
+        t.now += 21
+        c._request_once = lambda *a, **k: {"records": [1]}
+        self.assertEqual(c.records("/b"), [1])
+        self.assertIsNone(c._down_until)
+
     def test_mutation_never_retries(self):
         t = FakeTime()
         c = client(t, [OntapConnectionError("down"), {}])
