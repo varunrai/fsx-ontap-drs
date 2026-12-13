@@ -143,6 +143,30 @@ reset "$ONBOARDED"; EXTRA_ENV="FAKE_TF_LAB=1" run drs-test.sh drill
 [[ $RC -eq 0 ]] && grep -q 'start-recovery --is-drill' "$LOG" && ok "lab path: drs-test.sh drill" || bad "drs-test lab (rc=$RC)"
 reset "$ONBOARDED"; EXTRA_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST" run drs-test.sh drill
 [[ $RC -eq 0 ]] && ok "drs-test.sh drill with DRS_FSXN_HOST/SRC and no lab outputs" || bad "drs-test env (rc=$RC)"
+grep -q '^i-0bbbbbbbbbbbbbbbb$' "$T/out" && ok "drs-test.sh drill prints the recovery instance" || bad "no instance printed"
+
+# #282: a drill that fails at any stage exits non-zero and says why
+printf '#!/bin/sh\nexit 0\n' >"$T/bin/sleep"; chmod +x "$T/bin/sleep"  # the waits below need no real time
+DRS_ENV="DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=$INST DRS_TEST_JOB_POLLS=2 DRS_TEST_RUN_POLLS=2"
+reset "$(jq -c '.job_status="STARTED"' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'still STARTED after the wait' "$T/out" && ok "drill job that never completes: rc $RC" \
+  || bad "job never completes (rc=$RC)"
+reset "$(jq -c '.launch_status="FAILED" | .launch_instance="None"' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'without a launched instance (launch FAILED, instance None)' "$T/out" \
+  && ! grep -q 'launchActionsStatus' "$LOG" && ok "failed launch: rc $RC, no post-launch wait" || bad "failed launch (rc=$RC)"
+reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"FAILED","failure":"Automation failed"}]' <<<"$ONBOARDED")"
+EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'post-launch action failed on i-0bbbbbbbbbbbbbbbb: FSxN attach LUNs: FAILED Automation failed' "$T/out" \
+  && grep -q 'terminate i-0bbbbbbbbbbbbbbbb' "$T/out" && ok "failed post-launch action: rc $RC, names the instance" \
+  || bad "failed post-launch (rc=$RC)"
+reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"IN_PROGRESS"}]' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'did not finish in time' "$T/out" && ok "post-launch that never finishes: rc $RC" \
+  || bad "post-launch never finishes (rc=$RC)"
+reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"FAILED"}]' <<<"$ONBOARDED")"
+run onboard.sh "${ARGS[@]}" --drill
+[[ $RC -ne 0 ]] && ! grep -qi 'onboarded' <(tail -n 3 "$T/out") && ok "onboard.sh --drill fails with the drill" \
+  || bad "onboard --drill after a failed drill (rc=$RC)"
+rm -f "$T/bin/sleep"
 
 # M-5: drs-test.sh settings finds the host record under the upper-case short key for any DRS_FSXN_HOST spelling
 for h in app01 App01.corp.example.com APP01; do

@@ -416,9 +416,15 @@ def main(argv):
     elif (svc, op) == ("drs", "start-recovery"):
         out("drsjob-0")
     elif (svc, op) == ("drs", "describe-jobs"):
-        out("COMPLETED" if q == "items[0].status" else [{"action": "FSxN attach LUNs", "status": "SUCCEEDED"}])
+        # #282: "job_status", "launch_status", "runs" and "launch_instance" let a test make the launch fail
+        if q == "items[0].status":
+            out(st.get("job_status", "COMPLETED"))
+        elif q.endswith(".launchStatus"):
+            out(st.get("launch_status", "LAUNCHED"))
+        else:
+            out(st.get("runs", [{"action": "FSxN attach LUNs", "status": "SUCCEEDED"}]))
     elif (svc, op) == ("drs", "describe-job-log-items"):
-        out("i-0bbbbbbbbbbbbbbbb")
+        out(st.get("launch_instance", "i-0bbbbbbbbbbbbbbbb"))
     elif (svc, op) == ("lambda", "invoke"):
         p = json.loads(opt(a, "--payload"))
         act = p.get("action")
