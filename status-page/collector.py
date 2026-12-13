@@ -545,6 +545,16 @@ def _workflow(execution):
 
 
 # ------------------------------------------------------------------ build
+# #286: the reads that decide a host's DR state, health and paths; build_status names the ones that failed.
+UNREAD_SOURCES = {
+    "ONTAP": ("luns", "lunMaps", "igroups", "sessions"),
+    "DRS source servers": ("sourceServers",),
+    "DRS recovery instances": ("recoveryInstances",),
+    "EC2 instances": ("instances",),
+    "host records": ("hostParams",),
+}
+
+
 def build_status(raw, cfg, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     errors = list(raw.get("errors") or [])
@@ -727,6 +737,9 @@ def build_status(raw, cfg, now=None):
     rd_by_source, rd_errors = rd.get("bySource") or {}, rd.get("errors") or []
     servers = raw.get("sourceServers") or []
     ris = raw.get("recoveryInstances") or []
+    # #286: a read that failed leaves its key None (the ONTAP batch leaves its keys out). What it decides is then
+    # unknown, never a confident ok, protected or unprotected.
+    unread = {name for name, keys in UNREAD_SOURCES.items() if any(raw.get(k) is None for k in keys)}
     hosts = []
     for rec in sorted(records, key=lambda r: r.get("hostname", "")):
         host = rec.get("hostname", "?")
@@ -774,6 +787,8 @@ def build_status(raw, cfg, now=None):
         prod_role = members.get(prod_id)
         if replication and direction == "failback":
             state = "failback"
+        elif unread & {"DRS source servers", "DRS recovery instances"}:
+            state = "unknown"  # unprotected, recovered or drilling cannot be told apart without them
         elif prod_role == "recovery":
             state = "recovered"
         elif any(i["role"] == "drill" for i in live) or drill_job:
@@ -784,6 +799,9 @@ def build_status(raw, cfg, now=None):
             state = "protected"
 
         alerts = []
+        if unread:
+            alerts.append(_alert("warn", f"status not fully known: could not read {', '.join(sorted(unread))}",
+                                 "unread"))
         for i in live:
             running = (i["workflow"] or {}).get("status") in ("InProgress", "Pending", "Waiting")
             if (i["production"] or i["role"] == "drill") and not running:  # no sessions yet is expected mid-attach
@@ -818,8 +836,12 @@ def build_status(raw, cfg, now=None):
             base_unknown |= {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}
         if raw.get("instances") is None:
             base_unknown.add("tag")
-        if raw.get("jobs") is None:
+        if raw.get("jobs") is None or raw.get("recoveryInstances") is None:
             base_unknown.add("lastDrill")
+        if "ONTAP" in unread:  # #286: no LUNs means no volumes, which made these checks "not applicable"
+            base_unknown |= {"ladder", "backup"}
+        if raw.get("hostParams") is None:  # every host is then a stub: its record is unread, not missing
+            base_unknown |= {"record", "ladder", "verified", "anomaly"}
         host_vols = sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]})
         rd_inputs = {
             "volumes": host_vols,

@@ -155,7 +155,7 @@ main {
 .hdot.crit { background: var(--red); box-shadow: 0 0 10px var(--red); animation: blink .7s infinite; }
 .chip { display: inline-block; padding: 1px 9px; border-radius: 99px; font: 600 12px var(--sans);  border: 1px solid currentColor; margin-top: 4px; }
 .st-protected { color: var(--green); } .st-drill { color: var(--drill); } .st-recovered { color: var(--recovery); }
-.st-failback { color: var(--amber); } .st-unprotected { color: var(--dim); }
+.st-failback { color: var(--amber); } .st-unprotected { color: var(--dim); } .st-unknown { color: var(--amber); }
 .alerts { margin-top: 6px; font-size: 12px; }
 .alerts div { color: var(--amber); } .alerts div.crit { color: var(--red); }
 

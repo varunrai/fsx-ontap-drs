@@ -237,7 +237,56 @@ class BuildStatusTest(unittest.TestCase):
         raw = {"errors": ["sessions: boom"], "hostParams": base_raw()["hostParams"]}
         st = collector.build_status(raw, CFG, NOW)
         self.assertEqual(st["errors"], ["sessions: boom"])
-        self.assertEqual(st["hosts"][0]["state"], "unprotected")
+        self.assertEqual(st["hosts"][0]["state"], "unknown")  # #286: no DRS read is not "unprotected"
+
+    # #286: a failed read never shows a host as healthy or as a confident DR state
+    def _without(self, *keys):
+        raw = base_raw()
+        for k in keys:
+            raw[k] = None
+        return collector.build_status(raw, CFG, NOW)["hosts"][0]
+
+    def test_ontap_unread_is_not_healthy_and_ready(self):
+        raw = base_raw()
+        for k in ("sessions", "igroups", "lunMaps", "luns", "volumes", "lifs"):
+            raw.pop(k)  # a failed ONTAP batch leaves its keys out
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        self.assertNotEqual(host["health"], "ok")
+        self.assertIn("could not read ONTAP", " ".join(a["text"] for a in host["alerts"]))
+        checks = {c["id"]: c["status"] for c in host["readiness"]["checks"]}
+        self.assertEqual((checks["ladder"], checks["backup"]), ("unknown", "unknown"))
+        self.assertNotEqual(host["readiness"]["state"], "ready")
+
+    def test_source_servers_unread_is_unknown_not_unprotected(self):
+        host = self._without("sourceServers")
+        self.assertEqual(host["state"], "unknown")
+        self.assertNotEqual(host["health"], "ok")
+        self.assertIn("DRS source servers", " ".join(a["text"] for a in host["alerts"]))
+
+    def test_recovery_instances_unread_is_unknown_not_protected(self):
+        host = self._without("recoveryInstances")
+        self.assertEqual(host["state"], "unknown")
+        self.assertEqual({c["id"]: c["status"] for c in host["readiness"]["checks"]}["lastDrill"], "unknown")
+        self.assertNotEqual(host["readiness"]["state"], "ready")
+
+    def test_instances_unread_is_not_healthy(self):
+        host = self._without("instances")
+        self.assertNotEqual(host["health"], "ok")
+        self.assertIn("EC2 instances", " ".join(a["text"] for a in host["alerts"]))
+
+    def test_host_records_unread_is_not_a_missing_record(self):
+        raw = base_raw()
+        raw["hostParams"] = None
+        raw["onboardingParams"] = [{"Name": "/drs-fsxn/onboarding/APP01", "Value": json.dumps(
+            {"v": 1, "host": "APP01", "instanceId": SRC, "status": "done", "step": 4})}]
+        host = collector.build_status(raw, CFG, NOW)["hosts"][0]
+        record = next(c for c in host["readiness"]["checks"] if c["id"] == "record")
+        self.assertEqual(record["status"], "unknown")
+        self.assertFalse([a for a in host["alerts"] if a["level"] == "crit" and "record" in a["text"]])
+
+    def test_all_reads_ok_adds_no_unread_alert(self):
+        host = collector.build_status(base_raw(), CFG, NOW)["hosts"][0]
+        self.assertFalse([a for a in host["alerts"] if a["kind"] == "unread"])
 
     def test_events_sorted_utc(self):
         st = collector.build_status(base_raw(), CFG, NOW)
