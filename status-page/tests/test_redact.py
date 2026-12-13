@@ -34,6 +34,16 @@ def full_status():
     return st
 
 
+class MoreIdFormsTest(unittest.TestCase):
+    def test_fsx_volume_svm_snapshot_eni_vpc_and_ami_ids_are_masked(self):  # #324
+        for kind in ("fsvol", "svm", "snap", "eni", "vpc", "ami"):
+            raw = f"{kind}-0123456789abcdef0"
+            out = redact_mod.redact({"t": f"failed on {raw} (see log)"}, KEY)["t"]
+            self.assertNotIn(raw, out, kind)
+            self.assertRegex(out, rf"failed on {kind}-[0-9a-f]{{8}} \(see log\)", kind)
+        self.assertEqual(redact_mod.redact({"t": "host web-svm-01"}, KEY)["t"], "host web-svm-01")  # not an id
+
+
 class RedactTest(unittest.TestCase):
     def test_masks_known_fields(self):
         st = full_status()

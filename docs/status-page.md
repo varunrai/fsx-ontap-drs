@@ -378,8 +378,9 @@ describe calls for instances, volumes and subnets, the readiness reads `drs:GetL
 Every string in the status passes through the masking patterns below before it leaves the Lambda, including text in
 alerts and events. The same input always gets the same mask, so the page still matches ids across fields.
 
-- **Masked:** IP addresses (shown as `10.255.x.x`), iSCSI IQNs, EC2 instance, EBS volume, security group, subnet,
-  FSx file system, launch template and DRS source server and job ids, FSx node names and `drl_` clone-name ids, AWS account ids and
+- **Masked:** IP addresses (shown as `10.255.x.x`), iSCSI IQNs, EC2 instance, EBS volume and snapshot, security group,
+  subnet, VPC, network interface, AMI, FSx file system, FSx volume and SVM, launch template and DRS source server and
+  job ids, FSx node names and `drl_` clone-name ids, AWS account ids and
   ARNs, and SSM automation execution ids.
 - **Visible:** host names, DR states, health, replication lag, sizes, usage, throughput, IOPS and latency, volume
   names, and the text of alerts and events with the identifiers above masked.
@@ -390,8 +391,7 @@ Redaction is pattern-based and **not exhaustive**. Anything that does not match 
   volume host field
 - the FSx file system `Name` tag, EC2 instance `Name` tags and drive labels
 - availability zones and QoS policy names
-- other AWS id types (`snap-`, `eni-`, `vpc-`, `ami-`), IPv6 addresses, and EC2-default host names that encode a
-  private IP (`ip-10-...`)
+- other AWS id types, IPv6 addresses, and EC2-default host names that encode a private IP (`ip-10-...`)
 - identifiers glued to an underscore or another prefix (`acct_<12 digits>`, `pre-i-<hex>`), and uppercase ids
 
 If any of these is sensitive for the people who might get the link, do not enable the hosted page until access
@@ -400,6 +400,10 @@ tokens are in.
 Other rules:
 - Error entries are reduced to `<source>: unavailable` on the hosted page, because exception text can contain names
   that masking cannot recognise. The local server shows full errors.
+- Other free text is not served either ([#324](https://github.com/varunrai/fsx-ontap-drs/issues/324)): an
+  `onboard.sh` error message (it can quote a Lambda or ONTAP error), DRS's `failureReason` for a failed post-launch
+  action, and a backup restore test's `reason`. The hosted page says where to look instead; the local server shows
+  them.
 - The masking key is derived from the read-only ONTAP secret. Rotating that secret changes every mask, which is
   harmless. The Lambda caches the secret per warm execution environment, so after a rotation ONTAP shows
   "unavailable" until the environment is recycled (redeploy, or wait for a cold start).

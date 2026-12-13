@@ -176,6 +176,8 @@ def _build_from_env():
         "ladderStaleHours": float(raw.get("ladderStaleHours", 2)),
         "verifiedWarnHours": float(raw.get("verifiedWarnHours", 48)),
         "backupTestMaxAgeDays": float(raw.get("backupTestMaxAgeDays", 30)),
+        # #324: free text (onboard.sh errors, DRS failure reasons, backup test reasons) is not served
+        "hideFreeText": True,
     }
     cli = BotoCli(cfg["region"])
     rttl = float(raw.get("readinessTtl", 300))
