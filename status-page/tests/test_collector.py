@@ -930,6 +930,57 @@ class AutomationCli(RecordingCli):
         return super().call(service, op, *args)
 
 
+class ManyAutomationsCli(RecordingCli):
+    """#288: `n` executions of one document, one per instance; the oldest failed. `running` ids are still in progress."""
+
+    def __init__(self, n, running=()):
+        super().__init__(())
+        self.n, self.running = n, set(running)
+
+    def call(self, service, op, *args):
+        if (service, op) == ("ssm", "describe-automation-executions"):
+            self.calls.append((service, op, args))
+            return {"AutomationExecutionMetadataList": [
+                {"AutomationExecutionId": f"e{k:02d}", "ExecutionStartTime": f"2025-01-10T11:{k:02d}:00+00:00"}
+                for k in range(self.n)]}
+        if (service, op) == ("ssm", "get-automation-execution"):
+            self.calls.append((service, op, args))
+            k = int(args[1][1:])
+            status = "InProgress" if args[1] in self.running else "Failed" if k == 0 else "Success"
+            return {"AutomationExecution": {"AutomationExecutionId": args[1], "AutomationExecutionStatus": status,
+                                            "Parameters": {"InstanceId": [f"i-0{k:016x}"]}}}
+        return super().call(service, op, *args)
+
+
+class ManyAutomationsTest(unittest.TestCase):
+    def reads(self, cli):
+        return [a[1] for s, o, a in cli.calls if o == "get-automation-execution"]
+
+    def test_an_old_failed_run_is_not_dropped_by_newer_ones(self):
+        out, errors = collector._automations(ManyAutomationsCli(22), "d", NOW)
+        self.assertEqual(len(out), 22)
+        self.assertEqual(out[-1]["AutomationExecutionStatus"], "Failed")
+        self.assertEqual(errors, [])
+
+    def test_finished_executions_are_read_once(self):
+        cli = ManyAutomationsCli(5, running={"e04"})
+        collector._automations(cli, "d", NOW)
+        cli.calls.clear()
+        out, _ = collector._automations(cli, "d", NOW)
+        self.assertEqual(self.reads(cli), ["e04"])  # only the one still in progress is read again
+        self.assertEqual(len(out), 5)
+
+    def test_reads_per_refresh_are_bounded_and_the_rest_follow(self):
+        cli = ManyAutomationsCli(collector.MAX_EXECUTION_READS + 5)
+        out, errors = collector._automations(cli, "d", NOW)
+        self.assertEqual(len(self.reads(cli)), collector.MAX_EXECUTION_READS)
+        self.assertTrue(any("5 older executions not read yet" in e for e in errors))
+        cli.calls.clear()
+        out, errors = collector._automations(cli, "d", NOW)
+        self.assertEqual(len(self.reads(cli)), 5)
+        self.assertEqual((len(out), errors), (collector.MAX_EXECUTION_READS + 5, []))
+
+
 class SharedAutomationsTest(unittest.TestCase):
     """#251: backends of one orchestrator share its automation document; read it once per refresh."""
 
