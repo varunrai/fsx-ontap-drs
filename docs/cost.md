@@ -6,12 +6,15 @@ not prices, because prices depend on Region, throughput and storage choices and 
 
 | Driver | What makes it cost | Applies to |
 |---|---|---|
-| FSx for NetApp ONTAP, Multi-AZ | SSD storage, provisioned throughput and IOPS, backups, capacity-pool tiering, snapshot space (hourly snapshots, drill consistency-group snapshots) | lab and production |
+| FSx for NetApp ONTAP, Multi-AZ | SSD storage, provisioned throughput and IOPS, backups, capacity-pool tiering, snapshot space (drill snapshots and clones' written data) | lab and production |
+| Locked snapshots (the ladder) | Snapshot space on the protected volumes. A locked snapshot keeps every block overwritten after it until the lock expires, and nothing can free it early: size the volume for the longest retention ([R-F4](validation/evidence.md#r-f4)) | lab and production |
+| AWS Backup (`modules/backup`, optional) | Backup storage in the vault for `retention_days`; with `air_gapped`, a second copy that bills for at least `air_gapped_retention_days` and cannot be deleted sooner; a cross-account or cross-Region copy adds its storage and transfer; each `backup-restore-test.sh` run creates a scratch volume for the length of the restore | lab (`enable_backup`) and production |
 | AWS DRS | Per replicating source server per hour (billing model *not verified in the lab*; check current pricing), plus the staging area: a replication server instance, staging EBS volumes and snapshots in the DR AZ | lab and production |
 | Drill and recovery instances | EC2 and EBS hours while a drill or recovery runs. An unterminated drill keeps billing | lab and production |
 | NAT gateway | Hourly charge plus per-GB processing for DR-AZ egress to AWS APIs | lab (one NAT in the DR AZ); production uses NAT or endpoints |
 | VPC interface endpoints | Hourly charge per endpoint per AZ plus per-GB; an alternative to NAT ([#26](https://github.com/varunrai/fsx-ontap-drs/issues/26)) | production option |
-| Lambda, SSM, EventBridge, SNS, Secrets Manager, CloudWatch Logs | Small usage-based charges | lab and production |
+| Lambda, SSM, EventBridge, SNS, Secrets Manager, CloudWatch Logs | Small usage-based charges. With `enable_early_trigger` (default on) every EC2 `running` event in the Region invokes the orchestrator once, which returns at once for anything that is not an isolated DRS launch; the hourly `ladder_check` and the daily `sweep` add a few invocations | lab and production |
+| Hosted status page (optional) | A Lambda invocation per uncached request (cached 30 s), its reserved concurrency, and the reads it makes (CloudWatch `GetMetricData`, AWS APIs) | lab or test accounts |
 | The Windows source instance | EC2 and EBS hours | lab only |
 
 **NAT or endpoints.** At ap-southeast-1 list prices in the lab era, one NAT gateway was about $43 a month and
@@ -24,4 +27,6 @@ provided centrally in a landing zone), not to save money. These figures are old;
 The Multi-AZ FSxN file system and the NAT gateway bill by the hour whether or not anything is running. **When you
 finish, run `scripts/lab-down.sh --yes`.** It destroys the lab and deletes the EBS snapshots DRS made for the lab
 source. Other DRS-tagged volumes and snapshots are only listed and keep billing until you delete them; see
-[Tear it down](./lab-guide.md#tear-it-down) for the purge flags.
+[Tear it down](./lab-guide.md#tear-it-down) for the purge flags. A running snapshot lock keeps the file system (and
+its bill) alive until it expires, which is why the lab caps locks at `lock_max_hours = 3`. An air-gapped backup vault
+(`backup_air_gapped = true`) outlives the lab by at least 7 days.

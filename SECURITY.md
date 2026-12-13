@@ -17,20 +17,30 @@ themselves (DRS, FSxN, SSM), ONTAP, and a customer's own account configuration.
 ## Security-relevant design points
 
 - **Isolation at launch.** Every DRS-launched instance boots in an isolated security group that allows only
-  HTTPS egress. iSCSI is opened only after the instance has its own unique IQN, and the trigger reboots the
-  instance while isolated ([docs/safety-model.md](docs/safety-model.md)).
+  HTTPS egress. iSCSI is opened only after the instance has its own unique IQN, and the trigger removes the
+  inherited iSCSI logins and reboots the instance while isolated. A source onboarded with `--boot-login` keeps no
+  saved logins, so its copies skip that reboot and rely on the startup task's instance-ID check instead
+  ([docs/safety-model.md](docs/safety-model.md)).
 - **Fencing by IQN rotation.** A recovery rotates the production igroup initiator, so a returning old
   source sees no LUNs. Mode detection fails closed.
-- **Ownership.** Only the orchestrator Lambda modifies ONTAP or the host record, and destructive ONTAP
-  operations only touch drill FlexClones that carry the marker comment.
+- **Ownership.** Only the orchestrator Lambda modifies ONTAP or the host record. Its changes to production objects
+  are the recovery's IQN rotation, the locked snapshot ladder on a host's volume and the operator-started LUN
+  restore; teardown and the sweep delete only drill FlexClones and snapshots that carry the marker comment.
+- **Locked restore points.** ONTAP snapshot locks on the production volumes, which nobody (not the orchestrator,
+  not an ONTAP administrator) can delete or shorten before they expire; every lock the code sets is capped by
+  `lock_max_hours`. An hourly check alerts on a weakened ladder and on a ransomware-like rewrite
+  ([docs/architecture.md](docs/architecture.md#locked-restore-points-the-ladder)).
 - **Least-privilege roles.** Separate IAM roles for the Lambda, the SSM Automation and the recovery
-  instance profile; the Lambda's secret access is limited to the one ONTAP secret ARN.
-- **ONTAP credentials** are held in AWS Secrets Manager and read only by the orchestrator Lambda. The module
-  takes the secret ARN as an input and never creates a secret.
+  instance profile; the Lambda's secret access is limited to exactly the ONTAP secret ARNs it is given (one, or
+  one per file system with `file_systems`), never a wildcard.
+- **ONTAP credentials** are held in AWS Secrets Manager and read only by the orchestrator Lambda (and, for its
+  separate read-only user, the hosted status page). The module takes the secret ARNs as inputs and never creates a
+  secret.
 - **TLS verification** of the ONTAP REST endpoint defaults to `true` in the module (`ontap_verify_tls`). The
   lab example turns it off knowingly, for the self-signed certificate.
-- **Lab-only Lambda actions**: `lab_setup` and `lab_cleanup` mutate ONTAP (map LUNs, delete consistency
-  groups) and are refused unless the module input `enable_lab_actions` is `true` (Lambda environment variable
+- **Lab-only Lambda actions**: `lab_setup`, `lab_cleanup` and `lab_release_ladder` mutate ONTAP (map LUNs, delete
+  consistency groups, detach the locked snapshot ladder) and are refused unless the module input
+  `enable_lab_actions` is `true` (Lambda environment variable
   `ENABLE_LAB_ACTIONS`). It defaults to `false`; only `examples/lab` sets it. Leave it `false` everywhere else.
 - **Post-launch trigger guard**: the `PostLaunchTrigger` SSM document refuses (exit 1, no changes) unless the
   instance is in the module's isolated security group, read from instance metadata. It passed on real DRS drills

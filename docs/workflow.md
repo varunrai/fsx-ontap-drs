@@ -24,7 +24,7 @@ flowchart TB
     SSM["SSM documents<br/>PostLaunchTrigger, AttachLuns, GuestAttach"]
     PS["Parameter Store<br/>prefix/host and prefix/disks"]
     SEC["Secrets Manager<br/>ONTAP credentials"]
-    EB["EventBridge<br/>terminated and daily sweep"]
+    EB["EventBridge<br/>running, terminated,<br/>daily sweep, hourly ladder check"]
     SNS["SNS alerts"]
     subgraph VPC["VPC (lab: created, existing: yours)"]
       subgraph AZA["AZ-A production subnet"]
@@ -49,7 +49,7 @@ flowchart TB
   LAM --> PS
   LAM --> SNS
   LAM -.->|"reads"| SEC
-  EB -->|"teardown, sweep"| LAM
+  EB -->|"early_trigger, teardown, sweep, ladder_check"| LAM
   SSM -->|"prepare, open_network, verify_sessions, finalize"| LAM
   DRS -.->|"post-launch action"| SSM
 ```
@@ -69,6 +69,8 @@ Deployed by both examples.
 | | `AttachLuns` (Automation, [template](../modules/orchestrator/ssm/attach-luns.automation.yaml.tftpl)) | The pipeline in section 4. On any failure it re-isolates the instance and fails the launch action. |
 | | `GuestAttach` (Command) | Writes [FsxnDr.ps1](../src/guest/FsxnDr.ps1) to `C:\ProgramData\FsxnDr` and runs the phase it is given: `identity`, `login` or `attach`. |
 | | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
+| | `SourceBootLogin` (Command) | Run on a production source by `onboard.sh --boot-login`: installs the `FsxnBootLogin` startup task and removes the saved iSCSI logins ([onboarding](./onboarding.md#boot-login)). |
+| | Registry parameter `<prefix>/backends` | Only with `file_systems`: the backend registry the Lambda and the scripts read ([architecture](./architecture.md#several-file-systems-backends-125)). |
 | | [unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py) | The `Unpack` step. Lambda steps are `aws:invokeLambdaFunction`, which returns Prepare's response as one string; this splits it into the mode, hostname and plan, and builds Finalize's payload with `json.dumps`. |
 | | [ssm-client.ps1](../modules/orchestrator/ssm/ssm-client.ps1) | Used by `PostLaunchTrigger` to start and watch `AttachLuns` through the two AWS SDK assemblies inside the AWSPowerShell module, without importing the module (the import took 44 to 47 s, [L-41](./validation/evidence.md#l-41)). Falls back to the module if the SDK cannot be loaded. |
 | [events.tf](../modules/orchestrator/events.tf) | EventBridge rules, SNS topic, error alarm | An EC2 `running` event triggers `early_trigger` (it starts `EarlyTrigger` only for an instance in the isolated security group with a DRS tag), an EC2 `terminated` event triggers `teardown`, a daily schedule triggers `sweep`, an hourly one `ladder_check` (#180). Fail-closed alerts go to SNS. |
@@ -86,7 +88,15 @@ Deployed by both examples.
 | [source.tf](../examples/lab/source.tf) | A Windows Server 2022 source in AZ-A tagged `drs-fsxn:host`; optionally the DRS replication template. |
 | [security.tf](../examples/lab/security.tf), [iam.tf](../examples/lab/iam.tf) | The FSxN and app-prod security groups; the source role (SSM, DRS agent, disk report). |
 | [ssm.tf](../examples/lab/ssm.tf) | The `LabSetup` document with the steps `mpio`, `connect` and `labdisks`. |
-| [main.tf](../examples/lab/main.tf) | Calls the module with `enable_lab_actions = true` and `ontap_verify_tls = false`. |
+| [main.tf](../examples/lab/main.tf) | Calls the module with `enable_lab_actions = true` and `ontap_verify_tls = false`, and `modules/backup` when `enable_backup = true`. |
+
+### The AWS Backup copy: `modules/backup`
+
+Optional, outside the orchestrator. An AWS Backup vault and plan that back up every FSx volume tagged
+`drs-fsxn:protect=true` (onboarding sets the tag), a restore role, and optionally a logically air-gapped vault and a
+copy to a vault in another account or Region. `examples/lab` calls it with `enable_backup = true`; for your own
+deployment add it to your root ([onboarding](./onboarding.md#backup-copy-aws-backup)). `scripts/backup-restore-test.sh`
+proves a recovery point restores.
 
 ### Existing server: `examples/existing`
 
@@ -179,30 +189,46 @@ Then wait for DRS replication to reach `CONTINUOUS` (about 55 minutes for 35 GiB
 
 ### Tear it down: `lab-down.sh --yes` (the order matters)
 
+The steps below use the letters the script prints ([lab-down.sh](../scripts/lab-down.sh) header). Without `--yes`
+the script prints the plan and exits 2.
+
 0. Check the snapshot locks on the lab volumes, through each orchestrator Lambda. A locked snapshot blocks deleting
    its volume and the file system, so while any lock is still running the script stops (exit 3) **before deleting
-   anything** and prints when to rerun. `--wait-locks` waits instead, at most `lock_max_hours` (3 h in the lab). An
-   unreadable lock or a failed check also stops it, unless `--ignore-lock-check`. No Lambda: the check is skipped
-   with a note ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). Before it waits or goes on, the
-   lab-only action `lab_release_ladder` detaches the locked snapshot ladder, which would otherwise keep taking new
-   locked snapshots; the snapshots that exist keep their locks and run out.
-1. Terminate the DRS recovery instances of the lab source.
-2. Collect the source's snapshot ids, because DRS cannot name them once the server is deleted.
-3. Disconnect and delete the DRS source server, then remove the post-launch action id that `configure-drs.sh` saved
-   for it (`scripts/.launch-action-id-<source-server-id>`).
-4. Tear down the drills still in the SVM ([#145](https://github.com/varunrai/fsx-ontap-drs/issues/145)). The
+   anything** and prints when to rerun. `--wait-locks` waits instead, for a lock that ends within `lock_max_hours`
+   (3 h in the lab) of each check ([#268](https://github.com/varunrai/fsx-ontap-drs/issues/268)). An unreadable
+   lock or a failed check also stops it, unless `--ignore-lock-check`. No Lambda: the check is skipped with a note
+   ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)). Before it waits or goes on, it disables the
+   hourly ladder-check rule (an anomaly would extend a lock) and the lab-only action `lab_release_ladder` detaches
+   the locked snapshot ladder, which would otherwise keep taking new locked snapshots; the snapshots that exist keep
+   their locks and run out.
+1. **a)** Terminate the DRS recovery instances of the lab sources, and collect each source's EBS snapshot ids before
+   step b (DRS cannot name them once the server is deleted).
+2. **b)** Disconnect and delete the DRS source servers, then remove the post-launch action id that
+   `configure-drs.sh` saved for each (`scripts/.launch-action-id-<source-server-id>`).
+3. **a2)** Tear down the drills still in the SVMs ([#145](https://github.com/varunrai/fsx-ontap-drs/issues/145)). The
    orchestrator removes a drill when its instance terminates, but asynchronously, and a drill clone left in the SVM
    makes `terraform destroy` fail on the SVM ("non-root volumes"). For each drill clone `drl_*` on the lab file
-   systems whose instance is gone, the script invokes the orchestrator `teardown` on that file system's Lambda, then
-   waits (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`) until FSx no longer lists the clones. A clone that is still there
-   (its instance still runs, a snapshot lock holds it, or the teardown failed) is named, and step 8 does not run.
-5. Run the Lambda's `lab_cleanup`. A consistency group would block deleting the volumes.
-6. Delete the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`.
-7. Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
-8. List the non-root volumes left in the lab file systems, then run `terraform destroy`, retried once after step 7.
-   If the SVM delete is rejected for non-root volumes, the retry first waits for the drill clones again.
-9. Delete the collected snapshots. Other DRS volumes and snapshots are listed, never deleted, unless you pass a
-   `--purge-*` flag. Without `--yes` the script prints the plan and exits.
+   systems whose instance is gone, the script invokes the orchestrator `teardown`, then waits (`LAB_DOWN_POLLS` x
+   `LAB_DOWN_SLEEP`) until FSx no longer lists the clones. FSx keeps listing a clone deleted through ONTAP for 20
+   minutes or more, so after `LAB_DOWN_STALE_AFTER` polls a clone ONTAP no longer has is deleted through FSx
+   ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)). A clone that is still there (its instance still
+   runs, a snapshot lock holds it, or the teardown failed) is named, and `terraform destroy` does not run.
+4. **c)** Run the Lambda's `lab_cleanup`: it deletes consistency groups and purges `drl_*` and `drsfsxn_rt_*`
+   entries from the SVM recovery queue, both of which would block deleting the volumes
+   ([#210](https://github.com/varunrai/fsx-ontap-drs/issues/210)).
+5. **c2)** Delete scratch volumes `drsfsxn_rt_*` that an interrupted `backup-restore-test.sh` left.
+6. **d)** Delete the SSM parameters under each lab prefix: `host`, `disks`, `onboarding`, `ladder` and `backup`.
+7. **e)** Delete the DRS replication and conversion security groups, polling while their network interfaces drain.
+8. **f)** Wait for AWS Backup jobs running on lab volumes (at most `LAB_DOWN_BACKUP_POLLS` x `LAB_DOWN_SLEEP`; they
+   cannot be stopped), list the non-root volumes left in the lab file systems, then run `terraform destroy`. On
+   failure step e runs again and the destroy is retried once; a rejected SVM delete first waits for the drill
+   clones again.
+9. **h)** Delete the collected EBS snapshots; with `--purge-orphan-snapshots`, also older DRS snapshots.
+10. **i)** With `--purge-orphan-volumes`, delete unattached DRS volumes. Both purges run only when the Region has no
+    DRS source servers and no recovery instances.
+11. **g)** List the DRS-tagged volumes and snapshots that are left. They are never deleted without a purge flag.
+
+Exit codes: 0 done, 1 a step failed, 2 refused (no `--yes`, bad arguments, a Region mismatch), 3 stopped by a lock.
 
 ## 4. What happens when DRS launches an instance
 
@@ -327,7 +353,7 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 | [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs; writes the progress record the status page shows. |
 | [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |
 | [configure-drs.sh](../scripts/configure-drs.sh) | both, failback | writes | Launch configuration, launch template, post-launch action. `LAUNCH_SUBNET_ID` points a failback at production. |
-| [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate`, `settings`. |
+| [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`), `inspect`, `verify`, `prod-check`, `terminate` (asks nothing: it terminates whatever recovery instance you name), `settings`; `--backend <name>` before the command. |
 | [lab-down.sh](../scripts/lab-down.sh) | lab | destroys | Ordered, guarded teardown; plan only without `--yes`. |
 | [restore-lun.sh](../scripts/restore-lun.sh) | both | changes production LUNs | Restores a stopped host's LUNs in place from a snapshot (default `lastVerifiedGood`) after keeping the current state. `--dry-run` shows the plan; `--yes` restores; with neither it exits 2. |
 | [backup-restore-test.sh](../scripts/backup-restore-test.sh) | both | creates and deletes a scratch volume | Restores the newest AWS Backup recovery point of a protected volume to `drsfsxn_rt_<epoch>`, compares its LUNs with production, deletes it, and records the result in SSM `<prefix>/backup/<volume>`. Needs `--yes`. |
@@ -345,7 +371,48 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 
 ### Guest library: `src/guest/FsxnDr.ps1`
 
-One PowerShell library, rewritten to `C:\ProgramData\FsxnDr` by every document that uses it.
-- Post-launch: `Invoke-FsxnIdentity`, `Invoke-FsxnLogin`, `Invoke-FsxnAttach`.
+One PowerShell library, rewritten to `C:\ProgramData\FsxnDr` by every document that uses it. It runs under Windows
+PowerShell 5.1 on the guests, which differs from PowerShell 7 (a lone object has no `.Count`).
+- Post-launch: `Invoke-FsxnIdentity` (waits for DRS post-convert with `Wait-FsxnPostConvert`), `Invoke-FsxnLogin`,
+  `Invoke-FsxnAttach`; the trigger's `Clear-FsxnPersistentTarget` removes inherited logins.
+- Boot login ([#153](https://github.com/varunrai/fsx-ontap-drs/issues/153)): `Convert-FsxnSourceToBootLogin`
+  (the `SourceBootLogin` document), `Install-FsxnBootLogin`, and `Invoke-FsxnBootLogin` with its instance-ID check
+  `Test-FsxnBootLoginAllowed`, which the startup task runs.
 - Lab: `Initialize-FsxnMpio`, `Connect-FsxnTarget`, `Initialize-FsxnLabDisk`.
 - Status: `Publish-FsxnDiskReport`.
+
+### Module inputs
+
+`modules/orchestrator` ([variables.tf](../modules/orchestrator/variables.tf), which has the full descriptions).
+The last column says whether `examples/existing` passes the input through; the others keep the default there unless
+you add them to its module block ([onboarding](./onboarding.md#1-deploy-the-orchestrator-module)).
+
+| Input | Default | What it sets | `examples/existing` |
+|---|---|---|---|
+| `name_prefix` | `drs-fsxn` | Resource names and the SSM prefix `/<name_prefix>` | yes |
+| `environment`, `tags` | required, `{}` | Tags on the module's resources | yes |
+| `vpc_id`, `lambda_subnet_ids` | required | The Lambda's VPC and subnets (route to the FSxN management endpoint and the AWS APIs; use both AZs) | yes |
+| `dr_subnet_id` | required | The DR subnet the scripts put in the launch template and replication settings | yes |
+| `recovery_security_group_ids` | required | Production security groups a recovered instance gets | yes |
+| `create_recovery_iscsi_rules` | `true` | TCP 3260 from each recovery group to the FSxN security group | yes |
+| `fsxn_security_group_id`, `fsxn_management_ip`, `svm_name`, `ontap_secret_arn` | `""` | The single form: one file system | yes |
+| `file_systems` | `{}` | The registry form: several file systems ([architecture](./architecture.md#terraform-file_systems-phase-2)) | yes, without `manage_security_group_rules` |
+| `fsxn_file_system_id` | `""` | The file system id, for the status page (`fsx_file_system_id` in the example) | yes |
+| `ontap_verify_tls` | `true` | Verify the ONTAP certificate | yes |
+| `enable_lab_actions` | `false` | The lab-only Lambda actions; `examples/lab` only | no |
+| `drill_ttl_hours` | `72` | Drill clones older than this raise an alert in the daily sweep | yes |
+| `drill_qos_max_iops`, `drill_qos_max_mbps` | `5000`, `50` | QoS ceiling on drill clones ([G-08](validation/evidence.md#g-08)) | yes |
+| `lock_max_hours` | `840` | Longest lock the orchestrator sets or accepts in a ladder | no |
+| `verified_lock_hours` | `840` | How long a passed drill keeps its restore point locked | no |
+| `verified_warn_hours` | `48` | The sweep warns when the verified lock ends within this | no |
+| `anomaly_growth_pct` | `20` | Snapshot-space growth per hour, in % of the volume, that sets an anomaly | no |
+| `enable_early_trigger` | `true` | Start the attach from the EC2 `running` event ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) | no |
+| `alert_email` | `""` | E-mail subscription to the SNS topic | yes |
+| `enable_status_page`, `status_ontap_secret_arn`, `status_ontap_host` | `false`, `""`, `""` | The hosted status page ([status-page.md](./status-page.md#turn-it-on)) | yes |
+| `status_discovery_name_prefix`, `status_discovery_secret_arns` | `drs-fsxn`, `[]` | Other deployments the hosted page shows | no |
+| `status_cache_seconds`, `status_page_concurrency` | `30`, `5` | The hosted page's cache and reserved concurrency | no |
+| `status_drill_max_age_days`, `status_progress_stale_hours`, `status_ladder_stale_hours`, `status_backup_test_max_age_days`, `status_readiness_ttl_seconds` | `30`, `2`, `2`, `30`, `300` | The hosted page's readiness limits | no |
+
+`modules/backup` ([variables.tf](../modules/backup/variables.tf)): `name_prefix` (required), `schedule`
+(`cron(0 */6 * * ? *)`), `retention_days` (7), `force_destroy` (false), `air_gapped` (false),
+`air_gapped_retention_days` (7, at least 7), `copy_to_vault_arn` (`""`), `copy_retention_days` (35), `tags`.

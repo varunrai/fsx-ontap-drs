@@ -8,10 +8,28 @@ file system, VPC and subnets. For a throw-away environment in a fresh account us
 - The instance gets the EC2 tag `drs-fsxn:host`. The tag enrols the server in the 30-minute `DiskReport` SSM
   association, which runs a PowerShell document as SYSTEM: it rewrites `C:\ProgramData\FsxnDr\FsxnDr.ps1`, reads
   the iSCSI disks and drive letters, and writes `<prefix>/disks/<instance-id>` with `ssm:PutParameter` (best
-  effort). It does not log in, log out, mount or write to any disk. Only files under `C:\ProgramData\FsxnDr` change.
+  effort). It does not log in, log out, mount or write to any disk.
+- Only with `--boot-login`: a SYSTEM startup task `FsxnBootLogin` and `C:\ProgramData\FsxnDr\boot-login.json`
+  are added and the saved iSCSI logins are removed; the live sessions stay up ([boot login](#boot-login)).
+- Nothing else on the server changes: no disk is touched, and every file is under `C:\ProgramData\FsxnDr`.
 
-Everything runs from an operator machine with bash >= 4.4 (macOS ships 3.2), the AWS CLI, `jq`, Python 3 and
-Terraform >= 1.5, with AWS credentials for the target account. The scripts reach the server through SSM Run Command.
+**What changes elsewhere:**
+- **ONTAP, on the host's volume** (unless `--no-ladder`): the snapshot policy is replaced by the shared
+  `drsfsxn_ladder` policy and snapshot locking is turned on. Locking cannot be turned off again, and a locked
+  snapshot, its volume and the file system cannot be deleted before the lock expires ([ladder](#ladder)). igroups,
+  LUNs and LUN maps are not changed.
+- **FSx:** the host's volumes get the tag `drs-fsxn:protect=true` (the AWS Backup selection).
+- **DRS:** a source server with per-server replication settings, launch settings, a new default version of the EC2
+  launch template and a post-launch action.
+- **SSM Parameter Store:** the host record `<prefix>/host/<HOSTNAME>` and the progress record
+  `<prefix>/onboarding/<HOSTNAME>`; later the hourly check's samples under `<prefix>/ladder/`.
+
+<a id="operator-machine"></a>Everything runs from an operator machine with bash >= 4.4 (macOS ships 3.2), the AWS
+CLI v2, `jq`, `uuidgen` (`configure-drs.sh`), Python 3 and Terraform >= 1.5, with AWS credentials for the target
+account. The scripts reach the server through SSM Run Command. Use Linux, macOS with a newer bash, or WSL on Windows;
+Git Bash is not supported (it has no `uuidgen`, and it rewrites `/drs-fsxn/...` arguments into Windows paths). The
+shell scripts need LF line endings: a Windows clone with `core.autocrlf=true` checks them out with CRLF and bash
+fails on them, so clone inside WSL or with `git clone -c core.autocrlf=false`.
 
 ## Before you onboard
 
@@ -41,6 +59,11 @@ fit and you should not continue.
 - **SSM-managed:** SSM Agent running and an instance profile with the SSM core policy. If it is not,
   `preflight` warns and installing the DRS agent becomes a **manual step** (boot disk only; see
   `scripts/install-drs-agent.sh` for the installer call), because `onboard.sh` installs it over SSM.
+- **The instance role also allows the DRS agent and the disk report.** The installer runs without access keys, so the
+  agent registers with the instance role: attach the AWS managed policy
+  `service-role/AWSElasticDisasterRecoveryEc2InstancePolicy`. For the drive letters on the status page, add the
+  module output `disk_report_policy_json` as an inline policy (it allows `ssm:PutParameter` on `<prefix>/disks/*`
+  only). `examples/lab` does both for its sources ([iam.tf](../examples/lab/iam.tf)).
 - **MPIO claims iSCSI devices.** On the host: `Install-WindowsFeature Multipath-IO`, reboot, then
   `Enable-MSDSMAutomaticClaim -BusType iSCSI -Confirm:$false` (without `-Confirm:$false` the cmdlet prompts and
   fails in an SSM session even though the claim is applied).
@@ -53,6 +76,8 @@ fit and you should not continue.
   `-InitiatorPortalAddress` (the iSCSI GUI default) is replaced on a recovered instance, but bind it correctly on
   the source.
 - **The host IQN is mapped to its LUNs in an ONTAP igroup.** One host per IQN; shared igroups and WSFC are unsupported.
+  No other igroup may map the same LUNs: the orchestrator finds a host's LUNs through the igroups that hold its IQN,
+  so a second mapping to another initiator is not checked by a recovery or a restore.
 - **The tag `drs-fsxn:host=<HOSTNAME>`** (upper-case short computer name). `scripts/onboard.sh` sets it, writing
   only when it is missing or different, so the operator needs `ec2:DescribeTags` and `ec2:CreateTags` on the
   instance. For a server onboarded another way, set it by hand:
@@ -64,7 +89,10 @@ fit and you should not continue.
 - **Multi-AZ**, in the same Region as the DR target (`preflight` fails on anything else).
 - An **ONTAP consistency group** if the host has several volumes (`preflight` fails without one).
 - A Secrets Manager secret with the ONTAP credentials as JSON with the keys `username` and `password`. The
-  module only reads it; it never creates one.
+  module only reads it; it never creates one. If the secret is encrypted with a customer managed KMS key, grant the
+  orchestrator role `kms:Decrypt` on that key yourself: the module does not, the apply still succeeds, and the first
+  drill or recovery fails on the secret read. The password must stay current: the FSx admin password can be changed
+  outside Terraform, and the orchestrator then gets HTTP 401 from ONTAP.
 - **A route from the Lambda to the ONTAP management endpoint.** On Multi-AZ FSxN the management endpoint is a
   floating IP routed only through the file system's `RouteTableIds`, so the route tables of the subnets in
   `lambda_subnet_ids` **must be listed there**. Do not manage those route tables in Terraform with inline `route`
@@ -80,6 +108,18 @@ fit and you should not continue.
 The Lambda's own network and IAM are created by the module. Its subnets need a route to the FSxN management
 endpoint and to the AWS APIs (NAT or VPC endpoints, see [cost.md](./cost.md)).
 
+**The operator**
+- Whoever starts drills and recoveries (in the console or with `drs-test.sh`) needs the module's operator policy,
+  the output `drs_operator_policy_arn`. DRS sends the post-launch command with the caller's credentials, and the
+  policy allows `ssm:SendCommand` with the `PostLaunchTrigger` document ([G-26](validation/evidence.md#g-26)).
+  Without it the launch action fails.
+- The scripts call the AWS CLI with your credentials: `lambda:InvokeFunction` on the orchestrator, SSM Run Command
+  and parameters under the deployment's prefix, DRS, EC2 (describe, tags, launch template versions, reboot for
+  `--verify-reboot`) and FSx (describe, `fsx:TagResource` on the host's volumes). The narrower grants the
+  scripts depend on are named where they are used: `ec2:CreateTags` ([below](#prerequisites)),
+  `ssm:PutParameter` on `<prefix>/onboarding/*` ([step 3](#3-onboard)) and `ssm:GetParameter` on
+  `<prefix>/backends` ([several file systems](#several-file-systems-on-one-orchestrator)).
+
 ## The four steps
 
 ### 1. Deploy the orchestrator module
@@ -92,8 +132,18 @@ cd ../..
 ```
 
 Set: `region`, `environment`, `vpc_id`, `lambda_subnet_ids`, `dr_subnet_id`, `recovery_security_group_ids`,
-`fsxn_security_group_id`, `fsxn_management_ip`, `svm_name` and `ontap_secret_arn`. Optional: `fsx_file_system_id`,
-`ontap_verify_tls`, `drill_ttl_hours` (default 72), `drill_qos_max_iops`, `drill_qos_max_mbps`, `alert_email`, `tags`.
+`fsxn_security_group_id`, `fsxn_management_ip`, `svm_name` and `ontap_secret_arn` (or `file_systems` instead of
+the four file-system values, [below](#several-file-systems-on-one-orchestrator)). Optional: `name_prefix` (default
+`drs-fsxn`), `fsx_file_system_id`, `ontap_verify_tls`, `create_recovery_iscsi_rules`, `drill_ttl_hours`
+(default 72), `drill_qos_max_iops`, `drill_qos_max_mbps`, `alert_email`, `tags`, and the hosted status page's
+`enable_status_page`, `status_ontap_secret_arn` and `status_ontap_host`.
+
+`examples/existing` passes only these to the module. The module's other inputs keep their defaults:
+`lock_max_hours` (840), `verified_lock_hours` (840), `verified_warn_hours` (48), `anomaly_growth_pct` (20),
+`enable_early_trigger` (true), `status_discovery_*` and the status page's thresholds and cache. To change one, add
+it to the module block in [examples/existing/main.tf](../examples/existing/main.tf) or call the module from your own
+root; setting it in `terraform.tfvars` alone only makes Terraform warn about an undeclared variable. Every input is
+listed in [workflow.md](./workflow.md#module-inputs).
 
 - `create_recovery_iscsi_rules` (default `true`): the module adds an FSxN security group ingress rule for TCP 3260
   from each group in `recovery_security_group_ids`, so a recovered instance can reach its LUNs. Set it to `false`
@@ -109,7 +159,8 @@ The example's outputs use the lab's names, so the scripts read them when `TF_DIR
 
 ```bash
 export TF_DIR=examples/existing
-scripts/preflight.sh <instance-id> --fsx-id <fs-id> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <region>]
+scripts/preflight.sh <instance-id> --fsx-id <fs-id> [--cg <name>] [--svm <name>] [--iqn <iqn>] [--region <region>] \
+  [--backend <name>]
 ```
 
 Read-only. Each line is `PASS`, `WARN` or `FAIL`, and the exit code is 1 if anything failed. It checks:
@@ -124,7 +175,10 @@ Where the facts come from:
 - Guest facts (MPIO, IQN, LIF reachability, sessions) come over SSM.
 - ONTAP facts (LUN maps, consistency group, LIFs) come from the orchestrator Lambda's read-only `preflight_facts`
   action, so the module from step 1 must be deployed. Without `--svm` it scopes the queries to its own SVM.
-  `--iqn` and `--cg` let you supply values instead of discovering them.
+  `--iqn` and `--cg` let you supply values instead of discovering them. A supplied `--iqn` is used as given: it is
+  not compared with the IQN the server reports, so copy it from the server
+  (`(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress`).
+  `onboard.sh` passes its own `--iqn` to preflight the same way.
 - A fact that cannot be determined is a **warning**, not a failure, so a run with unknown optional facts still
   exits 0. Read the warnings: if no check passed at all, the summary says `this result is NOT a success`, but the
   exit code is still 0. If ONTAP is unreachable (for example during an FSxN failover), the reads can wait several
@@ -135,7 +189,7 @@ Where the facts come from:
 ```bash
 export TF_DIR=examples/existing
 scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn> --fsx-id <fs-id> \
-  [--cg <name>] [--settings '<json>'] [--region <region>] [--boot-login [--verify-reboot]]
+  [--backend <name>] [--cg <name>] [--settings '<json>'] [--region <region>] [--boot-login [--verify-reboot]] \
   [--ladder <schedule:count:hours,...> | --no-ladder] [--drill]
 ```
 
@@ -218,8 +272,9 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
 - **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of
   `anomaly_growth_pct` (default 20) percent of the volume per hour freezes the host's verified restore point and
   sends an alert. A workload that rewrites much of its volume in an hour (bulk loads, index rebuilds,
-  defragmentation) can trip it: watch the first weeks and raise the value if needed. To clear an anomaly after
-  checking the host:
+  defragmentation) can trip it: watch the first weeks and raise the value if needed (a module input that
+  `examples/existing` does not pass through, see [step 1](#1-deploy-the-orchestrator-module)). To clear an anomaly
+  after checking the host:
   `aws lambda invoke --function-name <orchestrator> --cli-binary-format raw-in-base64-out --payload
   '{"action":"clear_anomaly","hostname":"APP01","confirmHostname":"APP01","reason":"bulk load, checked"}' out.json`.
 
@@ -249,7 +304,8 @@ This starts a drill, waits for the launch and the post-launch action, and prints
 - `scripts/drs-test.sh inspect <instance>` and `verify <instance>` show the iSCSI sessions, IQN, MPIO paths and disks.
 - `scripts/drs-test.sh prod-check` confirms the source is still healthy. It writes a marker line to
   `D:\drs-marker.txt` on the source, so use it only if that is acceptable.
-- `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the clones to be removed.
+- `scripts/drs-test.sh terminate <instance>` ends the drill and waits for the clones to be removed. It does not ask
+  for confirmation, so make sure the id is the drill instance and not a recovered server serving production.
 
 A real recovery (`CONFIRM=yes scripts/drs-test.sh recovery`) modifies production igroups. Read the
 [safety model](./safety-model.md) first, set `allowFenceStop` if the old source may still be running (also
@@ -272,6 +328,9 @@ module "backup" {
 }
 ```
 
+- The defaults: a backup every 6 hours (`schedule`, AWS Backup cron in UTC) kept 7 days (`retention_days`);
+  `air_gapped_retention_days` (at least 7), `copy_to_vault_arn` and `copy_retention_days` (35) for the copies. The
+  module's outputs are `vault_name`, `vault_arn`, `air_gapped_vault_arn`, `plan_id` and `restore_role_arn`.
 - Never set `force_destroy` outside a test environment: a destroy would take the recovery points with it.
 - An air-gapped vault cannot be deleted before its recovery points reach their minimum retention, and it bills
   until then.
@@ -279,9 +338,12 @@ module "backup" {
   with a customer managed KMS key; FSx for ONTAP is not fully managed by AWS Backup. A file system on the AWS
   managed key may fail every copy job. This is still to be confirmed in a lab run
   ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)); check the copy jobs after the first backup.
-- Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --yes` restores the newest
-  recovery point to a scratch volume, compares the LUNs and deletes it (only the scratch volume of that run, by its
-  exact name). Run it monthly: the status page warns after 30 days. With several file systems on one orchestrator
+- Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --vault <vault_name>
+  --role-arn <restore_role_arn> --yes` restores the newest recovery point to a scratch volume, compares the LUNs and
+  deletes it (only the scratch volume of that run, by its exact name). The script reads `--vault` and `--role-arn`
+  from the Terraform outputs `backup_vault_name` and `backup_restore_role_arn` when they exist; `examples/lab` has
+  them, `examples/existing` does not, so pass them (or add those outputs to your root). Run it monthly: the status
+  page warns after 30 days. With several file systems on one orchestrator
   it reads the LUNs and records the result through the volume's own file system (the registry entry with its FSx
   id). A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).
 
@@ -362,7 +424,10 @@ real recovery is needed in that window, finish step 4 for that server first.
 
    A record that names no backend belongs to the only backend on its prefix, so no record is rewritten
    ([architecture](architecture.md#several-file-systems-backends-125)). Two entries for two SVMs of one file system
-   share its security group: set `manage_security_group_rules = false` on all but one. Keep the retired copy's
+   share its security group: set `manage_security_group_rules = false` on all but one. `examples/existing` does not
+   declare that attribute in its `file_systems` variable yet, and Terraform drops attributes a type does not declare,
+   so the module would get `true` and the plan fails on the duplicate rule: add
+   `manage_security_group_rules = optional(bool, true)` to the variable's type first, or use your own root. Keep the retired copy's
    `status_ontap_secret_arn` on its entry if its hosted status page had one. Do not apply yet.
 2. **Destroy each retired copy** (`terraform destroy` in its own root, or remove its module block and apply). It
    removes the retired Lambda, its SSM documents, its isolated, drill-iSCSI and Lambda security groups, and the
@@ -439,16 +504,22 @@ calls, so you need them only for later `drs-test.sh` runs. `configure-drs.sh` al
 > **Not verified in the lab:** what DRS removes together with a source server, and what survives, is taken from
 > the AWS DRS documentation and the design, not from a tested un-onboard run. Check each item after you reverse it.
 
-There is no single un-onboard command. Reverse each piece you want gone. Onboarding does not change ONTAP (igroups,
-LUNs and volumes are untouched), and drill clones are removed by the orchestrator when each drill instance terminates.
+There is no single un-onboard command. Reverse each piece you want gone. Onboarding leaves igroups, LUNs and LUN maps
+as they were; on ONTAP it changes only the host volume's snapshot policy and locking (the ladder, below). Drill clones
+are removed by the orchestrator when each drill instance terminates.
 
 | Created by onboarding | How to reverse it |
 |---|---|
+| Locked snapshot ladder on the host's volume | Attach the volume's previous snapshot policy again (onboarding printed it) or `none`: `volume modify -vserver <svm> -volume <vol> -snapshot-policy <policy>`. **Snapshot locking stays on** for that volume, and the locked snapshots that exist stay until their locks expire; so does the volume, and the file system. Leave the shared `drsfsxn_ladder` policy while other hosts on the SVM use it. |
+| Volume tag `drs-fsxn:protect=true` | `aws fsx untag-resource --resource-arn <volume ARN> --tag-keys drs-fsxn:protect`, or the AWS Backup plan keeps backing the volume up. |
+| Boot login (`--boot-login` only) | See [boot login](#boot-login): log in persistently again, then delete the `FsxnBootLogin` task and `C:\ProgramData\FsxnDr\boot-login.json`. |
 | DRS agent and source server | Terminate any drill or recovery instances (`aws drs terminate-recovery-instances --recovery-instance-ids <ids>`), then `aws drs disconnect-source-server --source-server-id <s-id>` and `aws drs delete-source-server --source-server-id <s-id>`. Uninstall the AWS Replication Agent from the server as the AWS DRS documentation describes. |
 | Replication settings, launch settings and post-launch action | Removed with the source server. Delete the local file `scripts/.launch-action-id-<source-server-id>` that saved the action id (`lab-down.sh` does this for the lab sources). |
 | EC2 launch template version (a new default version) | It stays after the source server is gone; delete it in EC2 if wanted. |
 | Host record `<prefix>/host/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/host/<HOSTNAME>` |
 | Disk reports `<prefix>/disks/<instance-id>` | `aws ssm delete-parameters --names ...` for the names under `<prefix>/disks` |
 | Progress record `<prefix>/onboarding/<HOSTNAME>` | `aws ssm delete-parameter --name <prefix>/onboarding/<HOSTNAME>` |
+| Ladder-check samples `<prefix>/ladder/<volume>` (written hourly after onboarding) and backup-test results `<prefix>/backup/<volume>` | `aws ssm delete-parameter` for the host's volumes; a sample of a volume another host still uses is shared with it. |
+| Files under `C:\ProgramData\FsxnDr` on the server | Delete the folder once the `drs-fsxn:host` tag is gone (otherwise the disk report writes it again). |
 | Orchestrator module | `terraform -chdir=examples/existing destroy`. This also removes the TCP 3260 rules it created. Terminate drills first: destroying the module while a drill instance exists leaves its clones behind. |
 | The `drs-fsxn:host` tag | Remove it from the instance. |

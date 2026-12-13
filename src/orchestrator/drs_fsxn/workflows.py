@@ -41,7 +41,8 @@ def _option(explicit, record, key, default):
 
 
 class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, RestorePointsMixin, OrchestratorBase):
-    """The workflows, one mixin per concern (drill.py, recovery.py, launch.py, onboarding.py) on the shared base."""
+    """The workflows, one mixin per concern (drill.py, recovery.py, launch.py, onboarding.py, restore_points.py) on
+    the shared base."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

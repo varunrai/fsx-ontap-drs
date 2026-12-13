@@ -11,14 +11,16 @@ CIDR, which must not be copied into production. It costs money while it runs ([c
 - `examples/lab`: a VPC with two AZs, a Multi-AZ FSxN file system with an SVM and volumes (optionally more,
   see `additional_file_systems`), a generated ONTAP admin secret, a NAT gateway in the DR AZ, a Windows Server source instance with its role, and optionally the
   account-level DRS replication template. It calls the orchestrator module for everything else (Lambda, SSM
-  documents, EventBridge rules, IAM, SNS, security groups).
+  documents, EventBridge rules, IAM, SNS, security groups), and `modules/backup` when `enable_backup = true`.
 - `scripts/lab-up.sh` then sets up MPIO, two LUNs in one volume and an igroup, formats two lab disks, installs
   the DRS agent (boot disk only), registers the host and configures the DRS launch settings and post-launch action.
 
 ## Prerequisites
 
 - AWS credentials with rights to create the above (and DRS, SSM, Lambda, IAM).
-- Terraform >= 1.9 (the lab checks one variable against another), AWS CLI v2, `jq`, Python 3 and bash >= 4.4 on the machine you run it from.
+- Terraform >= 1.9 (the lab checks one variable against another), AWS CLI v2, `jq`, `uuidgen`, Python 3 and
+  bash >= 4.4 on the machine you run it from: Linux, macOS with a newer bash, or WSL, with the scripts checked out
+  with LF line endings ([operator machine](./onboarding.md#operator-machine)).
 - AWS Elastic Disaster Recovery **initialised in the Region** (`aws drs initialize-service`).
 - An account-level DRS replication configuration template. Create one yourself, or set
   `manage_drs_replication_template = true` (default `false`) if DRS is initialised and no template exists yet.
@@ -64,7 +66,14 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
   status page, the SVM needs a read-only ONTAP user in `additional_status_ontap` too.
 - Optional: `alert_email`, `admin_cidr` (RDP; empty disables it and you use SSM Fleet Manager),
   `source_instance_type` (default `t3.large`), `source_root_volume_gb` (default 35),
-  `manage_drs_replication_template`.
+  `manage_drs_replication_template`, `fsxn_throughput_mbps`, `fsxn_storage_gb`.
+- `lock_max_hours` (default 3): the longest snapshot lock; it bounds how long `lab-down.sh` may have to wait. Keep it
+  small.
+- `enable_backup` and `backup_air_gapped` (both default `false`): the AWS Backup copy
+  ([below](#restore-from-the-aws-backup-copy)).
+- `enable_status_page`, `status_ontap_secret_arn`, `status_ontap_host` and `additional_status_ontap`: the hosted
+  status page ([status-page.md](./status-page.md#hosted-status-page-optional-off-by-default)).
+- `examples/lab/variables.tf` lists the rest with their defaults.
 
 ## Bring it up
 
@@ -97,9 +106,13 @@ The test driver is `scripts/drs-test.sh`:
 | `scripts/drs-test.sh inspect [instance]` | iSCSI sessions on the SVM and drill resources |
 | `scripts/drs-test.sh verify <instance>` | Guest view: IQN, sessions, MPIO paths, disks, marker files, guest log |
 | `scripts/drs-test.sh prod-check` | The source is still healthy: sessions, write and read a marker |
-| `scripts/drs-test.sh terminate <instance>` | Terminate the recovery instance and wait for teardown (about 40 seconds) |
+| `scripts/drs-test.sh terminate <instance>` | Terminate the recovery instance and wait for teardown (about 40 seconds). It does not ask: check that the id is a drill instance, not a recovered server now serving production |
 | `CONFIRM=yes scripts/drs-test.sh recovery` | Start a **real** recovery (modifies the production igroup) |
 | `scripts/drs-test.sh settings '{"allowFenceStop":true}'` | Update host-record settings |
+| `scripts/drs-test.sh --backend <name> <command>` | The file system of a host when the lab has several (`inspect`, `settings`; see `host_backends`) |
+
+Another lab source: `DRS_FSXN_HOST=APP02 scripts/drs-test.sh drill`. The script finds the instance in the Terraform
+output `sources`.
 
 > **Before a real recovery,** if the old source may still be running, set `allowFenceStop` to true
 > (`scripts/drs-test.sh settings '{"allowFenceStop":true}'`). Otherwise the recovery fails closed at the prepare
@@ -152,6 +165,11 @@ aws ec2 start-instances --instance-ids <host instance>
   less data loss but has not been tested; drill it first with `snapshotSelection` (or the Automation parameter
   `SnapshotSelection`) if there is time. The ONTAP CLI lists the locked snapshots:
   `volume snapshot show -vserver <svm> -volume <vol> -fields snaplock-expiry-time`.
+- **After an anomaly alert, always pass `--snapshot`** and pick one created before the host record's `anomaly.since`.
+  The restore does not compare the snapshot with the anomaly, and `lastVerifiedGood` can still name a snapshot taken
+  after it (the freeze extends an older point's lock but leaves the mark). Compare the snapshot's creation time
+  (`lastVerifiedGood.createTime` and `verifiedHistory` in the host record, or
+  `volume snapshot show -vserver <svm> -volume <vol> -fields create-time`) with `since`.
 - The Lambda takes the LUNs offline, keeps the state before the restore as the unlocked snapshot `pre_restore_<epoch>`
   (checked on every volume before anything is overwritten), restores, and brings each LUN online. Delete the
   `pre_restore_*` snapshot once you no longer need the damaged data for analysis.
@@ -254,13 +272,15 @@ ladder from the ONTAP CLI (`volume modify -vserver <svm> -volume <vol> -snapshot
 any consistency group), wait out the last lock (at most `lock_max_hours`) and rerun.
 
 `CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
-terminates the DRS recovery instances of the lab source,
-disconnects and deletes its DRS source server, runs the Lambda `lab_cleanup` (a consistency group would block FSx
-volume deletion, and so would a deleted drill clone still in the recovery queue, so it purges `drl_*` and
-`drsfsxn_rt_*` entries, [#210](https://github.com/varunrai/fsx-ontap-drs/issues/210)), deletes the SSM parameters under `<prefix>/host`, `<prefix>/disks` and `<prefix>/onboarding`, deletes the DRS default
-replication and conversion security groups in the lab VPC (polling while replication network interfaces drain),
-runs `terraform destroy` (on failure it repeats the security-group step and retries once), deletes the EBS
-snapshots DRS made for the lab source, and lists leftovers. Every step tolerates "not found", so it can be rerun.
+terminates the DRS recovery instances of the lab sources, disconnects and deletes their DRS source servers, tears
+down drills still in the SVMs, runs the Lambda `lab_cleanup` (a consistency group would block FSx volume deletion,
+and so would a deleted drill clone still in the recovery queue, so it purges `drl_*` and `drsfsxn_rt_*` entries,
+[#210](https://github.com/varunrai/fsx-ontap-drs/issues/210)), deletes leftover `drsfsxn_rt_*` scratch volumes,
+deletes the SSM parameters under each lab prefix (`host`, `disks`, `onboarding`, `ladder`, `backup`), deletes the
+DRS default replication and conversion security groups in the lab VPC (polling while replication network
+interfaces drain), runs `terraform destroy` (on failure it repeats the security-group step and retries once),
+deletes the EBS snapshots DRS made for the lab sources, and lists leftovers. Every step tolerates "not found", so it
+can be rerun. The steps one by one, with their letters: [workflow.md](./workflow.md#tear-it-down-lab-downsh---yes-the-order-matters).
 
 - The lab source's snapshot ids are collected **before** its server is deleted (DRS cannot name them afterwards),
   and exactly those are deleted.
@@ -287,7 +307,19 @@ snapshots DRS made for the lab source, and lists leftovers. Every step tolerates
 - After a failback, a **reversed AZ-B recovery instance** may remain; terminate it in EC2.
 - If a security-group delete still reports "retry later" after polling (`LAB_DOWN_POLLS` x `LAB_DOWN_SLEEP`),
   rerun `scripts/lab-down.sh --yes` in a few minutes.
+- With `backup_air_gapped = true` the air-gapped vault stays, named in the output, until its recovery points reach
+  their minimum retention ([above](#restore-from-the-aws-backup-copy)).
 - Check afterwards that the billing resources (FSxN, NAT gateway, instances) are gone.
+
+Waits and polls can be tuned with environment variables:
+
+| Variable | Default | Used for |
+|---|---|---|
+| `LAB_DOWN_POLLS`, `LAB_DOWN_SLEEP` | 30, 10 | Polls and seconds between them: drill clones, scratch volumes, security groups, source-server deletes |
+| `LAB_DOWN_STALE_AFTER` | 3 | Polls before a clone FSx still lists is checked on ONTAP ([#253](https://github.com/varunrai/fsx-ontap-drs/issues/253)) |
+| `LAB_DOWN_BACKUP_POLLS` | 180 | Polls (x `LAB_DOWN_SLEEP`) for running AWS Backup jobs before destroy |
+| `LAB_DOWN_LOCK_SLEEP` | `LAB_DOWN_SLEEP`, else 60 | Seconds between lock checks with `--wait-locks` |
+| `LAB_DOWN_LOCK_MARGIN` | 300 | Seconds a lock counts as running past its expiry |
 
 ## Operational notes
 

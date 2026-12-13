@@ -11,7 +11,7 @@ A small, read-only **NOC-style status page** for the drill-aware DRS + FSxN iSCS
   - DRS replication is drawn to the staging area, reversed during failback.
   - A fenced source is greyed out with "IQN rotated".
 - **Data disks:** each instance card shows a tile per FSxN LUN (up to 22 in rows of 11), labelled with its drive letter and filled by NTFS usage (green < 75 %, amber < 90 %, red). Hover the strip for a pop-up table (drive, label, LUN, size, NTFS used, ONTAP used); click to pin it, Esc to close. Hovering or clicking an instance also opens its **drive panel**: a tile map grouped by FSxN volume (a compact table for six or fewer drives), the drives over 75 % (amber) or 90 % (red) listed worst first, a Windows | Storage switch for what the fill measures (space the guest has allocated, or blocks ONTAP has written), and the age of the guest report (amber after an hour). On a drill or recovery instance a drive that did not come back shows as a dashed gap, for example "20 of 22 drives". Each FSxN volume is drawn as a tank filled to its ONTAP used/size, plus a LUN badge; hovering it lists every LUN with its drive letter, the host and role it is mapped to, written (ONTAP) and allocated (NTFS) space, and serial.
-- **Two usage layers, kept separate:** host cards and drive tiles show **NTFS allocated** (guest view: what Windows thinks is used). The FSxN panel (tanks, LUN chips) shows **ONTAP written** (blocks actually written to the thin LUN, i.e. what the volume consumes). With thin LUNs they legitimately differ: e.g. a 30 GiB file pre-allocated with `fsutil file createnew` is 60 % NTFS but ~0 % ONTAP. Volume used also includes snapshot space (hourly snapshots, drill CG snapshots).
+- **Two usage layers, kept separate:** host cards and drive tiles show **NTFS allocated** (guest view: what Windows thinks is used). The FSxN panel (tanks, LUN chips) shows **ONTAP written** (blocks actually written to the thin LUN, i.e. what the volume consumes). With thin LUNs they legitimately differ: e.g. a 30 GiB file pre-allocated with `fsutil file createnew` is 60 % NTFS but ~0 % ONTAP. Volume used also includes snapshot space (the locked ladder snapshots, drill snapshots, `pre_restore_*`).
 - **Post-launch pipeline:** Trigger+reboot → SSM online → Prepare (FlexClone / Fence + rotate IQN) → Set IQN → Open SG → iSCSI login → Verify sessions → Attach disks → Finalize, plus Fail-closed on failure.
 - **FSxN panel:** SSD capacity, throughput vs. provisioned, IOPS and latency sparklines, iSCSI endpoints, every volume/clone with IOPS, latency and clone TTL.
 - **Event feed:** DRS jobs and post-launch runs from the last 24 h.
@@ -34,6 +34,9 @@ python3 server.py --no-terraform --region ap-southeast-1 --function <orchestrato
   [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...] \
   [--dr-subnet subnet-...] [--recovery-profile <profile>] [--post-launch-doc <post-launch-doc>]
 python3 server.py ... --drill-max-age-days 30 --progress-stale-hours 2 --readiness-ttl 300   # readiness limits (defaults shown)
+python3 server.py ... --ladder-stale-hours 2 --verified-warn-hours 48 --backup-test-max-age-days 30   # restore-point limits
+python3 server.py --discover    # also show other deployments found by their drs-fsxn:backend tag
+python3 server.py --backend name=fs2,function=F,fsx-id=fs-...,svm=S,prefix=/p,doc=D   # another deployment (repeatable; or --backends-file)
 python3 server.py ... --dump    # print one status JSON and exit (troubleshooting)
 python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
@@ -50,10 +53,10 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ② Drill | APP01 drill launched live: isolated SG → FlexClones appear from the CG snapshot → SG opens → paths come up → clone LUNs attached. SQL01 shows a drill that has been running for 20 h, with its clone TTL |
 | ③ Recovery | Source fenced (stopping → stopped), IQN rotated, recovery instance in AZ-B on the production LUNs |
 | ④ Failback | Reverse replication AZ-B → AZ-A staging (initial sync → continuous), then a failback launch into AZ-A fences the AZ-B instance |
+| ⑤ Incident | Node 02 down: its iSCSI LIF (an IP in the AZ-B subnet) is unreachable and stays on its home node, so MPIO runs at 2/4 with a latency spike until the node returns. A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
 | ⑧ Many file systems | The fleet of ⑦ plus eleven file systems without hosts (one unreachable, one critical, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
-| ⑤ Incident | Node 02 down: its iSCSI LIF (an IP in the AZ-B subnet) is unreachable and stays on its home node, so MPIO runs at 2/4 with a latency spike until the node returns. A drill clone past its TTL, a drill that failed closed at *Verify sessions* (re-isolated), and replication lag |
 
 ## Live data sources (all read-only)
 
@@ -70,6 +73,8 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | Drive letters, labels, NTFS size/free per LUN | Guest disk report in SSM `<prefix>/disks/<instance-id>` (see below) |
 | ONTAP LUN size/used/serial | `/storage/luns` (in the same batched `ontap_get`) |
 | Pipeline progress | `ssm describe-automation-executions` + `get-automation-execution` (step statuses) |
+| Restore points (readiness) | ONTAP snapshots of each production volume with their lock times (`/storage/volumes/{uuid}/snapshots`, GET only), and SSM `get-parameters-by-path <prefix>/backup` (written by `backup-restore-test.sh`) |
+| Other deployments (`--discover`, hosted default) | `resourcegroupstaggingapi get-resources` for Lambda functions with the `drs-fsxn:backend` tag |
 | ONTAP LIFs, iSCSI sessions, volumes/clones, LUNs, igroups, LUN maps | Local server: **one** orchestrator Lambda invocation, `ontap_get` with a `requests` batch (GET only). Hosted page: the same GET requests sent straight to ONTAP by the status Lambda, with a read-only ONTAP user (no orchestrator call) |
 
 How the collector derives state:
@@ -77,7 +82,7 @@ How the collector derives state:
 - **LUNs:** the instance's IQN → igroups that contain it → LUN maps → volumes. `drl_*` FlexClones carrying the drill marker comment count as clones; the owner and expiry come from that comment.
 - **Drive letters:** only Windows knows the LUN → letter mapping. `Publish-FsxnDiskReport` (guest library) writes a compact JSON (`t`, and per disk `s` serial, `n`, `b` bytes, `p` partitions with `l` letter, `lb` label, `b`, `f` free) to `<prefix>/disks/<instance-id>`. The Windows disk serial equals the ONTAP LUN `serial_number`, which is the join key. It runs at the end of every post-launch attach, and every 30 min through the SSM association `drs-fsxn-disk-report` on instances tagged `drs-fsxn:host` (DRS copies the tag to drills and recoveries). It is best-effort and never fails an attach; drill teardown deletes the report. Without a report the tiles show `•`, and the fill falls back to ONTAP thin usage (shown hatched).
 - **Network:** SG IDs from Terraform outputs (falling back to SG names containing `drill` / `prod` / `isolated`).
-- **Readiness:** `readiness.py` (pure functions) turns the host record, source server, production instance, launch settings, drill jobs and the `onboard.sh` progress record into nine checks and a readiness state; crit checks and an old last drill become host alerts. A host that only has a progress record is listed too. Rules and severities: [docs/status-page.md](../docs/status-page.md#onboarding-and-readiness).
+- **Readiness:** `readiness.py` (pure functions) turns the host record, source server, production instance, launch settings, drill jobs, the `onboard.sh` progress record, the volumes' snapshots and the backup-test records into thirteen checks (nine for onboarding and launch, four for restore points) and a readiness state; crit checks and an old last drill become host alerts. A host that only has a progress record is listed too. Rules and severities: [docs/status-page.md](../docs/status-page.md#onboarding-and-readiness).
 - **Host state:** `failback` if DRS replication direction is FAILBACK; `recovered` if the host record's production instance is a non-drill recovery instance; `drill` if a drill instance is running; otherwise `protected`, or `unprotected` if there is no source server.
 - **Nodes:** derived from the iSCSI LIFs (ONTAP `/cluster/nodes` returns nothing on FSxN). Node `-01` is in the preferred subnet, `-02` in the standby subnet; a node is down when all its home LIFs are down. A LIF IP belongs to its node's AZ subnet: on a real FSx failover (throughput change) the LIF went down on its home node and came back with it, and never moved to the partner.
 - **Alerts:**
@@ -85,6 +90,7 @@ How the collector derives state:
   - a failed post-launch run
   - replication lag above 300 s
   - a drill clone past its TTL
+  - every `crit` readiness check, and a last drill older than the limit
 
 Credentials are resolved once (`aws configure export-credentials`) and passed to every `aws` subprocess, refreshed 5 min before expiry. Otherwise each process signs in separately, and with `aws login` / SSO the parallel token refreshes get throttled (`429 ... CreateOAuth2Token: Rate exceeded`). Throttled calls are retried with backoff.
 
@@ -93,7 +99,7 @@ The pipeline and post-launch alerts only consider DRS-launched (drill/recovery) 
 A failing source does not blank the page: it appears in the red "Partial data" banner. Results are cached for 15 s (`--ttl`), and the page polls every 10 s.
 
 ### IAM for the operator running `server.py`
-`drs:Describe*`, `drs:GetLaunchConfiguration`, `drs:GetReplicationConfiguration`, `drs:ListLaunchActions`, `ssm:GetParametersByPath` (host records, disk reports and onboarding progress), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator.
+`drs:Describe*`, `drs:GetLaunchConfiguration`, `drs:GetReplicationConfiguration`, `drs:ListLaunchActions`, `ssm:GetParametersByPath` (host records, disk reports, onboarding progress and backup-test results), `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSubnets`, `ec2:DescribeLaunchTemplateVersions`, `fsx:DescribeFileSystems`, `cloudwatch:GetMetricData`, `ssm:DescribeAutomationExecutions`, `ssm:GetAutomationExecution`, `lambda:InvokeFunction` on the orchestrator, and `tag:GetResources` with `--discover`.
 
 > ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills. For a wider audience use the hosted page, whose role has no `lambda:Invoke*` (see [Hosting](#hosting) and S-1); the local server always invokes the orchestrator with the operator's credentials.
 
@@ -143,7 +149,8 @@ with every ONTAP read. A `--backend` entry takes the same name as `registry=<nam
                       workflow{executionId, status, started, steps[{name, status}]} }],
           drillJob{ jobId, status, launchStatus, phase, startedAt, elapsedMinutes } | null,
           readiness{ state: ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over,
-                     checks[{ id: preflight|agent|replication|tag|record|launchTemplate|launchConfig|postLaunch|lastDrill,
+                     checks[{ id: preflight|agent|replication|tag|record|launchTemplate|launchConfig|postLaunch|lastDrill
+                                  |ladder|verified|backup|anomaly,
                               label, status: pass|warn|crit|running|pending|untested|na|unknown, text, fix,
                               progress{ pct|null, etaMinutes|null, phase, elapsedMinutes? } (replication while syncing, last drill while a drill runs) }],
                      progress{ status: running|done|failed, step, stepName, startedAt, updatedAt, error, stale } } }],

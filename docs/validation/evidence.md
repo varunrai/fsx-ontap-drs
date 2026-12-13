@@ -2,14 +2,17 @@
 
 What was tested, what it found and what closed it. The solution was validated in a lab (two AWS accounts: drills,
 a real recovery including a network partition with the old source still running, failback, iSCSI path loss and FSxN
-HA failover), again after the refactor (2026-11, the live runs listed in section 5) and for the locked restore
-points and the AWS Backup copy (2026-12, section 6) and for several file systems and SVMs on one orchestrator
-(2026-12, section 7). Every gap and bug found up to section 6 is fixed
-and has a regression test; section 7 lists its open findings with their issues. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
+HA failover), again after the refactor (2026-11, the live runs listed in section 5), for the locked restore points
+and the AWS Backup copy (2026-12, section 6), for several file systems and SVMs on one orchestrator (2026-12,
+section 7) and for DRS's OPTIMAL launch mode and the run 10 follow-ups (2026-12, section 8). Each finding's row
+says whether it was fixed (with a regression test), documented or left open, and the gaps' last column links the
+issues that remain. What a run did not cover is listed at the end of its section. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
 each safety control is in [safety-model.md](../safety-model.md) and [architecture.md](../architecture.md).
 
-`G-` (gap), `T-` (test), `B-` (bug), `L-` (lab finding) and `F-` (post-refactor finding) are stable names. They
-appear in code comments and in the other docs and are **lab-internal references, not tickets**. Paths below are as
+`G-` (gap), `T-` (test), `B-` (bug), `L-` (lab finding), `F-` (post-refactor finding), `R-` and `R-F` (restore-point
+tests and findings, section 6), `M-` and `M-F` (several file systems, section 7) and `N-` (OPTIMAL launches,
+section 8) are stable names. They appear in code comments and in the other docs and are **lab-internal references,
+not tickets**. Paths below are as
 they were at the time (`lambda/`, `terraform/`, `guest/` are now `src/orchestrator/`, `examples/lab/` and
 `src/guest/`). Account and instance ids are placeholders.
 

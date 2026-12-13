@@ -108,14 +108,15 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
      volume: ONTAP cannot lock snapshots on a volume that belongs to a consistency group ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)). For several volumes the three locked selections fail closed before anything is cloned,
      and `register_source` accepts such a host only with `snapshotSelection=latest`.
    - `matchDrsPit`: the newest locked snapshot not later than the DRS point in time.
-   - `lastVerifiedGood`: the snapshot the last passed drill recorded (below).
+   - `lastVerifiedGood`: the snapshot the last passed drill recorded (below). It is used as recorded: the code checks
+     only that every volume still has it, not its lock and not a recorded `anomaly.since`.
    - `latest`: the old behaviour, a fresh drill snapshot of now (a consistency-group snapshot for several volumes).
 
    No matching locked snapshot: the drill fails closed and nothing is cloned; the message names the fix (set up
    the ladder, or `snapshotSelection=latest`). **Upgrading:** hosts registered before #180 have no ladder, so
    their drills fail this way until `onboard.sh` is rerun (it adds the ladder) or the host record sets `latest`.
-   A recorded `anomaly.since` limits the choice to snapshots taken before it; a `since` without a time zone fails
-   closed. The Automation parameter `SnapshotSelection` takes the same values (or `default`) for one run. Several volumes without a configured consistency group fail closed
+   A recorded `anomaly.since` limits `newestLocked` and `matchDrsPit` to snapshots taken before it; a `since`
+   without a time zone fails closed. The Automation parameter `SnapshotSelection` takes the same values (or `default`) for one run. Several volumes without a configured consistency group fail closed
    ([safety-model.md](./safety-model.md#fail-closed-rules)); only `latest` honours `allowInconsistentSnapshots`.
 3. One FlexClone per volume, `drl_<id>_<volume>`, with the comment
    `drs-fsxn-drill instance=… job=… host=… expires=…` and the QoS policy `drs_drill_qos` (QoS policy names are unique across the cluster, so a second SVM on the
@@ -234,8 +235,9 @@ volume for what the workload rewrites in the longest retention ([R-F4](validatio
 2. **Every schedule tick** ONTAP takes a snapshot and locks it. It removes the oldest snapshots beyond a copy's
    `count`, but never one whose lock is still running, so keep `count` × interval close to the retention.
 3. **Drills** clone a locked snapshot by default (`snapshotSelection`): `newestLocked`, or `matchDrsPit` (the newest
-   locked snapshot at or before the DRS point in time). With an anomaly recorded, only snapshots taken strictly
-   before its `since` count. The clone gets policy `none` and locking off at once, so
+   locked snapshot at or before the DRS point in time). With an anomaly recorded, these two count only snapshots
+   taken strictly before its `since`; a `lastVerifiedGood` drill clones the recorded point as it is. The clone gets
+   policy `none` and locking off at once, so
    it never takes locked snapshots of its own ([#201](https://github.com/varunrai/fsx-ontap-drs/issues/201)).
 4. **A passed drill** marks the snapshot it cloned as `lastVerifiedGood` and extends its lock to
    `verified_lock_hours`. The daily `sweep` alerts when a host has no verified point, when its lock is ending, or
@@ -243,7 +245,9 @@ volume for what the workload rewrites in the longest retention ([R-F4](validatio
 5. **Every hour** `ladder_check` runs two checks: the anomaly check and the drift check (below).
 6. **Restore** (`scripts/restore-lun.sh`, Lambda action `restore_luns`, never automatic). With the host stopped it
    keeps the current state as an unlocked `pre_restore_<epoch>` snapshot and puts each LUN back with single-file
-   SnapRestore from the chosen locked snapshot; every newer snapshot stays. Lab run 9: 3 to 4 s on ONTAP, about 2 min
+   SnapRestore from the chosen snapshot (default `lastVerifiedGood`); every newer snapshot stays. The restore does
+   not compare the snapshot with a recorded anomaly: after an anomaly, name one taken before its `since`
+   ([lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapshot)). Lab run 9: 3 to 4 s on ONTAP, about 2 min
    40 s to 5 min from host stop to healthy disks ([R-06](validation/evidence.md#r-06)).
 7. **The AWS Backup copy** backs up every volume tagged `drs-fsxn:protect=true` to a vault outside the file system,
    optionally copied to a logically air-gapped vault and to another account or Region. A volume restored from it
@@ -255,8 +259,10 @@ Every hour `ladder_check` compares each protected volume's snapshot space with t
 space grows when blocks are overwritten, so a rewrite of much of the volume in an hour, which is what ransomware
 does, shows here. Growth of `anomaly_growth_pct` (default 20) percent of the volume per hour sets `anomaly` on the
 host with `since` = the previous sample's time, extends the verified point's lock and sends
-`DRS-FSxN ANOMALY <host>`. While it is set, drills and the verified mark only use snapshots taken before `since`.
-Only an operator clears it (`clear_anomaly`). Details and edge cases: [safety model](./safety-model.md#fail-closed-rules).
+`DRS-FSxN ANOMALY <host>`. While it is set, `newestLocked` and `matchDrsPit` drills and the verified mark only use
+snapshots taken before `since`. A `lastVerifiedGood` drill and a restore without `--snapshot` use the recorded
+`lastVerifiedGood`, which can be newer than `since`: check it before you use either. Only an operator clears the
+anomaly (`clear_anomaly`). Details and edge cases: [safety model](./safety-model.md#fail-closed-rules).
 
 ### Drift check (#202)
 
@@ -290,6 +296,7 @@ blocked: drift means new restore points are weaker, not that data is damaged. A 
 | Orchestrator Lambda (stdlib ONTAP REST client, mode logic, workflows); layout [below](#orchestrator-code-layout) | [src/orchestrator/drs_fsxn](../src/orchestrator/drs_fsxn) |
 | Guest library | [src/guest/FsxnDr.ps1](../src/guest/FsxnDr.ps1) |
 | Terraform module (Lambda, SSM documents, EventBridge, IAM, SNS, security groups) and the Automation template | [modules/orchestrator/](../modules/orchestrator) |
+| AWS Backup copy of the protected volumes (optional) | [modules/backup/](../modules/backup), [onboarding](./onboarding.md#backup-copy-aws-backup) |
 | Lab infrastructure and the existing-server example | [examples/lab/](../examples/lab), [examples/existing/](../examples/existing) |
 | Preflight checks | [src/onboarding/](../src/onboarding) |
 | Operator scripts | [scripts/](../scripts) |
@@ -311,7 +318,8 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 | [recovery.py](../src/orchestrator/drs_fsxn/recovery.py) | Fencing, IQN rotation, clearing the old sessions |
 | [launch.py](../src/orchestrator/drs_fsxn/launch.py) | `early_trigger`, `open_network`, `verify_sessions`, containment, `finalize` |
 | [onboarding.py](../src/orchestrator/drs_fsxn/onboarding.py) | `register_source`, `inspect` |
-| [lab.py](../src/orchestrator/drs_fsxn/lab.py) | `LabTools` (`lab_setup`, `lab_cleanup`), reachable only with `ENABLE_LAB_ACTIONS=true` |
+| [restore_points.py](../src/orchestrator/drs_fsxn/restore_points.py) | Locked restore points ([below](#locked-restore-points-the-ladder)): `ensure_ladder`, the verified mark after a passed drill, `ladder_check` (anomaly and drift), `clear_anomaly`, `restore_luns` |
+| [lab.py](../src/orchestrator/drs_fsxn/lab.py) | `LabTools` (`lab_setup`, `lab_cleanup`, `lab_release_ladder`), reachable only with `ENABLE_LAB_ACTIONS=true` |
 | [config.py](../src/orchestrator/drs_fsxn/config.py), [logic.py](../src/orchestrator/drs_fsxn/logic.py) | Environment settings; the pure rules (mode, naming, ownership guards) |
 | [ontap.py](../src/orchestrator/drs_fsxn/ontap.py), [aws.py](../src/orchestrator/drs_fsxn/aws.py), [preflight_facts.py](../src/orchestrator/drs_fsxn/preflight_facts.py) | The ONTAP REST client, the boto3 adapter, the read-only preflight facts |
 
@@ -394,8 +402,11 @@ file_systems = {
 - `lab-down.sh` runs each per-file-system step once per registry name on the one Lambda and reads both teardown
   result shapes (`held`/`removed`, or `backends.<name>.held`/`.removed`).
 - Every file system's security group gets the drill and recovery iSCSI rules and ONTAP REST from the Lambda; the
-  drill-iSCSI SG may reach each of them. The first file system (`default` first) keeps the single form's resource
-  addresses; the others' rules are keyed by name, so adding a file system never replaces another one's rules. Entries
+  drill-iSCSI SG may reach each of them. The first file system keeps the single form's resource addresses and the
+  others' rules are keyed by name. "First" is `default` when there is one, else the first name in sort order: with a
+  `default` entry, adding a file system never replaces another one's rules; without one, adding a name that sorts
+  first moves the previous first file system's rules to new addresses (Terraform replaces them). Give the file system
+  you start with the name `default`. Entries
   that share a security group (two SVMs of one file system) set `manage_security_group_rules = false` on all but
   one, or the plan fails: AWS refuses a duplicate rule.
 - Disk reports stay under `/<name_prefix>/disks/` for every file system: the guest's DiskReport document knows only
@@ -448,8 +459,8 @@ The example is a one-volume host. A host whose LUNs span volumes also has `consi
 ```
 
 `lastVerifiedGood` and `verifiedHistory` are written by `finalize` after a passed drill. `anomaly` is set by the
-hourly `ladder_check`; while set, `anomaly.since` keeps drills and the verified mark to snapshots taken before
-that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest). `ladder` is written by `ensure_ladder`
+hourly `ladder_check`; while set, `anomaly.since` keeps `newestLocked` and `matchDrsPit` drills and the verified
+mark to snapshots taken before that time. `clear_anomaly` moves it to `anomalyHistory` (ten newest). `ladder` is written by `ensure_ladder`
 (`"assumed": true` when `ladder_check` took it from the policy for a host onboarded earlier); `ladderDrift` is
 written and removed only by `ladder_check`.
 

@@ -85,6 +85,7 @@ source server with the same `onboard.sh`.
 | Path | Contents |
 |---|---|
 | `modules/orchestrator/` | Terraform module: Lambda, SSM documents, EventBridge rules, IAM, SNS, isolated / drill-iSCSI / Lambda security groups |
+| `modules/backup/` | Optional Terraform module: the AWS Backup copy of the protected volumes, outside the file system ([onboarding](docs/onboarding.md#backup-copy-aws-backup)) |
 | `examples/lab/` | VPC, Multi-AZ FSxN, Windows source, DRS replication template; calls the module |
 | `examples/existing/` | The module only, wired to your existing FSxN, VPC, subnets and secret |
 | `src/orchestrator/` | Lambda source (package `drs_fsxn`) and its unit tests |
@@ -132,9 +133,14 @@ source server with the same `onboard.sh`.
   They need the host's LUNs in one volume: ONTAP
   cannot lock snapshots on consistency-group members, so a multi-volume host relies on the AWS Backup copy
   ([#196](https://github.com/varunrai/fsx-ontap-drs/issues/196)).
+- **One orchestrator for several file systems and SVMs ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125))**
+  was validated in lab run 10, and drills and a recovery on DRS's OPTIMAL launch mode in lab run 11
+  ([#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)); records in
+  [evidence sections 7 and 8](docs/validation/evidence.md#7-several-file-systems-and-svms-on-one-orchestrator-2026-12).
 - **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
   shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check` and
-  `terraform validate` for the module and both examples, and an identifier scrub gate.
+  `terraform validate` for both modules and both examples, `terraform test` with mock providers for the module and
+  the lab, and an identifier scrub gate.
 - **Open work** is tracked as [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues), including the
   hardening items (CHAP for production initiators, CA-signed TLS for ONTAP, a narrower orchestrator ONTAP role).
   See also [SECURITY.md](SECURITY.md).
@@ -142,13 +148,15 @@ source server with the same `onboard.sh`.
 ## Documents
 
 - [docs/architecture.md](docs/architecture.md): scope, why it works, post-launch workflow, components, orchestrator code layout
-- [docs/workflow.md](docs/workflow.md): what Terraform deploys, what each script does, the launch pipeline step by step
+- [docs/workflow.md](docs/workflow.md): what Terraform deploys, what each script does, the launch pipeline step by
+  step, and the reference tables (scripts, Lambda actions, module inputs)
 - [docs/safety-model.md](docs/safety-model.md): the control layers and fail-closed rules
 - [docs/onboarding.md](docs/onboarding.md): onboard an existing server
 - [docs/lab-guide.md](docs/lab-guide.md): the end-to-end lab
 - [docs/status-page.md](docs/status-page.md): the status page
 - [docs/cost.md](docs/cost.md): what costs money
 - [docs/validation/evidence.md](docs/validation/evidence.md): the evidence from the lab validation; open work is in the [issues](https://github.com/varunrai/fsx-ontap-drs/issues)
+- [status-page/README.md](status-page/README.md): the status page's data sources, derived state and JSON schema
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)
 
 ## License
