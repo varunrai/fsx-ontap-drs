@@ -51,72 +51,91 @@ class RecoveryMixin:
         return self._plan(ctx, RECOVERY, new_iqn, disks)
 
     def _rotate_iqn(self, ctx, new_iqn, allow_fence_stop):
-        """Fence the old source, then swap the production IQN for new_iqn in every igroup. Returns the LUNs."""
+        """Fence the old source, then swap the production IQN for new_iqn in every igroup. Returns the LUNs.
+
+        #291: the IQN being rotated in is recorded as pendingIqn (with pendingInstanceId) before any change, so a
+        rotation that stopped half-way (the igroups already hold it, the record does not) does not block a recovery
+        launched on another instance: its LUN lookup and the I-5 check accept the pending IQN, and the pending
+        instance is fenced like the old source.
+        """
         instance_id, host, record = ctx["instance_id"], ctx["host"], ctx["rec"]
         old_iqn = record["iqn"]
         old_instance = record.get("instanceId") or ctx["hints"].get("awsInstanceID")
         if old_instance == instance_id:
             raise FailClosed("host record points to this instance with a different IQN")
-        # Both IQNs: a retry after a rotation that stopped half-way finds LUNs under each.
-        luns = self._prod_luns(old_iqn, new_iqn)
+        pending_iqn, pending_instance = record.get("pendingIqn"), record.get("pendingInstanceId")
+        stale = pending_iqn if pending_iqn and pending_iqn not in (old_iqn, new_iqn) else None
+        prior = [old_iqn] + ([stale] if stale else [])  # the IQNs this rotation removes
+        # All of them and the new one: a retry after a rotation that stopped half-way finds LUNs under each.
+        luns = self._prod_luns(*prior, new_iqn)
         igroups = sorted({lun["igroup"] for lun in luns})
 
-        # 1. I-5, checked before any change: each igroup holds only the old and/or the new IQN. #278: every igroup that
-        # maps the LUNs, read from the LUN maps, not only those that hold the IQNs: another one would keep the LUNs
-        # shared with its initiators after the rotation.
+        # 1. I-5, checked before any change: every igroup that maps the LUNs holds only these IQNs. #278: read from the
+        # LUN maps, not only those that hold the IQNs: another one would keep the LUNs shared with its initiators.
+        allowed = set(prior) | {new_iqn}
         for igroup in self._igroups_mapping(luns):
-            self._assert_only_our_initiators(igroup, self._igroup_members(igroup), old_iqn, new_iqn,
-                                             "; nothing was changed")
+            self._assert_only_our_initiators(igroup, self._igroup_members(igroup), allowed, "; nothing was changed")
 
-        # 2. Fence the old source (G-02).
+        # 2. Record what is about to be rotated in (#291), then fence the old source (G-02) and, after a rotation
+        # that stopped half-way, the instance it was for.
+        if stale:
+            self._note(f"#291: a rotation to {stale} ({pending_instance}) stopped half-way; it is replaced")
+        self._update_host_record(host, {"pendingIqn": new_iqn, "pendingInstanceId": instance_id})
         self._fence_old_source(old_instance, old_iqn, allow_fence_stop)
+        if stale and pending_instance and pending_instance != instance_id:
+            self._fence_old_source(pending_instance, stale, allow_fence_stop)
 
         # 3. Rotate, then read back: each igroup must now hold the new IQN and nothing else.
         for igroup in igroups:
-            self._rotate_igroup(igroup, old_iqn, new_iqn)
+            self._rotate_igroup(igroup, prior, new_iqn)
         for igroup in igroups:
             final = self._igroup_members(igroup)
             if final != {new_iqn}:
                 raise FailClosed(f"igroup {igroup} initiators after rotation are {sorted(final)}, "
                                  f"expected only {new_iqn}")
 
-        # 4. Record the new owner, then shut down the old IQN's sessions (cleanup, not the fence: #152).
+        # 4. Record the new owner, then shut down the old IQNs' sessions (cleanup, not the fence: #152).
         self._update_host_record(host, {"iqn": new_iqn, "instanceId": instance_id,
                                         "previousInstanceId": old_instance, "previousIqn": old_iqn,
-                                        "recoveredAt": int(self.clock())})
+                                        "recoveredAt": int(self.clock())},
+                                 drop=("pendingIqn", "pendingInstanceId"))
         self._clear_old_sessions(host, old_instance, old_iqn)
+        if stale:
+            self._clear_old_sessions(host, pending_instance, stale)
         return luns
 
     @staticmethod
-    def _assert_only_our_initiators(igroup, members, old_iqn, new_iqn, suffix=""):
-        """Fail closed when the igroup holds any initiator but the old and new IQN (another host, or a concurrent
-        recovery). suffix is appended to the error message."""
-        extra = members - {old_iqn, new_iqn}
+    def _assert_only_our_initiators(igroup, members, allowed, suffix=""):
+        """Fail closed when the igroup holds any initiator outside `allowed` (the IQNs being rotated out and in):
+        another host, or a concurrent recovery. suffix is appended to the error message."""
+        extra = members - set(allowed)
         if extra:
             raise FailClosed(f"igroup {igroup} holds unexpected initiator(s) {sorted(extra)}; "
                              f"refusing to rotate (possible concurrent recovery){suffix}")
 
-    def _rotate_igroup(self, name, old_iqn, new_iqn):
-        """In one igroup: add new_iqn, then remove old_iqn (G-02/G-23). Each step is skipped when already done."""
+    def _rotate_igroup(self, name, old_iqns, new_iqn):
+        """In one igroup: add new_iqn, then remove each of old_iqns (G-02/G-23). Each step is skipped when done."""
+        allowed = set(old_iqns) | {new_iqn}
         igroup = self.ontap.igroup(self.cfg.svm, name)
         if not igroup:
             raise FailClosed(f"igroup {name} disappeared during rotation")
         members = self._members(igroup)
         # Checked again right before the change: it can differ from the check made before the fence.
-        self._assert_only_our_initiators(name, members, old_iqn, new_iqn)
+        self._assert_only_our_initiators(name, members, allowed)
 
         if new_iqn not in members:
             self.ontap.add_igroup_initiator(igroup["uuid"], new_iqn)
             # ONTAP REST has no atomic compare-and-set, so read again after the add. A foreign initiator now means a
             # concurrent recovery: undo our add, keep the old IQN and fail closed (#52b).
             current = self._igroup_members(name)
-            if current - {old_iqn, new_iqn}:
+            if current - allowed:
                 self.ontap.remove_igroup_initiator(igroup["uuid"], new_iqn)
-                raise FailClosed(f"igroup {name} gained initiator(s) {sorted(current - {old_iqn, new_iqn})} "
+                raise FailClosed(f"igroup {name} gained initiator(s) {sorted(current - allowed)} "
                                  "during rotation (concurrent recovery); rolled back, old IQN kept")
-        if old_iqn in members:
-            self.ontap.remove_igroup_initiator(igroup["uuid"], old_iqn)
-        self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
+        for old_iqn in old_iqns:
+            if old_iqn in members:
+                self.ontap.remove_igroup_initiator(igroup["uuid"], old_iqn)
+                self._note(f"G-02/G-23: igroup {name} initiator {old_iqn} -> {new_iqn}")
 
     # ------------------------------------------------------------------ fencing the old source
     def _fence_aws(self, operation, instance, fn, *args, **kwargs):

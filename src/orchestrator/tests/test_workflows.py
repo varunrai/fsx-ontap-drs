@@ -1198,6 +1198,58 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
         self.assertEqual(rec_of(aws)["instanceId"], SRC)
 
+    def _half_rotated(self):
+        """#291: a first recovery (DR) swapped the IQN in the igroup, then its record write failed: the igroup holds
+        DR's IQN, the record still names the old source, and pendingIqn says what was being rotated in."""
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        real = aws.put_param
+
+        def fail_the_owner_write(name, value, *a, **kw):
+            if name == HOST_PARAM and json.loads(value).get("instanceId") == DR:
+                raise RuntimeError("SSM throttled")
+            return real(name, value, *a, **kw)
+        aws.put_param = fail_the_owner_write
+        with self.assertRaisesRegex(RuntimeError, "SSM throttled"):
+            orch.prepare(DR)
+        aws.put_param = real
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", DR)}])
+        rec = rec_of(aws)
+        self.assertEqual((rec["instanceId"], rec["pendingIqn"], rec["pendingInstanceId"]),
+                         (SRC, logic.recovery_iqn("APP01", DR), DR))
+        dr2 = "i-0dddddddddddddddd"
+        aws.ri[dr2] = {**aws.ri[DR], "recoveryInstanceID": dr2}
+        aws.ips[dr2] = ["10.0.2.60"]
+        aws.states[dr2] = "running"
+        return orch, ontap, aws, dr2
+
+    def test_a_relaunch_after_a_half_finished_rotation_takes_over(self):  # #291
+        orch, ontap, aws, dr2 = self._half_rotated()
+        aws.states[DR] = "terminated"
+        plan = plan_of(orch.prepare(dr2))
+        self.assertEqual(plan["iqn"], logic.recovery_iqn("APP01", dr2))
+        self.assertEqual(ontap.igroups["ig_app01"]["initiators"], [{"name": logic.recovery_iqn("APP01", dr2)}])
+        rec = rec_of(aws)
+        self.assertEqual((rec["instanceId"], rec["previousInstanceId"]), (dr2, SRC))
+        self.assertNotIn("pendingIqn", rec)
+        self.assertNotIn("pendingInstanceId", rec)
+
+    def test_a_half_finished_rotation_whose_instance_still_runs_is_fenced(self):  # #291
+        orch, ontap, aws, dr2 = self._half_rotated()
+        ontap.sessions = [{"initiator": {"name": logic.recovery_iqn("APP01", DR)},
+                           "connections": [{"initiator_address": {"address": "10.0.2.50"}}]}]
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, f"old source {DR} still has 1 iSCSI session.*allowFenceStop"):
+            orch.prepare(dr2)
+        self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
+
+    def test_a_same_instance_retry_after_a_half_finished_rotation_completes(self):  # #291
+        orch, ontap, aws, _ = self._half_rotated()
+        self.assertEqual(plan_of(orch.prepare(DR))["iqn"], logic.recovery_iqn("APP01", DR))
+        rec = rec_of(aws)
+        self.assertEqual(rec["instanceId"], DR)
+        self.assertNotIn("pendingIqn", rec)
+
     def test_interleaved_recoveries_second_fails_closed(self):
         orch, ontap, aws = build(drill=False)
         aws.states[SRC] = "stopped"

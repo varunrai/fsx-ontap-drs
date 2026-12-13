@@ -146,8 +146,11 @@ step done only at fixed check points (3.5 s, 12.7 s, 39.9 s, then every 27 s), w
    keeps a stopped server's sessions for about 12 minutes, so a wait never ended early, and the forced removal in
    the next step is what cuts LUN access ([L-37](validation/evidence.md#l-37)). `FENCE_WAIT_SECONDS` (default 0) brings back a wait if you want one.
 3. **Rotate the IQN** in every production igroup: add `…:<host>-<id>`, force-remove the old IQN. The forced removal
-   is the fence.
-4. Update the host record (`iqn`, `instanceId`, `previousInstanceId`, `previousIqn`, `recoveredAt`).
+   is the fence. Before step 2 the record gets `pendingIqn` and `pendingInstanceId`, so a rotation that stops
+   half-way does not block a recovery launched on another instance: that one accepts and removes the pending IQN as
+   well, and fences its instance like the old source ([#291](https://github.com/varunrai/fsx-ontap-drs/issues/291)).
+4. Update the host record (`iqn`, `instanceId`, `previousInstanceId`, `previousIqn`, `recoveredAt`; the pending keys
+   are removed).
 5. **Clear the old sessions.** `vserver iscsi session shutdown` for every session of the old IQN, then one look
    5 s later. None left: ONTAP's session list is accurate at once. Sessions back while the old server is not stopping:
    it is still running (with no LUN access); the recovery continues and an SNS alert asks you to stop it. A server
