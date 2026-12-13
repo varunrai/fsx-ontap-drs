@@ -406,6 +406,11 @@ reset "$(jq -c '.params.ladder=["/drs-fsxn/ladder/app01_data"] | .params.backup=
 run lab-down.sh --yes
 grep -q 'delete-parameters --names /drs-fsxn/ladder/app01_data' "$LOG" && grep -q 'delete-parameters --names /drs-fsxn/backup/app01_data' "$LOG" \
   && ok "SSM ladder samples and backup test records deleted" || bad "ladder/backup params"
+# #285: more than one page (10) of parameters under one path: every one is deleted, in batches of 10
+reset "$(jq -c '.params.disks=[range(23) | "/drs-fsxn/disks/i-0\(.)"]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $(jq '.params.disks | length' "$STATE") -eq 0 && $(grep -c '^ssm delete-parameters --names /drs-fsxn/disks/' "$LOG") -eq 3 ]] \
+  && grep -q 'get-parameters-by-path --path /drs-fsxn/disks.*--output json' "$LOG" \
+  && ok "23 parameters under one path: all deleted in 3 batches" || bad "paged params ($(jq -c '.params.disks' "$STATE"))"
 
 # review #195 I4: the hourly ladder_check could freeze (extend) a lock while lab-down waits; its rule is disabled first
 reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks

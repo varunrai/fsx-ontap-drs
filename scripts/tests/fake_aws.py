@@ -271,7 +271,12 @@ def main(argv):
             out({"items": servers})
     elif (svc, op) == ("drs", "describe-recovery-instances"):
         ris = st.get("recovery_instances", [])
-        out(str(len(ris)) if q == "length(items)" else " ".join(ris) if ris else "None")
+        if q == "length(items)":
+            out(str(len(ris)))
+        elif opt(a, "--output") == "json":
+            out(ris)
+        else:
+            out(" ".join(ris) if ris else "None")
     elif (svc, op) == ("drs", "describe-recovery-snapshots"):
         want = opt(a, "--source-server-id")
         extra = {x[0] for x in st.get("extra_servers", [])}
@@ -315,7 +320,11 @@ def main(argv):
         out({})
     elif (svc, op) == ("ssm", "get-parameters-by-path"):
         sub = opt(a, "--path").rsplit("/", 1)[1]
-        out(" ".join(st.get("params", {}).get(sub, [])) or "None")
+        names = st.get("params", {}).get(sub, [])
+        if opt(a, "--output") == "json":
+            out(names)  # #285: the CLI applies --query to all pages together
+        else:  # text: --query runs per page of 10, one line per page (what lab-down used to read with read -a)
+            out("\n".join(" ".join(names[i:i + 10]) for i in range(0, len(names), 10)) or "None")
     elif (svc, op) == ("ssm", "put-parameter"):
         st.setdefault("puts", []).append({"name": opt(a, "--name"), "value": opt(a, "--value")})
         out({"Version": len(st["puts"])})
