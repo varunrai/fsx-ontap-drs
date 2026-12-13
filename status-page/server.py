@@ -187,14 +187,30 @@ def make_handler(cache):
             super().__init__(*a, directory=WEB, **kw)
 
         def log_message(self, fmt, *a):
-            if "/api/" in (a[0] if a else ""):
+            if "/api/" in str(a[0] if a else ""):  # send_error logs with an int first
                 sys.stderr.write("%s - %s\n" % (self.log_date_time_string(), fmt % a))
 
         def end_headers(self):
             self.send_header("Cache-Control", "no-store")
             super().end_headers()
 
+        def _host_ok(self):
+            """#323: answer only requests addressed to this server by name. A DNS-rebinding page points its own name
+            at 127.0.0.1 and reads the full, unredacted topology unless the Host header is checked."""
+            port = self.server.server_address[1]
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return True
+            self.send_error(403, "Forbidden: use http://127.0.0.1:%d/" % port)
+            return False
+
+        def do_HEAD(self):
+            if self._host_ok():
+                super().do_HEAD()
+
         def do_GET(self):
+            if not self._host_ok():
+                return
             if self.path.split("?")[0] != "/api/status":
                 return super().do_GET()
             if cache is None:

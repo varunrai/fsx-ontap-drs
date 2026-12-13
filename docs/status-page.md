@@ -258,7 +258,9 @@ security-group options, the readiness limits, `--backend`, `--backends-file`, `-
 ### Local and read-only
 
 - The local server binds to `127.0.0.1` only. Do not expose it: the data describes your DR topology (addresses,
-  IQNs, instance ids).
+  IQNs, instance ids). It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>` (403 for any
+  other `Host`), so a web page cannot read it through DNS rebinding
+  ([#323](https://github.com/varunrai/fsx-ontap-drs/issues/323)).
 - It runs with **your** AWS credentials through the AWS CLI and changes nothing. It reads DRS, SSM, EC2, FSx and
   CloudWatch, and makes one batched invoke of the orchestrator with the `ontap_get` action (ONTAP GET requests only).
 - `lambda:InvokeFunction` cannot be restricted to the `ontap_get` action, so anyone allowed to run the local server

@@ -104,7 +104,7 @@ A failing source does not blank the page: it appears in the red "Partial data" b
 > ⚠️ `lambda:InvokeFunction` cannot be limited to the `ontap_get` action. Anyone allowed to invoke the orchestrator can also run its other actions. That's fine for the operators who run drills. For a wider audience use the hosted page, whose role has no `lambda:Invoke*` (see [Hosting](#hosting) and S-1); the local server always invokes the orchestrator with the operator's credentials.
 
 ## Security
-- The local server binds to **127.0.0.1 only**, and the page and API are read-only. Do not expose it: the JSON describes your DR topology (IPs, IQNs, instance IDs). The hosted page serves a redacted copy instead.
+- The local server binds to **127.0.0.1 only**, and the page and API are read-only. A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` gets 403 (#323: DNS rebinding). Do not expose it: the JSON describes your DR topology (IPs, IQNs, instance IDs). The hosted page serves a redacted copy instead.
 - All HTML output is escaped, and there are no third-party scripts or CDNs.
 
 ## Hosting
