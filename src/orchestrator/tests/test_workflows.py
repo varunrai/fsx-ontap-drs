@@ -2462,6 +2462,23 @@ class AnomalyTests(unittest.TestCase):
         orch.ladder_check()
         self.assertFalse(any(c[0] == "set_snapshot_expiry" for c in ontap.calls[calls:]))  # frozen once, not hourly
 
+    def test_an_anomaly_cleared_during_the_freeze_stays_cleared(self):  # #292
+        orch, ontap, aws = self._orch(rec_extra=self._verified(), used=10)
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        real = ontap.set_snapshot_expiry
+
+        def clear_meanwhile(*a, **kw):  # the operator clears the anomaly while the freeze extends the lock
+            out = real(*a, **kw)
+            orch.clear_anomaly("APP01", "APP01", "bulk load, checked")
+            return out
+        ontap.set_snapshot_expiry = clear_meanwhile
+        orch.ladder_check()
+        rec = rec_of(aws)
+        self.assertNotIn("anomaly", rec)
+        self.assertEqual(rec["anomalyHistory"][0]["reason"], "bulk load, checked")
+
     def test_a_hit_that_could_not_be_recorded_is_raised_again(self):
         orch, ontap, aws = self._orch(used=10)
         orch.ladder_check()

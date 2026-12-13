@@ -669,13 +669,19 @@ class RestorePointsMixin:
                 break
             self._note(f"#180: verified-good {candidate} is gone; nothing to freeze")
 
-        # Write only the keys this step owns, onto the freshest record.
+        # Write only the keys this step owns, onto the freshest record. #292: an anomaly an operator cleared meanwhile
+        # (clear_anomaly) stays cleared; the lock extension above stands.
         fresh = self.aws.get_json_param(self.cfg.host_param(host)) or {}
-        changes = {"anomaly": {**(fresh.get("anomaly") or record.get("anomaly") or {}), "frozen": True}}
+        if fresh.get("anomaly"):
+            changes = {"anomaly": {**fresh["anomaly"], "frozen": True}}
+        else:
+            changes = {}
+            self._note(f"#292: the anomaly on {host} was cleared during the freeze; it is not written back")
         fresh_mark = fresh.get("lastVerifiedGood") or {}
         if until and fresh_mark.get("snapshot") == name:  # a newer mark recorded meanwhile keeps its own lockUntil
             changes["lastVerifiedGood"] = {**fresh_mark, "lockUntil": until}
-        self._update_host_record(host, changes)
+        if changes:
+            self._update_host_record(host, changes)
         return until
 
     def clear_anomaly(self, hostname, confirm_hostname, reason):
