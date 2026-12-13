@@ -174,6 +174,15 @@ aws_try() {
   AERR="$(tr '\n' ' ' <"$e")"; rm -f "$e"
 }
 is_notfound() { grep -Eiq "$NOTFOUND" <<<"$AERR"; }
+# aout_list <array name>: the JSON list of strings in AOUT (an aws_try with --output json) into the array; 1 when AOUT
+# is not a list. #285: with --output text the CLI applies --query once per page and prints a line per page, so
+# `read -a` saw only the first page; with JSON it applies the query to all pages together.
+aout_list() {
+  local -n _list="$1"
+  _list=()
+  jq -e 'type == "array"' <<<"$AOUT" >/dev/null 2>&1 || return 1
+  mapfile -t _list < <(jq -r '.[] | select(. != null) | tostring' <<<"$AOUT")
+}
 # step_result <label> <step-letter> <done-msg>: classify the last aws_try
 step_result() {
   if [[ $ARC -eq 0 ]]; then ok "$1 $3"; return 0; fi
@@ -464,12 +473,13 @@ drs_teardown() {
     skipped "a) recovery instances: no DRS source server for the lab instance"
   else
     aws_try aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
-      --query 'items[].recoveryInstanceID' --output text
+      --query 'items[].recoveryInstanceID' --output json
+    if [[ $ARC -eq 0 ]] && ! aout_list RID_ARR; then
+      ARC=1 AERR="unreadable answer: $(head -c 200 <<<"$AOUT")"
+    fi
     if [[ $ARC -ne 0 ]]; then
       step_result "a) describe-recovery-instances" a "" || true
     else
-      RIDS="${AOUT//None/}"
-      read -r -a RID_ARR <<<"$RIDS"
       if [[ ${#RID_ARR[@]} -eq 0 ]]; then
         skipped "a) recovery instances: none for $SID"
       else
@@ -725,10 +735,9 @@ for dpfx in "${PREFIXES[@]}"; do
     skipped "d) SSM parameters: no usable lab prefix"
   else
     for sub in host disks onboarding ladder backup; do
-      aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output text
+      aws_try aws ssm get-parameters-by-path --path "$dpfx/$sub" --recursive --query 'Parameters[].Name' --output json
+      if [[ $ARC -eq 0 ]] && ! aout_list NAME_ARR; then ARC=1 AERR="unreadable answer: $(head -c 200 <<<"$AOUT")"; fi
       if [[ $ARC -ne 0 ]]; then step_result "d) get-parameters-by-path $dpfx/$sub" d "" || true; continue; fi
-      names="${AOUT//None/}"
-      read -r -a NAME_ARR <<<"$names"
       if [[ ${#NAME_ARR[@]} -eq 0 ]]; then skipped "d) no parameters under $dpfx/$sub"; continue; fi
       # delete-parameters takes at most 10 names per call
       for ((n = 0; n < ${#NAME_ARR[@]}; n += 10)); do
