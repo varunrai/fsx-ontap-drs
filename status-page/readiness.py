@@ -348,11 +348,14 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
                                            "(no drill in the DRS job history)", fix["drill"])
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
-    kind, detail, _ = drill_outcome(last, sid, now)
+    kind, detail, phase = drill_outcome(last, sid, now)
     if kind == "failed":
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed: {detail}", fix["drill"])
     if kind == "stalled":
         return _c("lastDrill", "crit", f"drill stalled: {detail}", fix["drill"])
+    if kind in ("running", "waiting"):  # #289: open past DRILL_STALE_HOURS (active_drill dropped it): it never finished
+        return _c("lastDrill", "crit", f"last drill {_age(age)} ago never finished: still {phase or kind}; check its "
+                                       "AttachLuns automation execution, then terminate the instance", fix["drill"])
     if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
         return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
                   fix["drill"])

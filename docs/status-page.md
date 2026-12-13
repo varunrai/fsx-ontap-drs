@@ -194,7 +194,9 @@ does. A record still `running` with no update for 2 hours is stale: the step it 
   agent", "DRS is starting the post-launch action", "running the post-launch action"), never as a failure. A drill is
   only reported as failed when DRS says so, and the page then shows the reason: the action's `failureReason`, "launch
   failed", or, when DRS gave none, where to look (the AttachLuns automation execution, the guest log group and the SNS
-  alert). If DRS has not started the action 30 minutes after the launch, the check is `crit` ("drill stalled").
+  alert). If DRS has not started the action 30 minutes after the launch, the check is `crit` ("drill stalled"). A
+  drill whose action is still running 6 hours after it started is no longer shown as in progress: it is `crit`
+  ("never finished"), never a success ([#289](https://github.com/varunrai/fsx-ontap-drs/issues/289)).
 - **Never drilled is `untested`, not a warning.** A host whose configuration is all correct but that has never been
   drilled has not proven it can recover, but nothing is wrong either. The "Last drill" check shows `untested`
   (blue, with the command for the first drill), the host shows `not drilled`, no alert is raised and the host stays

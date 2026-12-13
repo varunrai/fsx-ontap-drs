@@ -375,6 +375,17 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("35 min", c["text"])
         self.assertEqual(run(inp)["state"], "drift")
 
+    def test_a_post_launch_run_stuck_past_the_active_window_is_not_a_success(self):  # #289
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(7 * 60, "IN_PROGRESS", ended_ago=7 * 60 - 5)]
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "crit")
+        self.assertIn("never finished", c["text"])
+        self.assertNotIn("succeeded", c["text"])
+        self.assertEqual(run(inp)["state"], "drift")
+        inp["drillJobs"] = [launched_job(5 * 60, "IN_PROGRESS", ended_ago=5 * 60 - 5)]  # still inside the window
+        self.assertEqual(check(run(inp), "lastDrill")["status"], "running")
+
     def test_never_drilled_is_untested_not_a_warning(self):
         """A host that has never been drilled is unproven, not wrong: its own state, with the command to start."""
         inp = ready_inputs()
