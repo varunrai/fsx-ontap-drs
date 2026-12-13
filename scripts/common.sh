@@ -213,11 +213,31 @@ reboot_and_wait() { # reboot via the EC2 API and wait until the instance is back
   die "$iid did not come back after reboot"
 }
 
-source_server_id() { # by hostname hint (case-insensitive, FQDN or short name), excluding disconnected servers
-  local host; host="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
-  aws drs describe-source-servers --filters '{}' --output json | jq -r --arg h "$host" '
+# source_server_id <hostname> [instance-id]: the live (not disconnected) source server whose hostname hint has this
+# short name (case-insensitive; an FQDN is cut at the first dot). #318: when several share it (other domains, or one
+# added after onboarding), the instance id narrows them; without one, or still several, it fails and lists them,
+# rather than picking one (a recovery or a launch-template change would hit the other server).
+source_server_id() {
+  local host servers matches n
+  host="$(tr '[:upper:]' '[:lower:]' <<<"${1%%.*}")"
+  servers="$(aws drs describe-source-servers --filters '{}' --output json)" || return 1
+  matches="$(jq -c --arg h "$host" '
     [.items[] | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
-      | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")] | .[0].sourceServerID // empty'
+      | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")
+      | {id: .sourceServerID, instance: (.sourceProperties.identificationHints.awsInstanceID // ""),
+         hostname: (.sourceProperties.identificationHints.hostname // "")}]' <<<"$servers")" || return 1
+  n="$(jq length <<<"$matches")"
+  if (( n > 1 )) && [[ -n "${2:-}" ]]; then
+    matches="$(jq -c --arg i "$2" 'map(select(.instance == $i))' <<<"$matches")"
+    n="$(jq length <<<"$matches")"
+  fi
+  if (( n > 1 )); then
+    log "ERROR: $n live DRS source servers have the short name $host:" \
+      "$(jq -r 'map("\(.id) (\(.hostname), \(.instance))") | join("; ")' <<<"$matches");" \
+      "name the instance (DRS_FSXN_SRC) or set DRS_FSXN_SID"
+    return 1
+  fi
+  jq -r '.[0].id // empty' <<<"$matches"
 }
 
 source_server_by_instance() { # by EC2 instance id (unique), excluding disconnected servers

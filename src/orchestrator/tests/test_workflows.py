@@ -1164,6 +1164,29 @@ class DrillTests(unittest.TestCase):
         with self.assertRaisesRegex(FailClosed, "not registered"):
             orch.prepare(DR)
 
+    # #318: app01.dev and app01.prod share the short name APP01, and so the host record
+    def test_a_source_server_of_another_instance_with_the_same_short_name_fails_closed(self):
+        for drill in (True, False):
+            orch, ontap, aws = build(drill=drill)
+            aws.sources["s-1"]["sourceProperties"]["identificationHints"] = {
+                "hostname": "app01.prod.example.com", "awsInstanceID": "i-0eeeeeeeeeeeeeeee"}
+            ontap.calls.clear()
+            with self.assertRaisesRegex(FailClosed, "replicates i-0eeeeeeeeeeeeeeee.*same short name"):
+                orch.prepare(DR)
+            self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS | {"create_flexclone"}], [], drill)
+
+    def test_a_drill_after_a_recovery_launches_from_the_previous_instance(self):
+        orch, _, aws = build(drill=True)
+        rec = rec_of(aws)
+        rec.update({"instanceId": "i-0eeeeeeeeeeeeeeee", "previousInstanceId": SRC})
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        self.assertEqual(plan_of(orch.prepare(DR))["mode"], "drill")
+
+    def test_a_source_without_an_instance_hint_is_not_checked(self):
+        orch, _, aws = build(drill=True)
+        aws.sources["s-1"]["sourceProperties"]["identificationHints"].pop("awsInstanceID")
+        self.assertEqual(plan_of(orch.prepare(DR))["mode"], "drill")
+
 
 def inject_anomaly_during(aws, obj, method):
     """Simulate ladder_check writing an anomaly while another writer is between its read and its write (review #195)."""

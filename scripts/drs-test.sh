@@ -41,7 +41,7 @@ start_launch() {
   local sid job iid status launch i runs_query runs="" done=false filter
   runs_query='items[0].participatingServers[0].launchActionsStatus.runs[]'
   runs_query+='.{action:action.name,status:status,failure:failureReason}'
-  sid="$(source_server_id "$HOST")"
+  sid="$(source_server_id "$HOST" "$SRC")" || die "no single DRS source server for $HOST (see above)"
   [[ -n "$sid" ]] || die "no DRS source server for $HOST"
   job="$(aws drs start-recovery $1 --source-servers "sourceServerID=$sid" --query job.jobID --output text)"
   filter="{\"jobIDs\":[\"$job\"]}"

@@ -59,7 +59,21 @@ class OrchestratorBase:
         if not rec or not rec.get("iqn"):
             raise FailClosed(f"host {host} is not registered ({self.cfg.host_param(host)})")
         self._assert_own_record(host, rec)
+        self._assert_same_server(host, rec, hints, ri["sourceServerID"])
         return host, rec, hints
+
+    @staticmethod
+    def _assert_same_server(host, record, hints, source_server_id):
+        """#318: the host record is found by the short hostname only, so app01.dev and app01.prod would share one. The
+        source server's EC2 instance must be the record's instance or the one before it (a drill after a recovery
+        launches from the original source server). A source with no instance hint, or a record naming none, is not
+        checked. A host whose server was rebuilt is registered again (onboard.sh), which records its new instance."""
+        instance = hints.get("awsInstanceID")
+        known = sorted({record.get("instanceId"), record.get("previousInstanceId")} - {None, ""})
+        if instance and known and instance not in known:
+            raise FailClosed(f"source server {source_server_id} replicates {instance}, but the host record {host} "
+                             f"belongs to {known}: another server with the same short name? If {host} was rebuilt as "
+                             f"{instance}, register it again (onboard.sh)")
 
     def _assert_own_record(self, host, record):
         """#125: a host record of another backend (file system) is never acted on by this one."""

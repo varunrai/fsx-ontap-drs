@@ -16,7 +16,7 @@
 . "$(dirname "$0")/common.sh"
 
 HOST="${DRS_FSXN_HOST:-$(tf_out source_hostname)}"   # generic HOST env is ignored
-SID="${DRS_FSXN_SID:-$(source_server_id "$HOST")}"
+SID="${DRS_FSXN_SID:-$(source_server_id "$HOST" "${DRS_FSXN_SRC:-$(tf_out_opt source_instance_id)}")}"
 [[ -n "$SID" && "$SID" != "None" ]] || die "source server for $HOST not found in DRS"
 DOC="${POST_LAUNCH_DOC:-$(tf_out post_launch_document)}"
 # LAUNCH_SUBNET_ID overrides the target subnet, e.g. the production subnet for a failback launch (T-21).
