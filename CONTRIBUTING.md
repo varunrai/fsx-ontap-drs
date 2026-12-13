@@ -47,8 +47,6 @@ bash scripts/check-no-ids.sh
 
 Python 3.12 and Ubuntu are what CI uses. Run `terraform fmt -recursive` before committing Terraform changes.
 
-- CI's syntax step is `bash -n scripts/*.sh scripts/tests/*.sh`, which checks only the first file (`bash -n` takes
-  the others as arguments to it). Use the loop above until CI is changed.
 - The guest library runs under Windows PowerShell 5.1 on the servers. `pwsh` (PowerShell 7) behaves differently in
   places (a lone object has no `.Count` in 5.1), so run Pester under `powershell.exe` too when you change
   `src/guest/`.
