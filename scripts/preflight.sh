@@ -74,7 +74,7 @@ if (Get-MSDSMSupportedHW | ? { \$_.VendorId -eq 'MSFT2005' -and \$_.ProductId -e
 fi
 
 DRS=""
-[[ -n "$HOSTNAME_HINT" ]] && SID="$(source_server_id "$HOSTNAME_HINT" 2>/dev/null || true)" || SID=""
+[[ -n "$HOSTNAME_HINT" ]] && SID="$(source_server_id "$HOSTNAME_HINT" "$INSTANCE" 2>/dev/null || true)" || SID=""
 [[ -n "${SID:-}" ]] && DRS="$(aws drs describe-source-servers --filters "{\"sourceServerIDs\":[\"$SID\"]}" \
   --query 'items[0].dataReplicationInfo.dataReplicationState' --output text 2>/dev/null || true)"
 [[ "$DRS" == "None" ]] && DRS=""
