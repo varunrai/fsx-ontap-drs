@@ -163,13 +163,15 @@ wait_ssm_online() {
   die "$iid not online in SSM"
 }
 
-# run_doc <instance> <document> '<parameters json>' -> waits and prints stdout
+# run_doc <instance> <document> '<parameters json>' -> waits and prints stdout. #283: returns 1 unless the command
+# reached Success: also when send-command fails (inside $(...) errexit does not stop it) and when the wait runs out.
 run_doc() {
-  local iid="$1" doc="$2" params="$3" cid status i
+  local iid="$1" doc="$2" params="$3" cid status="" i
   require_instance_id "$iid"
   cid="$(aws ssm send-command --instance-ids "$iid" --document-name "$doc" --parameters "$params" \
-    --query Command.CommandId --output text)"
-  for i in $(seq 1 180); do
+    --query Command.CommandId --output text)" || { log "ERROR: $doc: send-command to $iid failed"; return 1; }
+  [[ -n "$cid" && "$cid" != None ]] || { log "ERROR: $doc: send-command to $iid returned no command id"; return 1; }
+  for i in $(seq 1 "${RUN_DOC_POLLS:-180}"); do
     status="$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" \
       --query Status --output text 2>/dev/null || echo Pending)"
     case "$status" in
@@ -180,8 +182,14 @@ run_doc() {
         log "ERROR: $doc $status"
         return 1 ;;
     esac
-    sleep 10
+    sleep "${RUN_DOC_SLEEP:-10}"
   done
+  if [[ "$status" != Success ]]; then
+    aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" \
+      --query '[StandardOutputContent,StandardErrorContent]' --output text >&2 || true
+    log "ERROR: $doc on $iid did not finish: still ${status:-Pending} after the wait (command $cid)"
+    return 1
+  fi
   aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text
 }
 
