@@ -61,8 +61,10 @@ class RecoveryMixin:
         luns = self._prod_luns(old_iqn, new_iqn)
         igroups = sorted({lun["igroup"] for lun in luns})
 
-        # 1. I-5, checked before any change: each igroup holds only the old and/or the new IQN.
-        for igroup in igroups:
+        # 1. I-5, checked before any change: each igroup holds only the old and/or the new IQN. #278: every igroup that
+        # maps the LUNs, read from the LUN maps, not only those that hold the IQNs: another one would keep the LUNs
+        # shared with its initiators after the rotation.
+        for igroup in self._igroups_mapping(luns):
             self._assert_only_our_initiators(igroup, self._igroup_members(igroup), old_iqn, new_iqn,
                                              "; nothing was changed")
 

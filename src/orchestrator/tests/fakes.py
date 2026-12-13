@@ -352,6 +352,8 @@ class FakeOntap:
         out = self.maps
         if "lun.name" in f:
             out = [m for m in out if m["lun"]["name"] == f["lun.name"]]
+        if "lun.uuid" in f:
+            out = [m for m in out if m["lun"]["uuid"] == f["lun.uuid"]]
         if "igroup.name" in f:
             out = [m for m in out if m["igroup"]["name"] == f["igroup.name"]]
         return list(out)

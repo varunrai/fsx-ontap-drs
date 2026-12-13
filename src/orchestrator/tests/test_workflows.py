@@ -1187,6 +1187,17 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
         self.assertEqual(rec_of(aws)["instanceId"], SRC)
 
+    def test_a_lun_also_mapped_to_a_foreign_igroup_fails_closed_without_changes(self):  # #278
+        orch, ontap, aws = build(drill=False)
+        aws.states[SRC] = "stopped"
+        ontap.create_igroup("svm1", "ig_other", ["iqn.1991-05.com.microsoft:app02"])
+        ontap.map_lun("svm1", "/vol/app01_data/lun0", "ig_other", 0)
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "igroup ig_other holds unexpected initiator.*app02.*nothing was changed"):
+            orch.prepare(DR)
+        self.assertEqual([c for c in ontap.calls if c[0] in PROD_MUTATIONS], [])
+        self.assertEqual(rec_of(aws)["instanceId"], SRC)
+
     def test_interleaved_recoveries_second_fails_closed(self):
         orch, ontap, aws = build(drill=False)
         aws.states[SRC] = "stopped"
@@ -1950,6 +1961,15 @@ class RestoreTests(unittest.TestCase):
         ontap.igroups["ig_app01"]["initiators"].append({"name": "iqn.1991-05.com.microsoft:intruder"})
         with self.assertRaisesRegex(FailClosed, "intruder"):
             orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_restore_refuses_a_lun_also_mapped_to_a_foreign_igroup(self):  # #278
+        orch, ontap, _ = self._host()
+        ontap.create_igroup("svm1", "ig_other", ["iqn.1991-05.com.microsoft:app02"])
+        ontap.map_lun("svm1", "/vol/app01_data/lun0", "ig_other", 0)
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "igroup ig_other also holds.*app02"):
+            orch.restore_luns("APP01", confirm_hostname="APP01", dry_run=True)
         self.assertEqual(self._writes(ontap), [])
 
     def test_pruned_verified_point_says_expired_or_pruned(self):

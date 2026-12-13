@@ -76,8 +76,8 @@ fit and you should not continue.
   `-InitiatorPortalAddress` (the iSCSI GUI default) is replaced on a recovered instance, but bind it correctly on
   the source.
 - **The host IQN is mapped to its LUNs in an ONTAP igroup.** One host per IQN; shared igroups and WSFC are unsupported.
-  No other igroup may map the same LUNs: the orchestrator finds a host's LUNs through the igroups that hold its IQN,
-  so a second mapping to another initiator is not checked by a recovery or a restore.
+  No other igroup may map the same LUNs to another initiator: a recovery and a restore check every igroup that maps
+  the host's LUNs and fail closed on one ([#278](https://github.com/varunrai/fsx-ontap-drs/issues/278)).
 - **The tag `drs-fsxn:host=<HOSTNAME>`** (upper-case short computer name). `scripts/onboard.sh` sets it, writing
   only when it is missing or different, so the operator needs `ec2:DescribeTags` and `ec2:CreateTags` on the
   instance. For a server onboarded another way, set it by hand:
