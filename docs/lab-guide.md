@@ -156,7 +156,7 @@ For a LUN that is corrupted or encrypted (ransomware, a bad change). Nothing her
 
 ```bash
 aws ec2 stop-instances --instance-ids <host instance>              # the Lambda refuses a running host
-scripts/restore-lun.sh --hostname APP01 --dry-run                  # plan: snapshot (default lastVerifiedGood) and LUNs
+scripts/restore-lun.sh --hostname APP01 --dry-run                  # plan: snapshot (default lastVerifiedGood, see below) and LUNs
 scripts/restore-lun.sh --hostname APP01 --snapshot <name> --yes    # restore; omit --snapshot for lastVerifiedGood
 aws ec2 start-instances --instance-ids <host instance>
 ```
@@ -165,11 +165,12 @@ aws ec2 start-instances --instance-ids <host instance>
   less data loss but has not been tested; drill it first with `snapshotSelection` (or the Automation parameter
   `SnapshotSelection`) if there is time. The ONTAP CLI lists the locked snapshots:
   `volume snapshot show -vserver <svm> -volume <vol> -fields snaplock-expiry-time`.
-- **After an anomaly alert, always pass `--snapshot`** and pick one created before the host record's `anomaly.since`.
-  The restore does not compare the snapshot with the anomaly, and `lastVerifiedGood` can still name a snapshot taken
-  after it (the freeze extends an older point's lock but leaves the mark). Compare the snapshot's creation time
-  (`lastVerifiedGood.createTime` and `verifiedHistory` in the host record, or
-  `volume snapshot show -vserver <svm> -volume <vol> -fields create-time`) with `since`.
+- **After an anomaly alert** the restore uses only a snapshot taken before the host record's `anomaly.since`. Without
+  `--snapshot` it picks the newest verified point older than `since` (the plan names it), and it refuses a named
+  snapshot that is not older, or fails when no verified point is older. Then name an older locked snapshot
+  (`volume snapshot show -vserver <svm> -volume <vol> -fields create-time`). Pass `--allow-after-anomaly` only when you
+  have checked that a newer snapshot does not hold the damage, for example after a false alarm you have not yet
+  cleared with `clear_anomaly`.
 - The Lambda takes the LUNs offline, keeps the state before the restore as the unlocked snapshot `pre_restore_<epoch>`
   (checked on every volume before anything is overwritten), restores, and brings each LUN online. Delete the
   `pre_restore_*` snapshot once you no longer need the damaged data for analysis.

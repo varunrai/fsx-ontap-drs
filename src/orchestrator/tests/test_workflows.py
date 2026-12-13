@@ -1930,6 +1930,94 @@ class RestoreTests(unittest.TestCase):
             orch.restore_luns("APP01", snapshot="drsfsxn_gone", confirm_hostname="APP01")
         self.assertEqual(self._writes(ontap), [])
 
+    # #274: an anomaly means snapshots from `since` on may hold the damage
+    OLDER = "drsfsxn_hourly.2026-11-14_0000"
+
+    def _anomaly_host(self, since, history=True, **kw):
+        """A host with an anomaly since `since`: lastVerifiedGood LOCKED (01:00) and, with history, an older verified
+        point OLDER (00:00) in verifiedHistory."""
+        orch, ontap, aws = self._host(**kw)
+        for volume in ontap.vols:
+            ontap.add_snapshot(volume, self.OLDER, "2026-11-14T00:00:00Z", lock=LOCK_UNTIL)
+        rec = rec_of(aws)
+        rec["lastVerifiedGood"] = {"snapshot": LOCKED, "createTime": "2026-11-14T01:00:00Z"}
+        if history:
+            rec["verifiedHistory"] = [{"snapshot": LOCKED, "createTime": "2026-11-14T01:00:00Z"},
+                                      {"snapshot": self.OLDER, "createTime": "2026-11-14T00:00:00Z"}]
+        rec["anomaly"] = {"since": since, "frozen": True}
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        return orch, ontap, aws
+
+    def test_default_restore_skips_a_verified_point_from_the_anomaly_on(self):
+        orch, ontap, _ = self._anomaly_host("2026-11-14T00:30:00Z")
+        out = orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(out["snapshot"], self.OLDER)
+        self.assertEqual([c[2] for c in ontap.calls if c[0] == "restore_file"], [self.OLDER])
+        self.assertTrue(any("#274" in n and self.OLDER in n for n in out["notes"]))
+
+    def test_default_restore_counts_a_snapshot_taken_at_since_as_after_it(self):
+        orch, ontap, _ = self._anomaly_host("2026-11-14T01:00:00Z")
+        self.assertEqual(orch.restore_luns("APP01", confirm_hostname="APP01", dry_run=True)["snapshot"], self.OLDER)
+
+    def test_default_restore_refuses_when_no_verified_point_is_older_than_the_anomaly(self):
+        orch, ontap, _ = self._anomaly_host("2026-11-13T23:00:00Z")
+        with self.assertRaisesRegex(FailClosed, "no verified point older than the anomaly"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+        orch, ontap, _ = self._anomaly_host("2026-11-14T00:30:00Z", history=False)
+        with self.assertRaisesRegex(FailClosed, "no verified point older than the anomaly"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_default_restore_judges_by_the_ontap_time_not_the_recorded_one(self):
+        orch, ontap, aws = self._anomaly_host("2026-11-14T00:30:00Z", history=False)
+        rec = rec_of(aws)
+        rec["lastVerifiedGood"]["createTime"] = "2026-11-13T00:00:00Z"  # wrong in the record; ONTAP says 01:00
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        with self.assertRaisesRegex(FailClosed, "no verified point older than the anomaly"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_a_named_snapshot_from_the_anomaly_on_is_refused(self):
+        orch, ontap, _ = self._anomaly_host("2026-11-14T00:30:00Z")
+        with self.assertRaisesRegex(FailClosed, f"{LOCKED} was taken at 2026-11-14T01:00:00Z.*allowAfterAnomaly"):
+            orch.restore_luns("APP01", snapshot=LOCKED, confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_a_named_snapshot_older_than_the_anomaly_is_restored(self):
+        orch, ontap, aws = self._anomaly_host("2026-11-14T00:30:00Z", history=False)
+        self.assertEqual(orch.restore_luns("APP01", snapshot=self.OLDER, confirm_hostname="APP01")["snapshot"],
+                         self.OLDER)
+
+    def test_allow_after_anomaly_restores_the_named_or_default_snapshot(self):
+        for snapshot in (LOCKED, None):
+            orch, ontap, _ = self._anomaly_host("2026-11-14T00:30:00Z")
+            out = orch.restore_luns("APP01", snapshot=snapshot, confirm_hostname="APP01", allow_after_anomaly=True)
+            self.assertEqual(out["snapshot"], LOCKED)
+            self.assertTrue(any("allowAfterAnomaly" in n for n in out["notes"]))
+
+    def test_an_unreadable_anomaly_time_refuses_the_restore(self):
+        orch, ontap, _ = self._anomaly_host("yesterday")
+        with self.assertRaisesRegex(FailClosed, "unreadable"):
+            orch.restore_luns("APP01", confirm_hostname="APP01")
+        self.assertEqual(self._writes(ontap), [])
+
+    def test_a_named_snapshot_with_an_unreadable_ontap_time_is_refused_during_an_anomaly(self):
+        orch, ontap, _ = self._anomaly_host("2026-11-14T00:30:00Z")
+        for snaps in ontap.snaps.values():
+            for snap in snaps:
+                if snap["name"] == self.OLDER:
+                    snap["create_time"] = ""
+        with self.assertRaisesRegex(FailClosed, "unreadable time"):
+            orch.restore_luns("APP01", snapshot=self.OLDER, confirm_hostname="APP01")
+
+    def test_without_an_anomaly_the_default_is_still_last_verified_good(self):
+        orch, ontap, aws = self._anomaly_host("2026-11-14T00:30:00Z")
+        rec = rec_of(aws)
+        del rec["anomaly"]
+        aws.params[HOST_PARAM] = json.dumps(rec)
+        self.assertEqual(orch.restore_luns("APP01", confirm_hostname="APP01")["snapshot"], LOCKED)
+
     def test_bookkeeping_error_after_the_restore_still_reports_success(self):
         orch, ontap, aws = self._host()
 

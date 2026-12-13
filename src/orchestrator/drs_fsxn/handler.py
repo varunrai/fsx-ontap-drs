@@ -120,7 +120,7 @@ def _actions(orch):
         "inspect": lambda e: orch.inspect(e.get("instanceId"), backend=e.get("backend")),
         "ensure_ladder": lambda e: orch.ensure_ladder(e["hostname"], e["schedules"], e.get("firstSnapshot", True)),
         "restore_luns": lambda e: orch.restore_luns(e["hostname"], e.get("snapshot"), e.get("confirmHostname", ""),
-                                                    _strict_bool(e, "dryRun")),
+                                                    _strict_bool(e, "dryRun"), _strict_bool(e, "allowAfterAnomaly")),
         "ladder_check": lambda e: orch.ladder_check(),
         "clear_anomaly": lambda e: orch.clear_anomaly(e["hostname"], e.get("confirmHostname", ""), e.get("reason", "")),
         "ontap_get": lambda e: _ontap_get(orch, e),
