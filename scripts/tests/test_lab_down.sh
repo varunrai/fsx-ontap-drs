@@ -321,6 +321,11 @@ z=$(line_of '^lambda invoke.*ontap_get'); t=$(line_of '^drs terminate-recovery-i
 reset "$(jq -c --arg l "$SOON" --arg p "$PAST" '.snap_locks=[$l,$p]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
 [[ $RC -eq 0 ]] && grep -q '^terraform .*destroy' "$LOG" && grep -q 'waiting' "$T/out" \
   && ok "--wait-locks waits for the lock, then tears down" || bad "--wait-locks (rc=$RC)"
+# #319: with --ignore-lock-check a ladder that could not be detached keeps locking: --wait-locks must not wait for ever
+reset "$(jq -c --arg l "$SOON" '.snap_locks=[$l] | .release_fails=true' <<<"$FULL")"; run lab-down.sh --yes --wait-locks --ignore-lock-check
+[[ $RC -eq 3 ]] && grep -q 'could not be detached' "$T/out" && grep -q 'would never end' "$T/out" \
+  && ! grep -q '^terraform .*destroy' "$LOG" && ok "--wait-locks with an undetached ladder: rc 3, no endless wait" \
+  || bad "wait with an undetached ladder (rc=$RC)"
 reset "$(jq -c '.snap_locks=["2099-01-01T00:00:00Z"]' <<<"$FULL")"; run lab-down.sh --yes --wait-locks
 [[ $RC -eq 3 ]] && ! grep -qE "$MUT" "$LOG" && grep -q 'longer than' "$T/out" \
   && ok "lock beyond lock_max_hours: rc 3 even with --wait-locks" || bad "beyond cap (rc=$RC)"
