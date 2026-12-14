@@ -5,8 +5,9 @@ file system, VPC and subnets. For a throw-away environment in a fresh account us
 
 **What changes on the server:**
 - The DRS agent is installed, replicating the boot disk only.
-- The instance gets the EC2 tag `drs-fsxn:host`. The tag enrols the server in the 30-minute `DiskReport` SSM
-  association, which runs a PowerShell document as SYSTEM: it rewrites `C:\ProgramData\FsxnDr\FsxnDr.ps1`, reads
+- The instance gets the EC2 tags `drs-fsxn:host` and `drs-fsxn:deployment=<name_prefix>`. The second enrols the
+  server in this deployment's 30-minute `DiskReport` SSM association
+  ([#317](https://github.com/varunrai/fsx-ontap-drs/issues/317)), which runs a PowerShell document as SYSTEM: it rewrites `C:\ProgramData\FsxnDr\FsxnDr.ps1`, reads
   the iSCSI disks and drive letters, and writes `<prefix>/disks/<instance-id>` with `ssm:PutParameter` (best
   effort). It does not log in, log out, mount or write to any disk.
 - Only with `--boot-login`: a SYSTEM startup task `FsxnBootLogin` and `C:\ProgramData\FsxnDr\boot-login.json`
@@ -82,6 +83,11 @@ fit and you should not continue.
   only when it is missing or different, so the operator needs `ec2:DescribeTags` and `ec2:CreateTags` on the
   instance. For a server onboarded another way, set it by hand:
   `aws ec2 create-tags --resources <instance-id> --tags Key=drs-fsxn:host,Value=<HOSTNAME>`.
+- **The tag `drs-fsxn:deployment=<name_prefix>`**, also set by `scripts/onboard.sh`. The `DiskReport` association
+  targets it, so two deployments never run each other's. A server onboarded before this tag existed gets it when
+  `onboard.sh` runs again (it changes nothing else on an onboarded server); until then its drive letters on the
+  status page are not refreshed. By hand: `aws ec2 create-tags --resources <instance-id> --tags
+  Key=drs-fsxn:deployment,Value=<name_prefix>`.
   The orchestrator may stop an instance only if it carries this tag; without it a real recovery with a running
   source fails closed ([safety-model](./safety-model.md#fail-closed-rules)).
 
@@ -464,8 +470,9 @@ real recovery is needed in that window, finish step 4 for that server first.
 - `ladder_check` keeps a non-`default` file system's samples under `<prefix>/ladder/<name>/` instead of
   `<prefix>/ladder/`. Its first run after the move only stores a sample, so snapshot-growth detection on the moved
   file systems resumes one hour later. The old samples under `<prefix>/ladder/<volume>` can be deleted.
-- Disk reports are read from `/<survivor name_prefix>/disks/`. The survivor's `DiskReport` association covers every
-  server with the `drs-fsxn:host` tag; step 5 lets the moved ones write there. The retired copy's `<prefix>/disks/*`
+- Disk reports are read from `/<survivor name_prefix>/disks/`. The survivor's `DiskReport` association covers the
+  servers tagged `drs-fsxn:deployment=<survivor name_prefix>`: re-tag the moved ones (or run `onboard.sh` against the
+  survivor); step 5 lets them write there. The retired copy's `<prefix>/disks/*`
   and its disk-report policy on the servers' roles can be deleted.
 - Scripts and operators use the survivor's `TF_DIR`, `DRS_FSXN_FN` and `DRS_FSXN_PREFIX`, and name the file system
   with `--backend` or `DRS_FSXN_BACKEND`. Alerts for every file system go to the survivor's SNS topic.

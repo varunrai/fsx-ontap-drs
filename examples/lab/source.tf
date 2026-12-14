@@ -68,9 +68,10 @@ resource "aws_instance" "source" {
   EOT
 
   tags = {
-    Name              = "${var.name_prefix}-${lower(each.key)}-source"
-    "drs-fsxn:host"   = each.key
-    "drs-fsxn:source" = "true"
+    Name                  = "${var.name_prefix}-${lower(each.key)}-source"
+    "drs-fsxn:host"       = each.key
+    "drs-fsxn:source"     = "true"
+    "drs-fsxn:deployment" = var.name_prefix # #317: the DiskReport association targets this deployment's hosts
   }
 
   lifecycle {

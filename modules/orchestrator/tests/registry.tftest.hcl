@@ -650,3 +650,83 @@ run "a_key_alias_is_refused" {
 
   expect_failures = [var.secret_kms_key_arns]
 }
+
+
+# #317: input validation and limits
+run "an_empty_discovery_prefix_is_refused" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id       = "sg-0cccccccccccccccc"
+    fsxn_management_ip           = "198.51.100.10"
+    svm_name                     = "svm1"
+    ontap_secret_arn             = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    status_discovery_name_prefix = ""
+  }
+
+  expect_failures = [var.status_discovery_name_prefix]
+}
+
+run "the_admin_secret_is_refused_as_the_status_secret" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id  = "sg-0cccccccccccccccc"
+    fsxn_management_ip      = "198.51.100.10"
+    svm_name                = "svm1"
+    ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    fsxn_file_system_id     = "fs-0aaaaaaaaaaaaaaaa"
+    enable_status_page      = true
+    status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
+}
+
+run "an_unshared_group_without_rules_is_refused" {
+  command = plan
+
+  variables {
+    file_systems = {
+      default = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+      fs2 = {
+        management_ip               = "198.51.100.20"
+        svm_name                    = "svm2"
+        ontap_secret_arn            = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-b"
+        security_group_id           = "sg-0dddddddddddddddd"
+        manage_security_group_rules = false
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
+}
+
+run "disk_reports_target_this_deployment_and_the_registry_can_grow" {
+  command = plan
+
+  variables {
+    file_systems = {
+      default = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+    }
+  }
+
+  assert {
+    condition     = one([for t in aws_ssm_association.disk_report.targets : "${t.key}=${join(",", t.values)}"]) == "tag:drs-fsxn:deployment=drs-fsxn"
+    error_message = "the DiskReport association targets this deployment's hosts only"
+  }
+  assert {
+    condition     = aws_ssm_parameter.backends[0].tier == "Intelligent-Tiering"
+    error_message = "the registry parameter must be able to grow past 4 KB"
+  }
+}

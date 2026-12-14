@@ -235,6 +235,12 @@ variable "status_discovery_name_prefix" {
   description = "Other orchestrator deployments (other FSx for ONTAP file systems) whose Lambda function name starts with this prefix and that carry the drs-fsxn:backend tag are shown on the status page. The status role may read SSM parameters under /<prefix>*. Deployments whose name_prefix does not start with it are not discovered."
   type        = string
   default     = "drs-fsxn"
+
+  validation {
+    # #317: "" would grant the unauthenticated page's role GetParametersByPath on parameter/* and match every function
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_.-]{2,}$", var.status_discovery_name_prefix))
+    error_message = "status_discovery_name_prefix must be at least 3 characters of letters, digits, '_', '.' or '-', starting with a letter or digit."
+  }
 }
 
 variable "status_discovery_secret_arns" {
