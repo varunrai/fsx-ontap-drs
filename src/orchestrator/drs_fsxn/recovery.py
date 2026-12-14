@@ -95,10 +95,14 @@ class RecoveryMixin:
                                  f"expected only {new_iqn}")
 
         # 4. Record the new owner, then shut down the old IQNs' sessions (cleanup, not the fence: #152).
-        self._update_host_record(host, {"iqn": new_iqn, "instanceId": instance_id,
-                                        "previousInstanceId": old_instance, "previousIqn": old_iqn,
-                                        "recoveredAt": int(self.clock())},
-                                 drop=("pendingIqn", "pendingInstanceId"))
+        #    sourceInstanceId: the instance DRS replicates for this host, which stays the original server after the
+        #    rotation; the #318 check of later steps and later recoveries accepts it (lab run 12).
+        owner = {"iqn": new_iqn, "instanceId": instance_id, "previousInstanceId": old_instance,
+                 "previousIqn": old_iqn, "recoveredAt": int(self.clock())}
+        source_instance = (ctx.get("hints") or {}).get("awsInstanceID") or record.get("sourceInstanceId")
+        if source_instance:
+            owner["sourceInstanceId"] = source_instance
+        self._update_host_record(host, owner, drop=("pendingIqn", "pendingInstanceId"))
         self._clear_old_sessions(host, old_instance, old_iqn)
         if stale:
             self._clear_old_sessions(host, pending_instance, stale)
