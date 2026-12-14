@@ -188,7 +188,10 @@ class StaticTest(HandlerCase):
 
     def test_symlinked_allowlisted_file_404(self):
         os.remove(os.path.join(self.web, "app.js"))
-        os.symlink(os.path.join(os.path.dirname(self.web), "secret"), os.path.join(self.web, "app.js"))
+        try:
+            os.symlink(os.path.join(os.path.dirname(self.web), "secret"), os.path.join(self.web, "app.js"))
+        except OSError as e:  # #328: Windows without the symlink right; the Lambda runs on Linux, where it is tested
+            self.skipTest(f"cannot create a symlink here: {e}")
         resp = self.handler()(event("/app.js"), None)
         self.assertEqual(resp["statusCode"], 404)
         self.assertNotIn("TOPSECRET", resp["body"])

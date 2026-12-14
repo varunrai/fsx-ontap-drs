@@ -37,7 +37,7 @@ variable "lambda_subnet_ids" {
 }
 
 variable "dr_subnet_id" {
-  description = "Subnet in the DR AZ for the DRS launch template and staging area. Not used by any resource here; passed through as an output for the DRS configuration scripts."
+  description = "Subnet in the DR AZ for the DRS launch template and staging area. The module creates nothing in it: it tags the Lambda with it, passes it to the status page's readiness checks (the expected launch subnet), and outputs it for the DRS configuration scripts."
   type        = string
 }
 
