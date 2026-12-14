@@ -110,6 +110,15 @@
   }
 
   function view() { return location.hash === "#readiness" ? "readiness" : "status"; }
+  // #326: write markup only when it changed. A rewrite on every poll (10 s; 1 s in demo) replaced the elements under the
+  // keyboard focus and reset "Copied" and "Selected"; returns whether it wrote, so listeners are bound only to new elements.
+  function setHtml(el, html) {
+    if (!el || el.dataset.html === html) return false;
+    el.innerHTML = html;
+    el.dataset.html = html;
+    return true;
+  }
+
   function applyView() {
     const v = view();
     $("#view-status").hidden = v !== "status";
@@ -129,6 +138,7 @@
   });
 
   function renderReadiness(d) {
+    if ($("#view-readiness").hidden) return;  // #326: drawn when its tab is shown (hashchange renders again)
     const order = Object.fromEntries(hostsByFs(d).map((g, n) => [g.fs.id, n]));
     const multi = fileSystemsOf(d).length > 1;
     const fsOf = (h) => fsIdsOf(h, d)[0];
@@ -136,23 +146,23 @@
       .sort((a, b) => (multi ? (order[fsOf(a)] ?? 9) - (order[fsOf(b)] ?? 9) : 0)
         || (RD_ORDER[a.readiness.state] ?? 9) - (RD_ORDER[b.readiness.state] ?? 9) || a.hostname.localeCompare(b.hostname));
     const bad = hosts.filter((h) => ["drift", "failed"].includes(h.readiness.state)).length;
-    $("#rd-count").innerHTML = bad ? `<b class="crit">${bad}</b>` : "";
+    setHtml($("#rd-count"), bad ? `<b class="crit">${bad}</b>` : "");
     if (!hosts.length) {
-      $("#rd-attention").innerHTML = "";
-      $("#rd-matrix").innerHTML = `<div class="dim">No hosts yet. Onboard a server with scripts/onboard.sh and it appears here while it runs.</div>`;
-      $("#rd-detail").innerHTML = "";
+      setHtml($("#rd-attention"), "");
+      setHtml($("#rd-matrix"), `<div class="dim">No hosts yet. Onboard a server with scripts/onboard.sh and it appears here while it runs.</div>`);
+      setHtml($("#rd-detail"), "");
       return;
     }
     renderAttention(hosts);
     if (!hosts.find((h) => hk(h) === ui.rdSelected)) ui.rdSelected = ui.selected && hosts.find((h) => hk(h) === ui.selected) ? ui.selected : hk(hosts[0]);
     const labels = hosts[0].readiness.checks.map((c) => c.label);
-    $("#rd-matrix").innerHTML = `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
+    const matrixChanged = setHtml($("#rd-matrix"), `<table class="rd-matrix"><thead><tr><th>Host</th>${labels.map((l) => `<th>${esc(l)}</th>`).join("")}<th>State</th></tr></thead><tbody>${
       hosts.map((h, n) => `${multi && (n === 0 || fsOf(h) !== fsOf(hosts[n - 1])) ? fsGroupRow(d, fsOf(h), labels.length + 2) : ""}<tr class="${hk(h) === ui.rdSelected ? "sel" : ""}" data-rd-host="${esc(hk(h))}" tabindex="0">
         <td><b>${esc(h.hostname)}</b></td>
         ${h.readiness.checks.map((c) => `<td title="${esc(`${c.label}: ${c.text}`)}">${glyph(c.status)}${
           c.progress?.pct != null ? `<div class="rd-pct">${esc(c.progress.pct)}%</div>` : ""}</td>`).join("")}
-        <td>${readinessBadge(h)}</td></tr>`).join("")}</tbody></table>`;
-    document.querySelectorAll("[data-rd-host]").forEach((el) => {
+        <td>${readinessBadge(h)}</td></tr>`).join("")}</tbody></table>`);
+    if (matrixChanged) document.querySelectorAll("[data-rd-host]").forEach((el) => {
       const pick = () => { ui.rdSelected = el.dataset.rdHost; renderReadiness(ui.data || d); };
       el.addEventListener("click", pick);
       el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
@@ -164,12 +174,12 @@
   // The full matrix sits below in a <details> that starts open only while something needs attention; the reader's choice then sticks.
   function renderAttention(hosts) {
     const items = Summary.attention(hosts), el = $("#rd-attention"), all = $("#rd-all");
-    el.innerHTML = items.length ? `<div class="rd-checks">${items.map((it) => `<div class="rd-check">${glyph(it.check.status)}
+    const changed = setHtml(el, items.length ? `<div class="rd-checks">${items.map((it) => `<div class="rd-check">${glyph(it.check.status)}
         <span class="lbl"><button type="button" class="linkbtn" data-rd-host="${esc(it.key)}">${esc(it.host)}</button> · ${esc(it.check.label)}</span>
         <span class="txt">${esc(it.check.text)}</span>
         ${it.check.fix ? `<div class="fix"><code>${esc(it.check.fix)}</code><button type="button" class="copy" data-fix="${esc(it.check.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`
-      : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`;
-    el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: scrollMotion() }); }));
+      : `<div class="rd-clear">${glyph("pass")}<span>No failed or warning checks across ${hosts.length} host${hosts.length === 1 ? "" : "s"}.</span></div>`);
+    if (changed) el.querySelectorAll("button.linkbtn").forEach((b) => b.addEventListener("click", () => { ui.rdSelected = b.dataset.rdHost; renderReadiness(ui.data); $("#rd-detail").scrollIntoView({ block: "nearest", behavior: scrollMotion() }); }));
     const want = ui.rdAllOpen === undefined ? items.length > 0 : ui.rdAllOpen;
     if (all.open !== want) { ui.rdSyncing = true; all.open = want; }
   }
@@ -193,7 +203,7 @@
 
   function renderReadinessDetail(h) {
     const el = $("#rd-detail");
-    if (!h) { el.innerHTML = ""; return; }
+    if (!h) { setHtml(el, ""); return; }
     const r = h.readiness;
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     const stages = STAGES.map(([name, ids], i) => {
@@ -203,14 +213,14 @@
       return `<div class="rd-stage s-${GLYPH_CLS[st] || st}"><div class="dot">${st === "pass" ? "✓" : st === "crit" ? "✕" : st === "na" ? "–" : st === "untested" ? "○" : i + 1}</div>
         <div class="t">${esc(name)}</div><div class="m">${esc(sub)}</div></div>`;
     }).join("");
-    el.innerHTML = `<div class="rd-head"><span class="title">${esc(h.hostname)}</span>${readinessBadge(h)}
+    setHtml(el, `<div class="rd-head"><span class="title">${esc(h.hostname)}</span>${readinessBadge(h)}
         <span class="meta">${esc(h.productionInstanceId || "")}</span></div>
       <div class="rd-progress">${progressLine(r.progress)}</div>
       <div class="rd-stepper">${stages}</div>
       <div class="rd-checks">${r.checks.map((c) => `<div class="rd-check" data-check="${esc(c.id)}">${glyph(c.status)}
           <span class="lbl">${esc(c.label)}</span><span class="txt">${esc(c.text)}${progressBar(c.progress)}</span>
           ${c.fix && !["pass", "na", "pending", "running"].includes(c.status) ? `<div class="fix"><code>${esc(c.fix)}</code>
-            <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`;
+            <button type="button" class="copy" data-fix="${esc(c.fix)}">Copy</button></div>` : ""}</div>`).join("")}</div>`);
   }
 
   document.addEventListener("click", (e) => {
@@ -624,17 +634,26 @@
           ${collapsed ? "" : g.rows.map((r) => hostCard(d, r.h, r.ghost)).join("") || `<div class="dim">No hosts on this file system.</div>`}</div>`;
       }).join("");
     }
-    $("#host-list").innerHTML = html || `<div class="dim">No host records under the parameter prefix.</div>`;
+    if (!setHtml($("#host-list"), html || `<div class="dim">No host records under the parameter prefix.</div>`)) return;
     document.querySelectorAll("[data-fs-toggle]").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.fsToggle;
       ui.fsCollapsed.has(id) ? ui.fsCollapsed.delete(id) : ui.fsCollapsed.add(id);
       if (ui.data) render(ui.data);
     }));
-    document.querySelectorAll(".host").forEach((el) => el.addEventListener("click", () => {
-      selectHost(el.dataset.host, d);
-      if (ui.data) render(ui.data);  // show the selection now, even while a slow poll is in flight
-      tick();
-    }));
+    document.querySelectorAll(".host").forEach((el) => {
+      const pick = () => {
+        selectHost(el.dataset.host, d);
+        if (ui.data) render(ui.data);  // show the selection now, even while a slow poll is in flight
+        $(`.host[data-host="${CSS.escape(el.dataset.host)}"]`)?.focus();  // #326: keep the keyboard on the picked card
+        tick();
+      };
+      // #326: a host card is a control: in the tab order, and Enter or Space picks it as a click does
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-pressed", String(el.classList.contains("sel")));
+      el.addEventListener("click", pick);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+    });
   }
   // Pick a host the way a host-card click does (a bell deep link too): its file systems' panels and groups open again, and
   // ?host= records it. The tab (#readiness) stays in the URL: a deep link may have just switched to it.
@@ -659,14 +678,14 @@
   const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
 
   function renderStage(d, host) {
-    if (!host) { $("#stage-head").innerHTML = ""; $("#arch").innerHTML = ""; return; }
+    if (!host) { setHtml($("#stage-head"), ""); $("#arch").innerHTML = ""; ui.sig = ""; return; }
     const prod = host.instances.find((i) => i.production);
-    $("#stage-head").innerHTML = `<span class="title">${esc(host.hostname)}</span>
+    setHtml($("#stage-head"), `<span class="title">${esc(host.hostname)}</span>
       <span class="chip st-${host.state}">${STATE_LABEL[host.state] || host.state}</span>
       <span class="meta">IQN ${esc(host.iqn)}</span>
       <span class="meta">prod ${esc(prod?.instanceId || "—")}</span>
       ${host.consistencyGroup ? `<span class="meta">CG ${esc(host.consistencyGroup)}</span>` : ""}
-      ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`;
+      ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`);
 
     const vols = hostVolumes(d, host);
     const boxes = boxesOf(d, host);
@@ -990,27 +1009,46 @@
     return i >= 0 && v[i] != null ? { val: fmt(v[i]), ago: back ? `${back} ago` : "latest" } : null;
   };
   const redrawStorage = () => ui.data && renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
+  // #326: a hover changes one tile's number: swap that tile only, not the panel of every file system
+  function redrawSparkTile(id) {
+    if (!ui.data || id == null) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = storageHtml(ui.data, findHost(ui.data.hosts || [], ui.selected));
+    const sel = `svg[data-spark="${CSS.escape(id)}"]`;
+    const fresh = tpl.content.querySelector(sel)?.closest(".tile"), old = $("#storage").querySelector(sel)?.closest(".tile");
+    if (fresh && old) old.replaceWith(fresh); else redrawStorage();
+    delete $("#storage").dataset.html;  // the panel no longer matches its recorded markup: the next render writes it
+  }
   document.addEventListener("mousemove", (e) => {
     const svg = e.target.closest?.("svg[data-spark]");
     // the chart under the pointer is replaced on every refresh, so no mouseout arrives when it leaves: any move outside a chart clears it
-    if (!svg) { if (ui.hov) { ui.hov = null; redrawStorage(); } return; }
+    if (!svg) { if (ui.hov) { const was = ui.hov.id; ui.hov = null; redrawSparkTile(was); } return; }
     const r = svg.getBoundingClientRect(), n = +svg.dataset.n;
     const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
     if (ui.hov && ui.hov.id === svg.dataset.spark && ui.hov.i === i) return;
     ui.hov = { id: svg.dataset.spark, i };
-    redrawStorage();
+    redrawSparkTile(ui.hov.id);
   });
-  document.addEventListener("mouseleave", () => { if (ui.hov) { ui.hov = null; redrawStorage(); } });
+  document.addEventListener("mouseleave", () => { if (ui.hov) { const was = ui.hov.id; ui.hov = null; redrawSparkTile(was); } });
   const last = (a) => (a && a.length ? a[a.length - 1] : null);
 
   function renderStorage(d, host) {
+    if (!setHtml($("#storage"), storageHtml(d, host)) || fileSystemsOf(d).length < 2) return;
+    document.querySelector("[data-fleet-over]")?.addEventListener("click", (e) => setFsSel(e.currentTarget.dataset.fleetOver.split(",")));
+    document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
+      ui.fsOpen[id] = !cur;
+      renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
+    }));
+  }
+
+  function storageHtml(d, host) {
     const fss = fileSystemsOf(d), multi = fss.length > 1;
     if (!multi) {  // one file system: the panel as it always was
-      $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP</h3>${fsPanelBody(d, host, d.fsxn || {}, d.volumes || [])}`;
-      return;
+      return `<h3>FSx for NetApp ONTAP</h3>${fsPanelBody(d, host, d.fsxn || {}, d.volumes || [])}`;
     }
     const mine = new Set(host ? fsIdsOf(host, d) : []);
-    $("#storage").innerHTML = `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>${fleetStrip(fss)}` + fss.map((f) => {
+    return `<h3>FSx for NetApp ONTAP · ${fss.length} file systems</h3>${fleetStrip(fss)}` + fss.map((f) => {
       const vols = (d.volumes || []).filter((v) => volFs(v, d) === f.id);
       const open = ui.fsOpen[f.id] ?? (ui.fsSel.has(f.id) || mine.has(f.id));
       const m = f.metrics || {}, pct = fsPct(f);
@@ -1020,12 +1058,6 @@
           f.health === "warn" || f.health === "crit" ? `<b class="${f.health}">${f.health}</b>` : f.health === "unknown" ? `<b class="warn">unknown</b>` : null].filter(Boolean).map((x) => `<span class="tok">${x}</span>`).join(" · ")}</span></button>
         ${open ? fsPanelBody(d, host, f, vols) : ""}</div>`;
     }).join("");
-    document.querySelector("[data-fleet-over]")?.addEventListener("click", (e) => setFsSel(e.currentTarget.dataset.fleetOver.split(",")));
-    document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
-      const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
-      ui.fsOpen[id] = !cur;
-      renderStorage(ui.data, findHost(ui.data.hosts || [], ui.selected));
-    }));
   }
 
   // a thin SSD | capacity pool split under a volume row's usage bar; drawn only when part of the volume has tiered out
@@ -1100,29 +1132,29 @@
   // ------------------------------------------------------------ pipeline
   function renderFlow(host) {
     const el = $("#flow");
-    if (!host) { el.innerHTML = ""; return; }
+    if (!host) { setHtml(el, ""); return; }
     const withWf = host.instances.filter((i) => i.workflow);
     const order = (s) => (/InProgress|Pending|Waiting/.test(s) ? 0 : /Failed|TimedOut/.test(s) ? 1 : 2);
     withWf.sort((a, b) => order(a.workflow.status) - order(b.workflow.status) || (b.workflow.started || "").localeCompare(a.workflow.started || ""));
     const inst = withWf[0];
     if (!inst) {
-      el.innerHTML = `<h3>Post-launch pipeline</h3><div class="dim">No post-launch run for ${esc(host.hostname)} in the last 24 h.</div>`;
+      setHtml(el, `<h3>Post-launch pipeline</h3><div class="dim">No post-launch run for ${esc(host.hostname)} in the last 24 h.</div>`);
       return;
     }
     const wf = inst.workflow;
     const prepare = inst.role === "drill" ? "FlexClone" : "Fence + rotate IQN";
     const steps = [{ name: "Trigger", status: wf.trigger || "Success" }, ...wf.steps];
-    el.innerHTML = `<h3>Post-launch pipeline</h3>
+    setHtml(el, `<h3>Post-launch pipeline</h3>
       <div class="flow-head"><b>${esc(inst.instanceId)}</b><span>${inst.role}</span><span>${esc(wf.status)}</span><span>started ${ago(wf.started)} ago</span></div>
       <div class="pipe">${steps.map((s, n) => `${n ? `<div class="link ${steps[n - 1].status === "Success" ? "done" : ""}"></div>` : ""}
         <div class="step ${esc(s.status)}"><div class="ball">${s.status === "Success" ? "✓" : /Failed|TimedOut|Cancelled/.test(s.status) ? "✕" : n + 1}</div>
-        ${s.name === "Prepare" ? `Prepare<br><span class="dim">${prepare}</span>` : STEP_LABEL[s.name] || esc(s.name)}</div>`).join("")}</div>`;
+        ${s.name === "Prepare" ? `Prepare<br><span class="dim">${prepare}</span>` : STEP_LABEL[s.name] || esc(s.name)}</div>`).join("")}</div>`);
   }
 
   // ------------------------------------------------------------ events
   function renderEvents(events) {
-    $("#event-list").innerHTML = events.map((e) => `<li class="${e.level}"><span class="tm">${Date.now() - Date.parse(e.time) > 12 * 3600e3 ? `${ago(e.time)} ago` : new Date(e.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span>${esc(e.text)}</span></li>`).join("")
-      || `<li><span></span><span class="dim">No events in the last 24 h.</span></li>`;
+    setHtml($("#event-list"), events.map((e) => `<li class="${e.level}"><span class="tm">${Date.now() - Date.parse(e.time) > 12 * 3600e3 ? `${ago(e.time)} ago` : new Date(e.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span>${esc(e.text)}</span></li>`).join("")
+      || `<li><span></span><span class="dim">No events in the last 24 h.</span></li>`);
   }
 
   // ------------------------------------------------------------ floating detail panel
