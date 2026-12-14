@@ -7,7 +7,11 @@ window.Diagram = (h) => {
   const curOf = h.cur;
 
   // ------------------------------------------------------------ diagram
-  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880, h: 252 }, BASE_H = 70, FS_GAP = 298 + BASE_H;  // BASE_H: the tier base under each file system box
+  const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880 }, BASE_H = 70;  // BASE_H: the tier base under each file system box
+  // a file system box is a header (node names), one lane per SVM and a footer: an open lane shows volumes, a shut one is a line
+  const HEAD = 52, OPEN = 192, SHUT = 40, GAP = 6, FOOT = 8, BOX_GAP = 46, PER_ROW = 7, ROW = 140;
+  const ONE = HEAD + OPEN + FOOT;  // the box of one SVM with no more than a row of volumes
+  const COLS = [150, 520], COL_W = 330;  // the two node columns; SVM names go in the gutter to their left
   // the file systems a host uses, in payload order (one box each in the diagram)
   const boxesOf = (d, host) => {
     const ids = fsIdsOf(host, d), all = fileSystemsOf(d);
@@ -15,7 +19,20 @@ window.Diagram = (h) => {
     return mine.length ? mine : all.slice(0, 1);
   };
   const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
-  const { hostVolumes } = Topology;  // a host's volumes: its file systems and its SVM only, never a namesake's
+  const { hostVolumes, sameSvm } = Topology;  // a host's volumes: its file systems and its SVM only, never a namesake's
+
+  // The lanes of one file system box and its height. The host's lane is always open and shows the host's volumes;
+  // another SVM's lane is open only when asked for, and shows all of that SVM's.
+  function boxOf(d, host, fsxn, vols) {
+    const lanes = Topology.lanes(d, fsxn, host).map((lane) => {
+      const key = `${fsxn.id}|${lane.name}`, open = lane.selected || ui.laneOpen.has(key);
+      const all = (d.volumes || []).filter((v) => volFs(v, d) === fsxn.id && sameSvm(v, { svm: lane.name }));
+      const shown = !open ? [] : lane.selected ? vols.filter((v) => volFs(v, d) === fsxn.id) : all;
+      const rows = Math.max(1, Math.ceil(shown.filter((v) => v.kind !== "clone").length / PER_ROW));
+      return { ...lane, key, open, vols: shown, others: lane.selected ? all.filter((v) => !shown.includes(v)).length : 0, h: open ? OPEN + ROW * (rows - 1) : SHUT };
+    });
+    return { fsxn, lanes, h: HEAD + lanes.reduce((a, l) => a + l.h, 0) + GAP * (lanes.length - 1) + FOOT };
+  }
 
   function renderStage(d, host) {
     if (!host) { setHtml($("#stage-head"), ""); $("#arch").innerHTML = ""; ui.sig = ""; return; }
@@ -28,15 +45,18 @@ window.Diagram = (h) => {
       ${host.drillJob ? `<span class="meta drilljob" title="DRS drill job ${esc(host.drillJob.jobId)}">drill job running · ${esc(host.drillJob.phase)} · ${esc(host.drillJob.elapsedMinutes)} min</span>` : ""}`);
 
     const vols = hostVolumes(d, host);
-    const boxes = boxesOf(d, host);
-    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + BASE_H + (boxes.length - 1) * FS_GAP}`);
-    const sig = JSON.stringify([hk(host), host.state, boxes.map((f) => [f.id, f.lifs, f.nodes, f.capacity]), fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
+    const boxes = boxesOf(d, host).map((f) => boxOf(d, host, f, vols));
+    const extra = boxes.reduce((a, b) => a + b.h, 0) + (boxes.length - 1) * (BASE_H + BOX_GAP) - ONE;  // height beyond one plain box
+    $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + BASE_H + extra}`);
+    const sig = JSON.stringify([hk(host), host.state, boxes.map(({ fsxn: f, lanes }) => [[f.id, f.lifs, f.nodes, f.capacity],
+      lanes.map((l) => [l.key, l.open, l.problems, l.volumeCount, l.hostCount, l.others,
+        l.vols.map((v) => [v.name, v.kind, v.tier, (v.luns || []).map((x) => Math.round(fullness(x).pct * 100))])])]),
+      fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
       i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
-      vols.map((v) => [v.name, v.kind, v.tier, (v.luns || []).map((l) => Math.round(fullness(l).pct * 100))]),
       host.replication && [host.replication.state, host.replication.direction, host.replication.replicatingInstanceId]]);
     if (sig !== ui.sig) {
       ui.sig = sig;
-      $("#arch").innerHTML = diagram(d, host, vols);
+      $("#arch").innerHTML = diagram(d, host, boxes, extra);
       const keys = new Set();
       document.querySelectorAll("#arch [data-k]").forEach((el) => {
         keys.add(el.dataset.k);
@@ -48,18 +68,13 @@ window.Diagram = (h) => {
     if (lag && host.replication) lag.textContent = `lag ${fmtLag(host.replication.lagSeconds)}`;
   }
 
-  function diagram(d, host, vols) {
-    const boxes = boxesOf(d, host), azs = boxes[0]?.azs || [];
-    const extra = (boxes.length - 1) * FS_GAP, multiFs = fileSystemsOf(d).length > 1;
-    const lifsAll = boxes.flatMap((f) => f.lifs || []);
+  function diagram(d, host, boxes, extra) {
+    const azs = boxes[0]?.fsxn.azs || [], multiFs = fileSystemsOf(d).length > 1;
+    const lifsAll = boxes.flatMap((b) => b.fsxn.lifs || []);
     const out = [];
     out.push(`<rect class="region" x="8" y="8" width="984" height="${616 + BASE_H + extra}" rx="16"/>
       <text x="22" y="28" class="t-dim" font-size="11">AWS · ${esc(d.region || "")} · VPC</text>
       <line class="divider" x1="500" y1="36" x2="500" y2="${630 + extra}"/>`);
-    PANELS.forEach((p, k) => out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
-      <text class="az-label" x="${p.x + 14}" y="${AZY + 22}">${k ? "AZ-B · DR" : "AZ-A · PRODUCTION"}</text>
-      <text class="t-dim" font-size="10.5" x="${p.x + 14}" y="${AZY + 38}">${esc(azs[k] || "")}</text>`));
-
     // instances placed by their real AZ (failback launches land back in AZ-A)
     const shown = host.instances.filter((i) => i.state !== "terminated");
     const slots = [[], []];
@@ -67,73 +82,100 @@ window.Diagram = (h) => {
       const k = i.az && azs.length ? (i.az === azs[1] ? 1 : 0) : (i.role === "source" ? 0 : 1);
       slots[k].push(i);
     });
+    PANELS.forEach((p, k) => {
+      const crowded = slots[k].length > 1;  // side-by-side cards put an SG label where the AZ name sits
+      out.push(`<rect class="az" x="${p.x}" y="${AZY}" width="${p.w}" height="${AZH}" rx="12"/>
+      <text class="az-label" x="${p.x + 14}" y="${AZY + 22}">${k ? "AZ-B · DR" : "AZ-A · PRODUCTION"}</text>
+      <text class="t-dim" font-size="10.5" x="${crowded ? p.x + p.w - 14 : p.x + 14}" y="${AZY + (crowded ? 22 : 38)}"${crowded ? ' text-anchor="end"' : ""}>${esc(azs[k] || "")}</text>`);
+    });
     const pos = {};
     slots.forEach((list, k) => list.forEach((inst, n) => {
       const p = PANELS[k];
       pos[inst.instanceId] = { cx: p.x + p.w / 2 + (n - (list.length - 1) / 2) * 228, y: 100, k };
     }));
 
-    // one FSxN box per file system the host uses: nodes, LIF ports, the host's volumes
-    const lifPos = {}, volPos = {}, mappedBy = {};
+    // one FSxN box per file system the host uses: two node columns, one lane per SVM with its ports and volumes
+    const lifPos = {}, mappedBy = {};
     shown.filter(live).forEach((i) => (i.luns || []).forEach((l) => { mappedBy[l.volume] = i.role; }));
-    let volIdx = 0;
-    boxes.forEach((fsxn, bk) => {
-      const FY = FSX.y + bk * FS_GAP;
-      const boxVols = vols.filter((v) => volFs(v, d) === fsxn.id);
-      const otherVols = (d.volumes || []).filter((v) => volFs(v, d) === fsxn.id && !boxVols.includes(v)).length;
-      out.push(`<g data-k="${bk ? `fsx-${bk}` : "fsx"}"><rect class="fsx" x="${FSX.x}" y="${FY}" width="${FSX.w}" height="${FSX.h}" rx="14"/><svg x="${FSX.x + 14}" y="${FY + 16}" width="66" height="45" viewBox="8 22 64 44" aria-hidden="true">${MONO_FSX}</svg>
-        <text x="${FSX.x + 16}" y="${FY - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc((fsxn.svms || []).map((s) => s.name).join(", ") || fsxn.svm || "")}</text></g>`);
-      const nodes = fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }];
-      const lifs = fsxn.lifs || [];
-      nodes.slice(0, 2).forEach((n, k) => {
-        const nx = k ? 520 : 150, nw = 330, ny = FY + 22;
-        const nodeLifs = lifs.filter((l) => l.node === n.name || (!l.node && l.homeNode === n.name));
-        const takeover = n.takeover === "in_takeover" || lifs.some((l) => l.homeNode === n.name && !l.home);
-        out.push(`<g data-k="node-${esc(n.name)}"><rect class="node ${takeover ? "takeover" : ""}" x="${nx}" y="${ny}" width="${nw}" height="64" rx="10"/>
-          <text x="${nx + 12}" y="${ny + 22}" font-size="12" font-weight="700">${esc(n.name)}</text>
-          <text x="${nx + 12}" y="${ny + 52}" font-size="10" class="t-dim">${esc(n.az || "")} · ${n.state && n.state !== "up" ? "DOWN · LIF unreachable (AZ-bound)" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
-        nodeLifs.forEach((l, j) => {
-          const px = nx + nw - 70 - j * 110, py = ny;
-          lifPos[l.ip] = { x: px, y: py, state: l.state };
-          out.push(`<g data-k="lif-${esc(l.ip)}"><circle class="lif ${l.state === "up" ? "up" : "down"}" cx="${px}" cy="${py}" r="7"/>
-            <text x="${px}" y="${py + 22}" font-size="10" text-anchor="middle">iSCSI ${esc(l.ip)}</text></g>`);
-        });
-      });
-      out.push(`<path class="hasync" d="M480 ${FY + 54} L520 ${FY + 54}"/>
-        <text x="500" y="${FY + 72}" font-size="9" text-anchor="middle" class="t-dim">HA sync</text>`);
+    let volIdx = 0, FY = FSX.y;
+    const isDown = (n) => !!n.state && n.state !== "up";
+    const sev = (p) => (/could not be read|endpoints? down/.test(p) ? "lp-crit" : "lp-warn");
+    const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+    // the gutter is narrow: a problem is wrapped, never cut off
+    const wrap = (text) => text.split(" ").reduce((lines, word) => (lines.length && `${lines[lines.length - 1]} ${word}`.length <= 17
+      ? [...lines.slice(0, -1), `${lines[lines.length - 1]} ${word}`] : [...lines, word]), []);
 
-      // volumes: prod row, clones row linked to parent through a snapshot glyph
-      const prodVols = boxVols.filter((v) => v.kind !== "clone"), clones = boxVols.filter((v) => v.kind === "clone");
-      const rowX = (list, n) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(list.length, 1);
+    // volumes of an open lane: production in rows, each clone below-right of its parent, linked through a snapshot glyph
+    const drawVolumes = (lane, top) => {
+      const prodVols = lane.vols.filter((v) => v.kind !== "clone"), clones = lane.vols.filter((v) => v.kind === "clone");
+      const cols = Math.min(prodVols.length, PER_ROW), shift = clones.length && cols <= 4 ? 40 : 0;
+      const rowX = (n, of) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(of, 1);
       const vp = {};
-      prodVols.forEach((v, n) => { vp[v.name] = { x: rowX(prodVols, n) - (clones.length ? 40 : 0), y: FY + 126 }; });
+      prodVols.forEach((v, n) => { vp[v.name] = { x: rowX(n % PER_ROW, cols) - shift, y: top + 74 + Math.floor(n / PER_ROW) * ROW }; });
       clones.forEach((v, n) => {
         const parent = vp[v.parent];
         // clones sit diagonally below-right of their parent so labels never overlap
-        vp[v.name] = parent ? { x: parent.x + 95, y: FY + 196 } : { x: rowX(clones, n), y: FY + 196 };
+        vp[v.name] = parent ? { x: parent.x + 95, y: parent.y + 70 } : { x: rowX(n, clones.length), y: top + 144 };
       });
       clones.forEach((v) => {
         const a = vp[v.parent], b = vp[v.name];
         if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
           <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#d65db1">◷<title>FlexClone from CG snapshot</title></text></g>`);
       });
-      boxVols.forEach((v) => {
+      lane.vols.forEach((v) => {
         const { x, y } = vp[v.name];
         const label = v.kind === "clone" ? `clone ${v.name.split("_").slice(2).join("_") || v.name}` : v.name;
         const qos = v.kind === "clone" && v.qos ? ` · QoS ${v.qos}` : "";
-        const luns = v.luns || [];
+        const luns = v.luns || [], role = lane.selected && mappedBy[v.name];  // only the host's lane is mapped to it
         const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
         out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
-          `vol ${v.kind} ${mappedBy[v.name] ? `mapped-${mappedBy[v.name]}` : ""}`, `vt-${volIdx++}`, Drives.poolLayer(v))}
+          `vol ${v.kind} ${role ? `mapped-${role}` : ""}`, `vt-${volIdx++}`, Drives.poolLayer(v))}
           ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
           <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
           <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
           <text x="${x}" y="${y + 46}" font-size="9" text-anchor="middle" class="t-dim">${Math.round(pct * 100)}% · ${v.usedGiB}/${v.sizeGiB} GiB${esc(qos)}</text></g>`);
       });
-      Object.assign(volPos, vp);
-      if (!boxVols.length) out.push(`<text x="500" y="${FY + 150}" text-anchor="middle" class="t-dim" font-size="12">no LUN volumes mapped to this host</text>`);
-      out.push(tierBase(fsxn, FY));
-      if (multiFs && otherVols) out.push(`<text class="other-vols t-dim" x="${FSX.x + FSX.w - 16}" y="${FY + FSX.h - 10}" font-size="10" text-anchor="end">+ ${otherVols} other host${otherVols === 1 ? "" : "s"}' volumes on this file system</text>`);
+      if (!lane.vols.length) out.push(`<text x="500" y="${top + 100}" text-anchor="middle" class="t-dim" font-size="12">${lane.selected ? "no LUN volumes mapped to this host" : "no volumes in this SVM"}</text>`);
+    };
+
+    // one SVM across the two node columns: its ports where it crosses them, then its volumes (open) or one line (shut)
+    const drawLane = (nodes, lane, top) => {
+      const ports = nodes.flatMap((n, k) => lane.ports.filter((l) => l.node === n.name || (!l.node && l.homeNode === n.name)).map((l, j) => {
+        const px = COLS[k] + COL_W - 70 - j * 110, py = lane.open ? top : top + 14;
+        if (lane.selected) lifPos[l.ip] = { x: px, y: py, state: l.state };  // paths run to the host's lane only
+        return `<g data-k="lif-${esc(l.ip)}"><circle class="lif ${l.state === "up" && !isDown(n) ? "up" : "down"}" cx="${px}" cy="${py}" r="7"/>
+          <text x="${lane.open ? px : px - 11}" y="${lane.open ? py + 22 : py + 4}" font-size="10" text-anchor="${lane.open ? "middle" : "end"}">iSCSI ${esc(l.ip)}</text></g>`;
+      })).join("");
+      // the head of another SVM's lane opens and closes it; the host's own lane stays open
+      const head = lane.selected ? "" : ` data-lane="${esc(lane.key)}" tabindex="0" role="button" aria-expanded="${lane.open}" aria-label="${esc(`SVM ${lane.name}: ${lane.problems.join(", ") || "no problems"}`)}"`;
+      const about = lane.open
+        ? lane.problems.flatMap((p) => wrap(p).map((line) => [line, sev(p)])).map(([line, cls], i) => `<text x="${FSX.x + 10}" y="${top + 34 + i * 11}" font-size="8.5" class="${cls}">${esc(line)}</text>`).join("")
+        : `<text x="${COLS[0] + 12}" y="${top + 33}" font-size="9.5" class="t-dim">${count(lane.volumeCount, "volume")} · ${count(lane.hostCount, "host")}${lane.problems.map((p) => ` · <tspan class="${sev(p)}">${esc(p)}</tspan>`).join("")}</text>`;
+      out.push(`<g data-k="lane-${esc(lane.key)}"><rect class="lane ${lane.selected ? "mine" : ""} ${lane.problems.length ? "bad" : ""}" x="${FSX.x + 4}" y="${top}" width="${FSX.w - 8}" height="${lane.h}" rx="8"/></g>`);
+      out.push(`<g${head}><rect class="lane-hit" x="${FSX.x + 4}" y="${top}" width="${lane.open ? COLS[0] - FSX.x - 6 : FSX.w - 8}" height="${lane.h}" rx="8"/>
+        <text x="${FSX.x + 10}" y="${top + 18}" font-size="11" font-weight="700">${lane.selected ? "" : lane.open ? "▾ " : "▸ "}${esc(fit(lane.name, 12))}<title>${esc(lane.name)}</title></text>
+        ${about}${lane.open ? "" : ports}</g>`);
+      if (lane.open) { out.push(ports); drawVolumes(lane, top); }
+      if (multiFs && lane.others) out.push(`<text class="other-vols t-dim" x="${FSX.x + FSX.w - 16}" y="${top + lane.h - 8}" font-size="10" text-anchor="end">+ ${lane.others} other host${lane.others === 1 ? "" : "s"}' volumes on this SVM</text>`);
+    };
+
+    boxes.forEach(({ fsxn, lanes, h: boxH }, bk) => {
+      out.push(`<g data-k="${bk ? `fsx-${bk}` : "fsx"}"><rect class="fsx" x="${FSX.x}" y="${FY}" width="${FSX.w}" height="${boxH}" rx="14"/><svg x="${FSX.x + 14}" y="${FY + 6}" width="60" height="40" viewBox="8 22 64 44" aria-hidden="true">${MONO_FSX}</svg>
+        <text x="${FSX.x + 16}" y="${FY - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc((fsxn.svms || []).map((s) => s.name).join(", ") || fsxn.svm || "")}</text></g>`);
+      const nodes = (fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }]).slice(0, 2);
+      const lifs = fsxn.lifs || [];
+      nodes.forEach((n, k) => {
+        const takeover = n.takeover === "in_takeover" || lifs.some((l) => l.homeNode === n.name && !l.home);
+        out.push(`<g data-k="node-${esc(n.name)}"><rect class="node${isDown(n) ? " down" : ""}${takeover ? " takeover" : ""}" x="${COLS[k]}" y="${FY + 3}" width="${COL_W}" height="${boxH - 6}" rx="10"/>
+          <text x="${COLS[k] + 12}" y="${FY + 20}" font-size="12" font-weight="700">${esc(n.name)}</text>
+          <text x="${COLS[k] + 12}" y="${FY + 37}" font-size="10" class="t-dim">${esc(n.az || "")} · ${isDown(n) ? "DOWN · LIF unreachable (AZ-bound)" : takeover ? "TAKEOVER · serving partner LIFs" : "serving"}</text></g>`);
+      });
+      out.push(`<path class="hasync" d="M480 ${FY + 28} L520 ${FY + 28}"/>
+        <text x="500" y="${FY + 42}" font-size="9" text-anchor="middle" class="t-dim">HA sync</text>`);
+      let top = FY + HEAD;
+      lanes.forEach((lane) => { drawLane(nodes, lane, top); top += lane.h + GAP; });
+      out.push(tierBase(fsxn, FY, boxH));
+      FY += boxH + BASE_H + BOX_GAP;
     });
 
     // DRS replication: replicating instance -> staging area in the other AZ
@@ -159,7 +201,7 @@ window.Diagram = (h) => {
       const p = pos[inst.instanceId];
       const wfBusy = /InProgress|Pending|Waiting/.test(inst.workflow?.status || "");
       const expectPaths = (inst.luns || []).length > 0 || (inst.production && !wfBusy);
-      const plan = inst.paths.map((pt) => {
+      const plan = inst.paths.filter((pt) => lifPos[pt.lif]).map((pt) => {
         const active = pt.state === "up" ? pt.sessions : 0;
         const missing = expectPaths ? Math.max(0, pt.expected - active) : 0;
         const a = Math.min(active, MAX_LINES), m = Math.min(missing, MAX_LINES - a);
@@ -169,7 +211,7 @@ window.Diagram = (h) => {
       let lane = 0;
       plan.forEach(({ pt, active, missing, a, n }) => {
         const lp = lifPos[pt.lif];
-        if (!lp || !n) return;
+        if (!n) return;
         const node = (lifsAll.find((l) => l.ip === pt.lif) || {}).node || "";
         let mid = null;
         for (let s = 0; s < n; s++, lane++) {
@@ -178,7 +220,8 @@ window.Diagram = (h) => {
           const c1y = sy + 70, c2y = ey - 90;
           const dpath = `M${sx} ${sy} C${sx} ${c1y}, ${ex} ${c2y}, ${ex} ${ey}`;
           const key = `path-${inst.instanceId}-${pt.lif}-${s}`;
-          if (s === Math.floor((n - 1) / 2)) mid = { x: bez(sx, sx, ex, ex, 0.78), y: bez(sy, c1y, c2y, ey, 0.78) };
+          const at = lp.y - FSX.y < 100 ? 0.6 : 0.78;  // a badge for a port of the first box stays above that box's title
+          if (s === Math.floor((n - 1) / 2)) mid = { x: bez(sx, sx, ex, ex, at), y: bez(sy, c1y, c2y, ey, at) };
           if (s < a && inst.fenced) {
             // logged in, but the IQN maps no LUN (IQN rotation): connected, no data path
             out.push(`<g data-k="${key}-fenced"><path class="path-fenced" d="${dpath}"/></g>`);
@@ -211,10 +254,10 @@ window.Diagram = (h) => {
   // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
   // Under each file system box: the SSD tier as a bar against its provisioned size (the 85% critical line ticked) and the capacity pool
   // as an open-ended pool with no edge, because it has no size. Shape only: the numbers are in the panel and on hover.
-  function tierBase(f, FY) {
+  function tierBase(f, FY, boxH) {
     const cap = f.capacity || {};
     if (!cap.totalGiB) return "";
-    const t = Drives.fsTier(cap), y0 = FY + FSX.h, bx = FSX.x + 92, bw = FSX.w - 92, id = esc(f.id), pool = t.poolUsedGiB != null;
+    const t = Drives.fsTier(cap), y0 = FY + boxH, bx = FSX.x + 92, bw = FSX.w - 92, id = esc(f.id), pool = t.poolUsedGiB != null;
     const crest = (y) => { let p = `M${bx} ${y}`; for (let i = 0; i < Math.ceil(bw / 20); i++) p += i ? " t20 0" : " q10 -3.5 20 0"; return p; };
     return `<g class="tierbase" data-k="tiers-${id}" data-tip="fs|${id}" tabindex="0" role="img" aria-label="${esc(`SSD tier ${Math.round(t.ssdPct * 100)}% full${pool ? "; capacity pool in use" : ""}`)}">
       <rect class="tb-hit" x="${FSX.x}" y="${y0 + 6}" width="${FSX.w}" height="${BASE_H - 10}" rx="8"/>

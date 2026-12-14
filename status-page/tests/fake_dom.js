@@ -31,11 +31,17 @@ module.exports = function boot(search = "?demo=1") {
     }
   }
 
-  const dispatch = (listeners, target) => {
-    const event = { target, preventDefault() {}, stopPropagation() {}, composedPath: () => [], detail: 1 };
+  const dispatch = (listeners, target, extra = {}) => {
+    const event = { target, preventDefault() {}, stopPropagation() {}, composedPath: () => [], detail: 1, ...extra };
     (listeners || []).forEach((fn) => fn(event));
     return event;
   };
+  // an event target inside `selector` whose closest [data-<attr>] ancestor carries `value`
+  const inside = (attr, value) => {
+    const hit = { dataset: { [camel(attr)]: value }, getAttribute: () => null, getBoundingClientRect: () => ({}), focus() {} };
+    return { dataset: {}, isConnected: true, closest: (s) => (s === `[data-${attr}]` ? hit : null) };
+  };
+  const on = (selector) => (selector === "document" ? doc : el(selector));
   return {
     ctx, store, el, urls, rootProps,
     // one poll; waits first, so a poll the page itself started is over and this one is not skipped
@@ -44,12 +50,9 @@ module.exports = function boot(search = "?demo=1") {
     set fixed(fn) { fixed = fn; },
     patch: (fn) => { patch = fn; },
     html: (selector) => (store[selector] ? store[selector].innerHTML : ""),
-    // a click on the element (or the document) whose closest [data-<attr>] ancestor carries `value`
-    click(selector, attr, value) {
-      const hit = { dataset: { [camel(attr)]: value }, getAttribute: () => null, getBoundingClientRect: () => ({}), focus() {} };
-      const target = { dataset: {}, isConnected: true, closest: (s) => (s === `[data-${attr}]` ? hit : null) };
-      dispatch((selector === "document" ? doc : el(selector))._l.click, target);
-    },
+    // a click or a key press on the element (or the document) whose closest [data-<attr>] ancestor carries `value`
+    click(selector, attr, value) { dispatch(on(selector)._l.click, inside(attr, value)); },
+    press(selector, attr, value, key) { dispatch(on(selector)._l.keydown, inside(attr, value), { key }); },
     key(name) {
       const target = { dataset: {}, closest: () => null };
       (doc._l.keydown || []).forEach((fn) => fn({ key: name, target, preventDefault() {}, stopPropagation() {} }));

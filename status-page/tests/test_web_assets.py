@@ -196,9 +196,9 @@ class TierViewTest(unittest.TestCase):
         for needle in ("Drives.fsTier", "Drives.SSD_CRIT", 'data-tip="fs|', "linearGradient", "Capacity pool", "pool ? "):
             self.assertIn(needle, body)
         self.assertNotIn("poolUsedGiB)", body.replace("t.poolUsedGiB != null", ""))  # shape only: no numbers drawn in the diagram
-        self.assertIn("tierBase(fsxn, FY)", js)
+        self.assertIn("tierBase(fsxn, FY, boxH)", js)
         self.assertIn("640 + BASE_H", js)  # the viewBox makes room for the base
-        self.assertIn("FS_GAP = 298 + BASE_H", js)
+        self.assertIn("BOX_GAP = 46", js)
         self.assertIn('height="${616 + BASE_H + extra}"', js)  # the VPC border encloses every file system's tier base, not just some
         self.assertIn("f.capacity]", js)  # the diagram redraws when a file system's capacity changes
         for sel in ("svg .tier-pool", "svg .tb-fill.crit", "svg .tb-tick", "svg .tierbase:hover"):

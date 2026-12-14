@@ -69,5 +69,62 @@ class SvmIdentityViewTest(unittest.TestCase):
         self.assertNotIn("SQL01 source", tip)
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class LaneDiagramTest(unittest.TestCase):
+    def test_another_svm_is_one_line_that_opens_and_stays_open(self):
+        got = page(APP, """const a=p.html('#arch'); p.click('#arch','lane','%s|svm_sql'); await p.tick(); await p.tick();
+            console.log(JSON.stringify([a,p.html('#arch')]));""" % FS)
+        closed, opened = got
+        self.assertIn('data-lane="%s|svm_sql"' % FS, closed)
+        self.assertIn('aria-expanded="false"', closed)
+        self.assertNotIn('data-k="vol-sql01_data"', closed)
+        self.assertIn("iSCSI 10.20.1.46", closed)
+        self.assertIn('data-k="vol-sql01_data"', opened)
+        self.assertIn('aria-expanded="true"', opened)
+        self.assertEqual(opened.count('data-k="vol-app01_data"'), 2)  # one per SVM
+        self.assertEqual(opened.count("mapped-source"), closed.count("mapped-source"))  # only the host's is mapped
+
+    def test_enter_and_space_open_and_close_a_lane(self):
+        got = page(APP, """const seen=[];for(const key of ['Enter',' ','x']){p.press('#arch','lane','%s|svm_sql',key);
+            seen.push(p.html('#arch').includes('data-k="vol-sql01_data"'));}console.log(JSON.stringify(seen));""" % FS)
+        self.assertEqual(got, [True, False, False])
+
+    def test_a_node_down_reddens_its_column_and_every_port_in_it(self):
+        arch = html(DOWN, "#arch")
+        self.assertEqual(arch.count('class="node down"'), 1)
+        self.assertEqual(arch.count('class="lif down"'), 2)  # one per SVM
+
+    def test_session_badges_stay_clear_of_the_file_system_title(self):
+        for search in (APP, DOWN):
+            arch = html(search, "#arch")
+            title = float(re.search(r'y="([\d.]+)" font-size="11" class="t-dim">FSx for NetApp ONTAP', arch).group(1))
+            bottoms = [float(y) + 13 for y in re.findall(r'<g class="pcount[^>]*><title>[^<]*</title>\s*<rect x="[\d.]+" y="([\d.]+)"', arch)]
+            self.assertTrue(bottoms)
+            self.assertLessEqual(max(bottoms), title - 9, search)  # 9: the height of the title's letters
+
+    def test_two_cards_in_one_az_move_its_name_out_of_their_way(self):
+        arch = html(APP, "#arch")  # two drills in AZ-B, one source in AZ-A
+        self.assertIn('y="66" text-anchor="end">ap-southeast-1b</text>', arch)
+        self.assertIn('y="82">ap-southeast-1a</text>', arch)
+
+    def test_an_open_lane_still_writes_its_problems(self):
+        arch = html(DOWN, "#arch")
+        self.assertEqual(arch.count(">1 endpoint down<"), 2)  # the host's open lane and the other, closed one
+
+    def test_an_unread_svm_says_so_on_its_lane(self):
+        arch = html(APP, "#arch", "p.patch(d=>{d.fsxn.svms[1].readFailed=true;d.volumes=d.volumes.filter(v=>v.svm!=='svm_sql');return d});await p.tick();")
+        self.assertIn("could not be read", arch)
+
+    def test_many_volumes_wrap_instead_of_overlapping(self):
+        arch = html(APP, "#arch", """p.patch(d=>{const v=d.volumes.find(x=>x.svm==='svm_sql'&&x.kind==='prod');
+            for(let i=0;i<12;i++)d.volumes.push({...v,name:'extra_'+i});return d});
+            await p.tick();p.click('#arch','lane','%s|svm_sql');""" % FS)
+        spots = re.findall(r'<text x="([\d.]+)" y="([\d.]+)" font-size="10" text-anchor="middle">extra_\d+</text>', arch)
+        self.assertEqual(len(spots), 12)
+        for i, (x, y) in enumerate(spots):
+            for x2, y2 in spots[i + 1:]:
+                self.assertTrue(abs(float(x) - float(x2)) >= 90 or abs(float(y) - float(y2)) >= 100, (x, y, x2, y2))
+
+
 if __name__ == "__main__":
     unittest.main()
