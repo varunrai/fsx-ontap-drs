@@ -195,7 +195,7 @@ class OrchestratorBase:
             "disableDnsRegistration": mode == DRILL,
             # #153: the source logs in from its FsxnBootLogin startup task, so the guest logs in without
             # persistence and, on a recovery, points the task at the new instance.
-            "bootLogin": bool(rec.get("bootLogin")),
+            "bootLogin": rec.get("bootLogin") is True,  # #327: a stored "false" must not turn it on
             # #244: the guest waits at most this long for DRS's post-convert step (an OPTIMAL launch finishes it
             # about 10 minutes after the first boot) before any iSCSI work.
             "postConvertWaitSeconds": POST_CONVERT_WAIT_SECONDS,
