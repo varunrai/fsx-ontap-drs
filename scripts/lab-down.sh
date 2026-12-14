@@ -407,7 +407,7 @@ if $CAN_AWS && [[ -n "$FN" ]]; then
     # #268: measured from this check, not from lab-down's start. A drill that passes during the wait extends its
     # restore point's lock to that moment + lock_max_hours; only a lock beyond now + lock_max_hours is wrong.
     local until_txt deadline=$(( $(date -u +%s) + CAP_H * 3600 ))
-    until_txt="$(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
+    until_txt="$(epoch_iso "$LOCK_UNTIL")"
     if (( LOCK_UNTIL > deadline )); then
       lock_stop "a snapshot is locked until $until_txt, longer than lock_max_hours ($CAP_H h) from now;" \
         "check the lock settings"
@@ -436,7 +436,7 @@ if $CAN_AWS && [[ -n "$FN" ]]; then
   if ! lock_running; then lock_check; fi  # a snapshot taken just before the release
   while lock_running; do
     lock_gate
-    echo "0) waiting: a lab snapshot is locked until $(date -u -d "@$LOCK_UNTIL" +%Y-%m-%dT%H:%M:%SZ)"
+    echo "0) waiting: a lab snapshot is locked until $(epoch_iso "$LOCK_UNTIL")"
     sleep "${LAB_DOWN_LOCK_SLEEP:-${LAB_DOWN_SLEEP:-60}}"
     lock_check
   done
@@ -538,7 +538,7 @@ FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null 
 # lab_volumes: LAB_VOLS = the FSx volumes of the lab file systems, one "<id> <name> <file system> <lifecycle> <svm
 # root>" row each (tab separated). FSx lists the volumes ONTAP made too, such as drill clones. Returns 1 on failure.
 lab_volumes() {
-  aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
+  aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, - <<<"$FSX_IDS")" --output json
   [[ $ARC -eq 0 ]] || return 1
   LAB_VOLS="$(jq -r '.Volumes[]? | [.VolumeId, .Name, .FileSystemId, (.Lifecycle // ""),
     (.OntapConfiguration.StorageVirtualMachineRoot // false | tostring)] | @tsv' <<<"$AOUT")"
@@ -815,7 +815,7 @@ NONROOT='non-root volumes'   # what FSx answers when the SVM delete finds a volu
 backup_jobs() {
   aws_try aws backup list-backup-jobs --by-state RUNNING --output json
   [[ $ARC -eq 0 ]] || return 1
-  BJOBS="$(jq -r --arg ids "$(paste -sd' ' <<<"$FSX_IDS")" '($ids | split(" ")) as $fs
+  BJOBS="$(jq -r --arg ids "$(paste -sd' ' - <<<"$FSX_IDS")" '($ids | split(" ")) as $fs
     | [.BackupJobs[]? | select(.ResourceArn as $r | any($fs[]; . as $f | $r | contains("/" + $f + "/")))
        | "\(.BackupJobId) (\(.ResourceArn | split("/") | last))"] | join(", ")' <<<"$AOUT" 2>/dev/null || true)"
 }

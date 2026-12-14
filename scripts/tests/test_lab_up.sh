@@ -74,4 +74,7 @@ reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes
 printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bootstrap.sh"
 reset "$FULL" down; EXTRA_ENV="$export_env" run lab-up.sh --yes
 [[ $RC -ne 0 ]] && ! grep -q '^onboard' "$LOG" && ok "bootstrap failure aborts before onboard" || bad "bootstrap fail (rc=$RC)"
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

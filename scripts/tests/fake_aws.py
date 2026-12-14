@@ -216,6 +216,10 @@ def main(argv):
             out(json.dumps(st.get("bootlogin", {"instanceId": "i-0123456789abcdef0", "targets": ["10.0.1.10", "10.0.2.10"],
                                                   "sessionsPerTarget": 2, "removedPersistent": 4, "persistentLeft": 0,
                                                   "taskRegistered": True, "connections": 4})))
+        elif "LastBootUpTime" in text:  # #328: boot_time; reboot-instances moves it on unless "boot_stuck"
+            out(f"2026-01-01T00:{st.get('boots', 0):02d}:00.0000000+00:00")
+        elif "Multipath-IO" in text and st.get("mpio_states"):  # lab-bootstrap: one state per check, the last stays
+            out(st["mpio_states"].pop(0) if len(st["mpio_states"]) > 1 else st["mpio_states"][0])
         elif "# preflight guest facts" in text:  # #328: one command for the four guest facts
             facts = {"mpio": "claimed", "iqn": IQN, "hostname": HOST, "sessions": st.get("sessions", "2,2")}
             facts.update(st.get("guest_facts", {}))  # a test can change or drop (null) a fact
@@ -235,6 +239,11 @@ def main(argv):
             out("True")
         else:
             out("")
+    elif (svc, op) == ("ec2", "reboot-instances"):
+        if not st.get("boot_stuck"):
+            st["boots"] = st.get("boots", 0) + 1
+        st.setdefault("reboots", []).append(opt(a, "--instance-ids"))
+        out("")
     elif (svc, op) == ("ssm", "get-parameter") and (opt(a, "--name") or "").endswith("/backends"):
         # #125: the backend registry parameter; absent (single form) unless the state sets "registry"
         if st.get("registry_error"):
@@ -555,6 +564,9 @@ def main(argv):
             st.setdefault("disabled_rules", []).append(opt(a, "--name"))
     else:
         print(f"fake aws: unhandled call: {' '.join(argv)}", file=sys.stderr)
+        # #328: also recorded, so a test can assert none happened (scripts often hide the exit code with || true)
+        with open(os.environ["FAKE_AWS_LOG"] + ".unhandled", "a") as f:
+            f.write(" ".join(argv) + "\n")
         rc = 99
 
     with open(path, "w") as f:

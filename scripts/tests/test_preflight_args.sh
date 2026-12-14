@@ -9,7 +9,7 @@ fail=0
 INST=i-0123456789abcdef0 FSX=fs-0123456789abcdef0
 run() { # run args... -> $OUT, $RC (124 = still running after 10 s)
   : >"$T/aws.log"
-  OUT="$(timeout 10 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/none" \
+  OUT="$(timeout 10 env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/none" \
     bash "$ROOT/scripts/preflight.sh" "$@" 2>&1)"; RC=$?
 }
 refused() { # refused <label> <expected text> args...

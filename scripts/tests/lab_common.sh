@@ -24,6 +24,7 @@ case "${@: -1}" in
   sources) one='{"APP01":"i-0123456789abcdef0"}'; printf '%s' "${FAKE_TF_SOURCES:-$one}" ;;
   fsx_file_system_ids) fs='{"primary":"fs-0aaaaaaaaaaaaaaaa"}'; printf '%s' "${FAKE_TF_FSX_IDS:-$fs}" ;;
   fsx_file_system_id) printf fs-0aaaaaaaaaaaaaaaa ;;
+  lab_setup_document) printf drs-fsxn-LabSetup ;; iscsi_ips) printf '["10.0.1.10","10.0.2.10"]' ;;
   lock_max_hours) [[ -n "${FAKE_TF_LOCK_MAX_HOURS:-}" ]] || exit 1; printf '%s' "$FAKE_TF_LOCK_MAX_HOURS" ;;
   *) exit 1 ;;
 esac
@@ -39,7 +40,7 @@ FULL='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"record":null,
   "volumes":[["vol-0aaaaaaaaaaaaaaaa",100,"available"]],"snapshots":[["snap-0aaaaaaaaaaaaaaaa",100,"completed"]]}'
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; if [[ "${2:-up}" == up ]]; then : >"$TFSTATE"; else rm -f "$TFSTATE"; fi; }
 run() { # run <script> args... ; EXTRA_ENV adds variables; stdout+stderr -> $T/out, rc -> $RC
-  timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" \
+  timeout 60 env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" \
     ACTION_ID_DIR="$T/actions" FAKE_TF_STATE="$TFSTATE" LAB_DOWN_SLEEP=0 ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
   RC=$?
 }

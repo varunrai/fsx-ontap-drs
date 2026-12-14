@@ -20,7 +20,7 @@ server() { # server <id> <hostname> <instance> [state]
 }
 servers() { jq -s '{items: .}' >"$T/servers.json"; }
 call() { # call <args...> -> $OUT, $RC
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin" REGION=us-east-1 TF_DIR="$T/none" SERVERS_FILE="$T/servers.json" \
+  OUT="$(env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" REGION=us-east-1 TF_DIR="$T/none" SERVERS_FILE="$T/servers.json" \
     bash -c ". '$ROOT/scripts/common.sh'; source_server_id \"\$@\"" _ "$@" 2>&1)"
   RC=$?
 }

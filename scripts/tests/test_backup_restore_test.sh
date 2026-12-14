@@ -97,4 +97,7 @@ EXTRA_ENV="BACKUP_RT_SLEEP=0" run backup-restore-test.sh "${ARGS[@]}" --yes
 [[ $RC -eq 1 && "$(jq -r .result <<<"$(param)")" == fail && "$(st '.deleted_vols')" == '["fsvol-0bbbbbbbbbbbbbbb1"]' ]] \
   && [[ $(grep -c '^ssm put-parameter' "$LOG") -eq 1 ]] \
   && ok "LUN read fails after the restore: fail recorded once, scratch volume deleted" || bad "lun read error (rc=$RC $(st .deleted_vols))"
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

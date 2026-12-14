@@ -31,7 +31,7 @@ state() {
 # drive <snippet> [VAR=value...]: source common.sh in a clean env and run the snippet; stdout+stderr -> $OUT, rc -> $RC
 drive() {
   local snippet="$1"; shift
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" "$@" \
+  OUT="$(env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/tf" FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" "$@" \
     bash -c ". '$ROOT/scripts/common.sh'; $snippet" 2>&1)"
   RC=$?
 }
@@ -91,4 +91,7 @@ drive 'valid_backend_name "Bad Name" && echo yes || echo no'; [[ "$OUT" == no ]]
 drive 'valid_backend_name sec-2 && echo yes || echo no'; [[ "$OUT" == yes ]] && echo "PASS valid name" || { echo "FAIL valid name: $OUT"; fail=1; }
 drive 'echo "D:$DEPLOY_PREFIX"' DRS_FSXN_PREFIX=/ov/; [[ "$OUT" == "D:/ov" ]] && echo "PASS DEPLOY_PREFIX from DRS_FSXN_PREFIX" \
   || { echo "FAIL DEPLOY_PREFIX: $OUT"; fail=1; }
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

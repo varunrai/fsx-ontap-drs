@@ -51,4 +51,7 @@ reset "$(jq -c '.restore_error="restore of APP01 refused: its instance is runnin
 run restore-lun.sh --hostname APP01 --yes
 [[ $RC -eq 1 && $(invokes) -eq 1 ]] && grep -q 'not stopped' "$T/out" && grep -q '^lambda invoke.*--output json' "$LOG" \
   && ok "text default output: the Lambda error still fails (rc 1)" || bad "text default output (rc=$RC)"
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

@@ -6,7 +6,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"; printf '#!/bin/sh\necho "$@" >>"%s/aws.log"; exit 1\n' "$T" >"$T/bin/aws"; chmod +x "$T/bin/aws"
 fail=0
 call() { # call <function> <id>
-  env -i PATH="$T/bin:/usr/bin:/bin" REGION=us-east-1 TF_DIR="$T/none" bash -c ". '$ROOT/scripts/common.sh'; \"\$@\"" _ "$@" 2>&1
+  env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" REGION=us-east-1 TF_DIR="$T/none" bash -c ". '$ROOT/scripts/common.sh'; \"\$@\"" _ "$@" 2>&1
 }
 for id in 'i-xyz' 'Key=InstanceIds,Values=i-0abc' 'i-0abc,i-0def' '' 'i-0123456789ABCDEF0'; do
   for fn in require_instance_id wait_ssm_online; do
