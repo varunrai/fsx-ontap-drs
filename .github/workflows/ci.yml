@@ -13,6 +13,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether the change can affect the hermetic shell tests, so shell and shell-macos (the costly macOS runner) are
+  # skipped otherwise. They run on changes to scripts/ (scripts and their tests), the orchestrator module's .tf files
+  # (test_status_page_iam.sh lints every one of them) and its ssm/ documents (test_post_launch_guard.sh), and to this
+  # workflow. With no base to compare against (a new branch, a force push past fetched history) they always run.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      shell: ${{ steps.diff.outputs.shell }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "no base commit: running the shell tests"; echo "shell=true" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          # --no-renames: a file moved out of a watched path counts as a change there too
+          files="$(git diff --name-only --no-renames "$BASE...HEAD")"
+          if grep -qE '^(scripts/|modules/orchestrator/[^/]+\.tf$|modules/orchestrator/ssm/|\.github/workflows/ci\.yml$)' <<<"$files"; then
+            shell=true
+          else
+            shell=false
+          fi
+          echo "shell=$shell"; echo "shell=$shell" >>"$GITHUB_OUTPUT"
+
   python:
     runs-on: ubuntu-latest
     steps:
@@ -25,6 +53,8 @@ jobs:
       - run: python3 -m unittest discover -s src/onboarding/tests
 
   shell:
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.2.2
@@ -49,6 +79,8 @@ jobs:
   # test see macOS's own (BSD) tools through TEST_PATH, plus bash 5, jq and python3; the test harness itself uses
   # GNU timeout from coreutils.
   shell-macos:
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4.2.2
