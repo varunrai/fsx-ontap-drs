@@ -27,7 +27,7 @@ LOG="$T/calls.log" IID=i-0123456789abcdef0
 fail=0
 call() { # call [VAR=value...] -> output in $OUT, status in $RC; run_doc inside $(...) as the scripts call it
   : >"$LOG"
-  OUT="$(env -i PATH="$T/bin:/usr/bin:/bin" REGION=us-east-1 TF_DIR="$T/none" STUB_LOG="$LOG" RUN_DOC_POLLS=3 \
+  OUT="$(env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" REGION=us-east-1 TF_DIR="$T/none" STUB_LOG="$LOG" RUN_DOC_POLLS=3 \
     RUN_DOC_SLEEP=0 "$@" bash -c ". '$ROOT/scripts/common.sh'; out=\"\$(run_ps $IID 'hostname')\" || exit 7; echo \"OUT=\$out\"" 2>&1)"
   RC=$?
 }

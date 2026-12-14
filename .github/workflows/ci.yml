@@ -45,6 +45,29 @@ jobs:
             bash "$t"
           done
 
+  # #328: the scripts claim macOS support (with a newer bash), so the hermetic tests run there too. The scripts under
+  # test see macOS's own (BSD) tools through TEST_PATH, plus bash 5, jq and python3; the test harness itself uses
+  # GNU timeout from coreutils.
+  shell-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: brew install bash jq coreutils
+      - name: Run hermetic shell tests
+        run: |
+          set -e
+          B="$(brew --prefix)/bin"
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$B:$PATH"
+          export TEST_PATH="$B:$(dirname "$(command -v python3)"):/usr/bin:/bin"
+          for t in scripts/tests/test_*.sh; do
+            echo "=== $t"
+            "$B/bash" "$t"
+          done
+
   pester:
     runs-on: ubuntu-latest
     steps:

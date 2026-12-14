@@ -567,4 +567,7 @@ EXTRA_ENV="FAKE_TF_FAIL_ONCE=$T/failonce FAKE_TF_FAIL_MSG=Cannot_delete_storage_
 [[ $RC -eq 0 ]] && [[ $(grep -c '^terraform .*destroy' "$LOG") -eq 2 ]] && grep -q 'SVM still has non-root volumes' "$T/out" \
   && [[ $(grep -c '^f) non-root volumes in the lab file systems' "$T/out") -eq 2 ]] && grep -q '^ok: f) terraform destroy (after retry)' "$T/out" \
   && ok "#145 destroy rejected for non-root volumes: waited, named, retried once" || bad "#145 non-root retry (rc=$RC)"
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

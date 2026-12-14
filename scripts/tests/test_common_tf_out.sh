@@ -29,7 +29,7 @@ bad() { echo "FAIL $1"; fail=1; }
 run() { # run '<bash after sourcing common.sh>' [env...]
   local code="$1"; shift
   : >"$T/log"
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" T_LOG="$T/log" T_OUTPUTS="$T/outputs.json" "$@" \
+  env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/tf" T_LOG="$T/log" T_OUTPUTS="$T/outputs.json" "$@" \
     bash -c ". '$ROOT/scripts/common.sh'; $code" 2>/dev/null
 }
 

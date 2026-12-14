@@ -215,6 +215,9 @@ run_doc() {
   aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text
 }
 
+# epoch_iso <epoch seconds>: the UTC time as 2026-01-01T00:00:00Z (GNU date -d @..., BSD/macOS date -r ...)
+epoch_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
+
 run_ps() { # run_ps <instance> '<powershell>'
   run_doc "$1" AWS-RunPowerShellScript "$(jq -cn --arg c "$2" '{commands:[$c]}')"
 }

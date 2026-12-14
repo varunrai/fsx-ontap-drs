@@ -46,7 +46,7 @@ MUTATING='^(drs (update-launch-configuration|update-replication-configuration|pu
 
 reset() { printf '%s' "$1" >"$STATE"; : >"$LOG"; : >"$LOG.ontap"; }
 run() { # run <script> args... ; stdout+stderr -> $T/out, rc -> $RC
-  timeout 60 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
+  timeout 60 env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/tf" ACTION_ID_DIR="$T/actions" \
     FAKE_AWS_LOG="$LOG" FAKE_AWS_STATE="$STATE" ${EXTRA_ENV:-} bash "$ROOT/scripts/$1" "${@:2}" >"$T/out" 2>&1
   RC=$?
   # Record every aws "service operation" made by onboard.sh runs, for the allowlist check at the end.
@@ -576,4 +576,7 @@ run onboard.sh "${ARGS[@]}" --no-ladder
 unexpected=$(sort -u "$T/onboard_ops" | grep -vxF "$ONBOARD_ALLOWED_OPS")
 if [[ -s "$T/onboard_ops" && -z "$unexpected" ]]; then ok "onboard.sh only made allowlisted aws operations"
 else echo "FAIL onboard.sh made aws operations outside the allowlist: ${unexpected:-<none recorded>}"; fail=1; fi
+# #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+else echo "PASS no call the fake aws does not handle"; fi
 exit $fail

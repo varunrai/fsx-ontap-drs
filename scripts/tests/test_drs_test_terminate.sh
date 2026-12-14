@@ -29,7 +29,7 @@ LOG="$T/calls.log" RI=i-0aaaaaaaaaaaaaaaa
 fail=0
 run() { # run [FAIL=<subcommand>] -> $T/out, $RC
   : >"$LOG"
-  timeout 30 env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" TF_DIR="$T/none" STUB_LOG="$LOG" REGION=us-east-1 \
+  timeout 30 env -i PATH="$T/bin:${TEST_PATH:-/usr/bin:/bin}" HOME="$T" TF_DIR="$T/none" STUB_LOG="$LOG" REGION=us-east-1 \
     DRS_FSXN_FN=drs-fsxn-orchestrator DRS_FSXN_HOST=APP01 DRS_FSXN_SRC=i-0123456789abcdef0 "$@" \
     bash "$ROOT/scripts/drs-test.sh" terminate "$RI" >"$T/out" 2>&1
   RC=$?
