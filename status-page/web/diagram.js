@@ -15,7 +15,7 @@ window.Diagram = (h) => {
     return mine.length ? mine : all.slice(0, 1);
   };
   const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
-  const sameSvm = (v, host) => !v.svm || !host.svm || v.svm === host.svm;  // an older payload names no SVM
+  const { hostVolumes } = Topology;  // a host's volumes: its file systems and its SVM only, never a namesake's
 
   function renderStage(d, host) {
     if (!host) { setHtml($("#stage-head"), ""); $("#arch").innerHTML = ""; ui.sig = ""; return; }
@@ -46,13 +46,6 @@ window.Diagram = (h) => {
     }
     const lag = document.getElementById("rep-lag");
     if (lag && host.replication) lag.textContent = `lag ${fmtLag(host.replication.lagSeconds)}`;
-  }
-
-  function hostVolumes(d, host) {
-    const names = new Set(host.volumes);
-    host.instances.forEach((i) => (i.luns || []).forEach((l) => l.volume && names.add(l.volume)));
-    const ids = fsIdsOf(host, d);  // same volume name on another file system or SVM is another volume
-    return (d.volumes || []).filter((v) => ids.includes(volFs(v, d)) && sameSvm(v, host) && (names.has(v.name) || (v.kind === "clone" && v.host === host.hostname)));
   }
 
   function diagram(d, host, vols) {
@@ -270,8 +263,8 @@ window.Diagram = (h) => {
   function expectedDrives(d, inst) {
     const host = (d.hosts || []).find((h) => h.instances.includes(inst));
     if (!host) return [];
-    const names = new Set(host.volumes || []), fsIds = fsIdsOf(host, d);  // the host record lists its volumes (a prod volume has no owner field)
-    return (d.volumes || []).filter((v) => v.kind === "prod" && names.has(v.name) && (!v.fsId || fsIds.includes(v.fsId)) && sameSvm(v, host))
+    const names = new Set(host.volumes || []);  // the host record lists its volumes (a prod volume has no owner field)
+    return hostVolumes(d, host).filter((v) => v.kind === "prod" && names.has(v.name))
       .flatMap((v) => (v.luns || []).map((l) => ({ letter: l.letter, label: l.label, lun: l.lun, volume: v.name })));
   }
   const driveModel = (d, inst) => Drives.model(inst, expectedDrives(d, inst), d.volumes, Date.now(), ui.drv.mode);

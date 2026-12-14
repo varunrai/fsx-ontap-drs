@@ -16,16 +16,16 @@ def read(name):
 
 
 def APP_JS():
-    """The page renderer: app.js and the diagram it sets up (web/diagram.js, #328)."""
-    return read("app.js") + read("diagram.js")
+    """The page renderer: app.js, the diagram it sets up (web/diagram.js, #328) and the models both use."""
+    return read("app.js") + read("diagram.js") + read("topology.js")
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class ScriptsParseTest(unittest.TestCase):
     def test_every_script_is_valid_javascript(self):
         """A duplicate declaration or a stray brace stops the whole page; no browser is needed to catch it."""
-        for name in ("app.js", "demo.js", "summary.js", "drives.js", "diagram.js"):
-            out = subprocess.run(["node", "--check", os.path.join(WEB, name)], capture_output=True, text=True)
+        for name in ("app.js", "demo.js", "summary.js", "drives.js", "topology.js", "diagram.js"):
+            out =subprocess.run(["node", "--check", os.path.join(WEB, name)], capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, f"{name}: {out.stderr}")
 
 
@@ -279,9 +279,10 @@ class ChartHoverTest(unittest.TestCase):
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
-        for name in ("style.css", "demo.js", "summary.js", "drives.js", "diagram.js", "app.js"):
-            self.assertIn(f"{name}?v=31", html)
-        self.assertNotIn("?v=30", html)
+        for name in ("style.css", "demo.js", "summary.js", "drives.js", "topology.js", "diagram.js", "app.js"):
+            self.assertIn(f"{name}?v=32", html)
+        self.assertNotIn("?v=31", html)
+        self.assertLess(html.index("topology.js"), html.index("app.js"))  # app.js takes its identity helpers from it
         self.assertLess(html.index("diagram.js"), html.index("app.js"))  # #328: app.js sets the diagram up
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):

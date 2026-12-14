@@ -4,7 +4,7 @@
 const fs = require("fs"), path = require("path"), vm = require("vm");
 const WEB = path.join(__dirname, "..", "web");
 // in load order, as index.html has them
-const ASSETS = ["demo.js", "summary.js", "drives.js", "diagram.js", "app.js"];
+const ASSETS = ["demo.js", "summary.js", "drives.js", "topology.js", "diagram.js", "app.js"];
 const camel = (s) => s.replace(/-(\w)/g, (m, c) => c.toUpperCase());
 
 module.exports = function boot(search = "?demo=1") {

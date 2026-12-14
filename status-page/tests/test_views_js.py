@@ -51,5 +51,23 @@ class TwoSvmDemoTest(unittest.TestCase):
         self.assertIn("svm_sql", arch)
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class SvmIdentityViewTest(unittest.TestCase):
+    def test_the_drive_panel_reads_volume_fill_from_the_hosts_svm(self):
+        tip = page("?demo=1&scenario=svms&host=FILE01", """
+            p.patch(d=>{d.volumes.unshift({name:'file01_share',svm:'svm_sql',kind:'prod',parent:null,sizeGiB:100,usedGiB:100,luns:[]});return d});
+            await p.tick();p.click('document','tip','inst|i-0cccccccccccccccc');console.log(JSON.stringify(p.html('#tip')));""")
+        self.assertIn('title="Volume 64% full"', tip)
+        self.assertNotIn('title="Volume 100% full"', tip)
+
+    def test_a_volume_popup_names_owners_of_its_own_svm_only(self):
+        tip = page(APP, """
+            p.patch(d=>{const h=d.hosts.find(x=>x.hostname==='SQL01'), l=h.instances[0].luns[0];
+              h.instances[0].luns.push({...l,lun:'/vol/app01_logs/lun0',volume:'other'});return d});
+            await p.tick();p.click('document','tip','vol|app01_logs');console.log(JSON.stringify(p.html('#tip')));""")
+        self.assertIn("APP01 source", tip)
+        self.assertNotIn("SQL01 source", tip)
+
+
 if __name__ == "__main__":
     unittest.main()

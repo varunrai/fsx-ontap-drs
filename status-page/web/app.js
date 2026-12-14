@@ -15,9 +15,7 @@
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
   const hk = (h) => h.key || h.hostname;
   const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
-  const fileSystemsOf = (d) => (d.fileSystems && d.fileSystems.length ? d.fileSystems : d.fsxn ? [d.fsxn] : []);
-  const fsIdsOf = (h, d) => (h.fsIds && h.fsIds.length ? h.fsIds : [fileSystemsOf(d)[0]?.id]);
-  const volFs = (v, d) => v.fsId || fileSystemsOf(d)[0]?.id;
+  const { fileSystemsOf, fsIdsOf, volFs, sameSvm, hostVolumes } = Topology;
   const fsPct = (f) => { const c = f.capacity || {}; return c.totalGiB ? Math.min(100, (c.usedGiB / c.totalGiB) * 100) : 0; };
   const fsName = (f) => f.name || f.backend || f.id || "file system";
   // groups for the host list: shared file systems (2+ hosts) first, then dedicated ones, each in payload order.
@@ -879,7 +877,8 @@
     const over = m.over.length ? `<div class="dp-over" title="Over 75% is amber, over 90% is red">${m.over.map((t) => `<button type="button" class="ov ${t.level}" data-pick="${esc(t.key)}">${esc(dpName(t))} ${dpPct(t.pct)}</button>`).join("")}</div>` : "";
     let body;
     if (m.layout === "map") {
-      const vol = (name) => (d.volumes || []).find((v) => v.name === name) || (d.volumes || []).find((v) => v.parent === name);
+      const host = (d.hosts || []).find((h) => h.instances.includes(inst)), mine = host ? hostVolumes(d, host) : d.volumes || [];
+      const vol = (name) => mine.find((v) => v.name === name) || mine.find((v) => v.parent === name);
       body = `<div class="dp-map" role="group" aria-label="Drives by volume">${m.groups.map((g) => {
         const v = vol(g.name), vp = v && v.sizeGiB ? Math.min(100, ((v.usedGiB || 0) / v.sizeGiB) * 100) : null;
         return `<div class="dp-grp"><div class="dp-gh"><b class="mono">${esc(g.name)}</b><span class="dim">${g.count === g.tiles.length ? `${g.count} drive${g.count === 1 ? "" : "s"} · ${gib(g.sizeGiB)}` : `${g.count} of ${g.tiles.length} drives`}</span>${vp == null ? "" : `<span class="gbar" title="Volume ${Math.round(vp)}% full"><i style="width:${vp}%"></i></span>`}</div>
@@ -903,7 +902,7 @@
   // Volume popup: the same header, controls and drive badges as the instance drive panel, plus where the data lives (SSD or capacity pool).
   function volTip(d, v) {
     const owners = {}, mode = ui.drv.mode, tr = Drives.tier(v);
-    (d.hosts || []).filter((h) => !v.fsId || fsIdsOf(h, d).includes(v.fsId)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
+    (d.hosts || []).filter((h) => (!v.fsId || fsIdsOf(h, d).includes(v.fsId)) && sameSvm(v, h)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
     const pct = v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0;
     const meta = v.kind === "clone" ? `<div class="dp-meta"><span>clone of <b class="mono">${esc(v.parent)}</b></span>${v.owner ? `<span>owner <span class="mono">${esc(v.owner)}</span></span>` : ""}${v.qos ? `<span>QoS <span class="mono">${esc(v.qos)}</span></span>` : ""}</div>` : "";
     const tierHtml = tr.has ? `<div class="dp-tier"><div class="tsplit" role="img" aria-label="${esc(`${gib(tr.ssdGiB)} on SSD, ${gib(tr.poolGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - tr.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(tr.poolPct * 100).toFixed(1)}%"></i></div>

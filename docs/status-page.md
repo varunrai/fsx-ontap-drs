@@ -280,7 +280,7 @@ module. Nothing is created unless you set `enable_status_page = true`.
 
 - A Lambda `<name_prefix>-status` (Python 3.12, in the VPC) that runs the same collector as the local server with
   its own role. It reads ONTAP directly with a **read-only** ONTAP user and does not invoke the orchestrator.
-- It serves `/api/status` (redacted JSON) and the page. Only `index.html`, `app.js`, `demo.js`, `summary.js`, `drives.js`, `diagram.js` and `style.css`
+- It serves `/api/status` (redacted JSON) and the page. Only `index.html`, `app.js`, `demo.js`, `summary.js`, `drives.js`, `topology.js`, `diagram.js` and `style.css`
   are served, every other path returns 404, and only `GET` and `HEAD` are accepted.
 - Results are cached for 30 s (`status_cache_seconds`) in each warm execution environment, and reserved
   concurrency is capped (`status_page_concurrency`, default 5), which bounds the load and cost of an
