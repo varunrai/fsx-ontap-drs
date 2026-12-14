@@ -397,6 +397,7 @@ The last column says whether `examples/existing` passes the input through. It pa
 | `create_recovery_iscsi_rules` | `true` | TCP 3260 from each recovery group to the FSxN security group | yes |
 | `fsxn_security_group_id`, `fsxn_management_ip`, `svm_name`, `ontap_secret_arn` | `""` | The single form: one file system | yes |
 | `file_systems` | `{}` | The registry form: several file systems ([architecture](./architecture.md#terraform-file_systems-phase-2)) | yes |
+| `primary_file_system` | `""` | With `file_systems` and no `default` entry: the file system whose rules keep their addresses ([#314](https://github.com/varunrai/fsx-ontap-drs/issues/314)) | yes |
 | `fsxn_file_system_id` | `""` | The file system id, for the status page (`fsx_file_system_id` in the example) | yes |
 | `ontap_verify_tls` | `true` | Verify the ONTAP certificate | yes |
 | `secret_kms_key_arns` | `[]` | Customer managed KMS keys of the ONTAP secrets: `kms:Decrypt` through Secrets Manager ([#315](https://github.com/varunrai/fsx-ontap-drs/issues/315)) | yes |
