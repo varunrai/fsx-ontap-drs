@@ -146,9 +146,13 @@ resource "aws_lambda_function_url" "status" {
   authorization_type = "NONE"
 }
 
-# A NONE Function URL still needs resource-policy permissions to be invocable.
+# A NONE Function URL still needs resource-policy permissions to be invocable. Recent AWS provider versions (6.75 in
+# lab run 12) add both statements themselves when they create the URL (FunctionURLAllowPublicAccess,
+# FunctionURLAllowInvokeAction); these two keep older 6.x versions working. All four change the function's policy, one
+# at a time: run together, Lambda refused one with 409 "concurrent update" and the URL was left tainted (lab run 12).
 resource "aws_lambda_permission" "status_url" {
   count                  = var.enable_status_page ? 1 : 0
+  depends_on             = [aws_lambda_function_url.status]
   statement_id           = "AllowPublicFunctionUrl"
   action                 = "lambda:InvokeFunctionUrl"
   function_name          = aws_lambda_function.status[0].function_name
@@ -158,6 +162,7 @@ resource "aws_lambda_permission" "status_url" {
 
 resource "aws_lambda_permission" "status_url_invoke" {
   count                    = var.enable_status_page ? 1 : 0
+  depends_on               = [aws_lambda_permission.status_url]
   statement_id             = "AllowInvokeViaFunctionUrl"
   action                   = "lambda:InvokeFunction"
   function_name            = aws_lambda_function.status[0].function_name
