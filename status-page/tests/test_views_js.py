@@ -64,7 +64,7 @@ class SvmIdentityViewTest(unittest.TestCase):
         tip = page(APP, """
             p.patch(d=>{const h=d.hosts.find(x=>x.hostname==='SQL01'), l=h.instances[0].luns[0];
               h.instances[0].luns.push({...l,lun:'/vol/app01_logs/lun0',volume:'other'});return d});
-            await p.tick();p.click('document','tip','vol|app01_logs');console.log(JSON.stringify(p.html('#tip')));""")
+            await p.tick();p.click('document','tip','vol|app01_logs|%s|svm_dr');console.log(JSON.stringify(p.html('#tip')));""" % FS)
         self.assertIn("APP01 source", tip)
         self.assertNotIn("SQL01 source", tip)
 
@@ -124,6 +124,40 @@ class LaneDiagramTest(unittest.TestCase):
         for i, (x, y) in enumerate(spots):
             for x2, y2 in spots[i + 1:]:
                 self.assertTrue(abs(float(x) - float(x2)) >= 90 or abs(float(y) - float(y2)) >= 100, (x, y, x2, y2))
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class CloneStackTest(unittest.TestCase):
+    def test_two_clones_of_one_volume_are_one_tank_with_a_count(self):
+        arch = html(APP, "#arch")
+        self.assertEqual(arch.count('data-tip="stack|%s|svm_dr|app01_data"' % FS), 1)
+        self.assertIn("×2", arch)
+        self.assertIn('class="xn past"', arch)
+
+    def test_the_count_badge_does_not_cover_a_volume_label(self):
+        arch = html(APP, "#arch")
+        labels = re.findall(r'<text x="([\d.]+)" y="([\d.]+)" font-size="9" text-anchor="middle" class="t-dim">([^<]+)</text>', arch)
+        badges = re.findall(r'<g class="xn[^>]*><rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"', arch)
+        self.assertTrue(labels and badges)
+        for bx, by, bw, bh in [tuple(map(float, b)) for b in badges]:
+            for lx, ly, text in labels:
+                half = len(text) * 2.7  # 9px monospace
+                apart = bx >= float(lx) + half or bx + bw <= float(lx) - half or by >= float(ly) + 2 or by + bh <= float(ly) - 7
+                self.assertTrue(apart, (bx, by, lx, ly, text))
+
+    def test_a_single_clone_keeps_its_own_popup(self):
+        arch = html(SQL, "#arch")
+        self.assertIn('data-tip="vol|drl_0eeeeeeeeeeeeeeee_sql01_data|%s|svm_sql"' % FS, arch)
+        self.assertNotIn('data-tip="stack|', arch)
+
+    def test_the_stack_popup_lists_each_drill(self):
+        tip = html(APP, "#tip", "p.click('document','tip','stack|%s|svm_dr|app01_data');" % FS)
+        for needle in ("#1", "#2", "past TTL"):
+            self.assertIn(needle, tip)
+
+    def test_a_volume_popup_opens_the_right_svms_volume(self):
+        tip = html(APP, "#tip", "p.click('document','tip','vol|app01_data|%s|svm_sql');" % FS)
+        self.assertIn("12 GiB of 100 GiB", tip)
 
 
 if __name__ == "__main__":

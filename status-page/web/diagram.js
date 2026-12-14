@@ -112,24 +112,32 @@ window.Diagram = (h) => {
       const rowX = (n, of) => FSX.x + 70 + ((FSX.w - 140) * (n + 0.5)) / Math.max(of, 1);
       const vp = {};
       prodVols.forEach((v, n) => { vp[v.name] = { x: rowX(n % PER_ROW, cols) - shift, y: top + 74 + Math.floor(n / PER_ROW) * ROW }; });
-      clones.forEach((v, n) => {
+      // several clones of one volume are one tank, the newest, with a count: they would land on the same spot
+      const stacks = new Map();
+      clones.forEach((v) => { const p = v.parent || v.name; stacks.set(p, [...(stacks.get(p) || []), v]); });
+      const made = (v) => Date.parse(v.createdAt) || 0;
+      const newest = [...stacks.values()].map((list) => [...list].sort((a, b) => made(b) - made(a))[0]);
+      newest.forEach((v, n) => {
         const parent = vp[v.parent];
         // clones sit diagonally below-right of their parent so labels never overlap
-        vp[v.name] = parent ? { x: parent.x + 95, y: parent.y + 70 } : { x: rowX(n, clones.length), y: top + 144 };
+        vp[v.name] = parent ? { x: parent.x + 95, y: parent.y + 70 } : { x: rowX(n, newest.length), y: top + 144 };
       });
-      clones.forEach((v) => {
+      newest.forEach((v) => {
         const a = vp[v.parent], b = vp[v.name];
         if (a) out.push(`<g data-k="snap-${esc(v.name)}"><path class="snapline" d="M${a.x + 30} ${a.y} C${a.x + 70} ${a.y}, ${b.x} ${b.y - 50}, ${b.x} ${b.y - 24}"/>
           <text x="${a.x + 62}" y="${a.y + 4}" font-size="11" fill="#d65db1">◷<title>FlexClone from CG snapshot</title></text></g>`);
       });
-      lane.vols.forEach((v) => {
-        const { x, y } = vp[v.name];
+      [...prodVols, ...newest].forEach((v) => {
+        const { x, y } = vp[v.name], stack = v.kind === "clone" ? stacks.get(v.parent || v.name) : [];
+        const many = stack.length > 1, past = stack.some((c) => Date.parse(c.expiresAt) < Date.now());
         const label = v.kind === "clone" ? `clone ${v.name.split("_").slice(2).join("_") || v.name}` : v.name;
         const qos = v.kind === "clone" && v.qos ? ` · QoS ${v.qos}` : "";
         const luns = v.luns || [], role = lane.selected && mappedBy[v.name];  // only the host's lane is mapped to it
         const pct = v.sizeGiB ? Math.min(1, (v.usedGiB || 0) / v.sizeGiB) : 0;
-        out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
+        out.push(`<g data-k="vol-${esc(v.name)}" class="volg" data-tip="${many ? esc(`stack|${lane.key}|${v.parent}`) : volTipKey(v)}">${tank(x, y, 30, 34, pct, v.kind,
           `vol ${v.kind} ${role ? `mapped-${role}` : ""}`, `vt-${volIdx++}`, Drives.poolLayer(v))}
+          ${many ? `<g class="xn${past ? " past" : ""}"><rect x="${x + 28}" y="${y - 13}" width="28" height="13" rx="6.5"/>
+          <text x="${x + 42}" y="${y - 3.6}" font-size="8.5" text-anchor="middle">×${stack.length}<title>${stack.length} drill clones of ${esc(v.parent)}${past ? ", at least one past TTL" : ""}</title></text></g>` : ""}
           ${luns.length ? `<rect class="lunbadge ${v.kind}" x="${x + 22}" y="${y - 30}" width="${luns.length > 9 ? 40 : 34}" height="13" rx="6.5"/>
           <text x="${x + 22 + (luns.length > 9 ? 20 : 17)}" y="${y - 20.6}" font-size="8.5" text-anchor="middle">${luns.length} LUN</text>` : ""}
           <text x="${x}" y="${y + 34}" font-size="10" text-anchor="middle">${esc(label)}</text>
@@ -248,8 +256,8 @@ window.Diagram = (h) => {
     return out.join("");
   }
 
-  // tooltip key of a volume: the same name can exist on two file systems
-  const volTipKey = (v) => esc(v.fsId ? `vol|${v.name}|${v.fsId}` : `vol|${v.name}`);
+  // tooltip key of a volume: the same name can exist on two file systems and on two SVMs
+  const volTipKey = (v) => esc(`vol|${v.name}|${volFs(v, curOf())}|${v.svm || ""}`);
 
   // Volume as a tank: liquid level = used / size, with a slow wave on the surface.
   // Under each file system box: the SSD tier as a bar against its provisioned size (the 85% critical line ticked) and the capacity pool

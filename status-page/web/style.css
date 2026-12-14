@@ -210,6 +210,9 @@ svg .lane-hit { fill: transparent; }
 svg [data-lane] { cursor: pointer; outline: none; }
 svg [data-lane]:hover .lane-hit, svg [data-lane]:focus-visible .lane-hit { fill: #22d3ee14; stroke: var(--cyan); stroke-width: 1.5; }
 svg .lp-crit { fill: var(--red); } svg .lp-warn { fill: var(--amber); }
+/* how many drill clones a tank stands for */
+svg .xn rect { fill: #3a1235; stroke: var(--drill); } svg .xn.past rect { fill: #3f1520; stroke: var(--red); }
+.tip-t .past { color: var(--red); font-weight: 700; }
 svg .vol { stroke-width: 1.4; }
 svg .vol.prod { fill: #1e3a8a55; stroke: var(--blue); }
 svg .vol.clone { fill: #7a2a6355; stroke: var(--drill); stroke-dasharray: 4 3; }

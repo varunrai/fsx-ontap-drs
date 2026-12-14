@@ -899,6 +899,28 @@
       ${over}${body}<div class="dp-read" aria-live="polite">${read}</div></div>`;
   }
 
+  // The popup of a tank that stands for several clones of one volume: one row per clone, numbered as its host's drills.
+  function stackTip(d, fsId, svm, parent) {
+    const clones = (d.volumes || []).filter((v) => v.kind === "clone" && v.parent === parent && volFs(v, d) === fsId && (v.svm || "") === svm);
+    const now = Date.now();
+    const rows = [...new Set(clones.map((v) => v.host))].flatMap((name) => {
+      const mine = clones.filter((v) => v.host === name);
+      const host = (d.hosts || []).find((h) => h.hostname === name && sameSvm({ svm }, h) && fsIdsOf(h, d).includes(fsId));
+      const drills = host ? Topology.drills(d, host, now) : Topology.drillsFrom(mine, [], now);
+      const number = new Map(drills.map((x) => [x.id, x.n]));
+      return mine.map((v) => ({ v, n: number.get(v.owner || "unknown") || 0 })).sort((a, b) => a.n - b.n);
+    });
+    if (!rows.length) return "";
+    const ttl = (v) => {
+      const left = (Date.parse(v.expiresAt) - now) / 1000;
+      return Number.isNaN(left) ? "—" : left < 0 ? `<span class="past">past TTL by ${dur(-left)}</span>` : `${dur(left)} left`;
+    };
+    return `<div class="dp"><div class="tip-h"><b class="mono">${esc(parent)}</b><span class="kind clone">${rows.length} FLEXCLONES</span></div>
+      <table class="tip-t dp-table"><thead><tr><th>Drill</th><th>Host</th><th>Instance</th><th>Age</th><th>TTL</th><th>ONTAP used</th><th>QoS</th></tr></thead><tbody>${rows.map(({ v, n }) => `<tr>
+        <td>#${n}</td><td>${esc(v.host || "—")}</td><td class="mono" title="${esc(v.owner || "")}">${v.owner ? esc(Topology.short(v.owner)) : "—"}</td><td class="num">${ago(v.createdAt)}</td>
+        <td>${ttl(v)}</td><td class="num">${gib(v.usedGiB)}</td><td class="mono">${esc(v.qos || "—")}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
   // Volume popup: the same header, controls and drive badges as the instance drive panel, plus where the data lives (SSD or capacity pool).
   function volTip(d, v) {
     const owners = {}, mode = ui.drv.mode, tr = Drives.tier(v);
@@ -922,7 +944,7 @@
   }
   function showTip(key) {
     const d = ui.data;
-    const [kind, id, fsId] = key.split("|");
+    const [kind, id, second, third] = key.split("|");  // inst|id · fs|id · vol|name|fsId|svm · stack|fsId|svm|parent
     let html = "";
     tip.anchor = null;
     if (d && kind === "inst") {
@@ -934,9 +956,12 @@
     } else if (d && kind === "fs") {
       const f = fileSystemsOf(d).find((x) => x.id === id);
       if (f) html = fsTip(d, f);
-    } else if (d && kind === "vol") {
-      const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
-      if (v) html = volTip(d, v);
+    } else if (d && (kind === "vol" || kind === "stack")) {
+      if (kind === "stack") html = stackTip(d, id, second, third);
+      else {
+        const v = (d.volumes || []).find((x) => x.name === id && volFs(x, d) === second && (x.svm || "") === third);
+        if (v) html = volTip(d, v);
+      }
       const src = tip.src && document.contains(tip.src) ? tip.src : document.querySelector(`[data-tip="${CSS.escape(key)}"]`);
       if (src) tip.anchor = src.getBoundingClientRect();
     }
