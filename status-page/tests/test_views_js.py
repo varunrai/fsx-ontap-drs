@@ -218,5 +218,35 @@ class DrillPanelTest(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout), [120, '[data-focus="drill:x"]'])
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TimelineViewTest(unittest.TestCase):
+    def test_no_drills_is_one_line(self):
+        self.assertIn("No drills running", html("?demo=1&scenario=steady", "#drills"))
+
+    def test_selecting_a_drill_marks_it_in_both_views_and_escape_clears(self):
+        got = page(APP, """p.click('#drills','drill','%s');await p.tick();const a=p.html('#drills');
+            p.key('Escape');await p.tick();console.log(JSON.stringify([a,p.html('#drills')]));""" % OLD)
+        picked, cleared = got
+        self.assertIn("past TTL, still there", picked)
+        self.assertRegex(picked, r'class="tl-drill past sel"[^>]*data-drill="%s"' % OLD)
+        self.assertRegex(picked, r'<th class="dr sel"')
+        self.assertNotRegex(cleared, r'class="(tl-drill past|tl-drill|dr) sel"')
+
+    def test_missing_times_never_print_nan(self):
+        got = page(APP, """p.patch(d=>{d.volumes.forEach(v=>{if(v.kind==='clone'){v.createdAt=null;v.expiresAt=null}});return d});
+            await p.tick();console.log(JSON.stringify([p.html('#drills'),p.html('#arch'),p.html('#storage')]));""")
+        for part in got:
+            self.assertNotIn("NaN", part)
+
+    def test_timeline_rows_are_not_host_cards(self):
+        got = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();")
+        self.assertNotRegex(got, r'class="([^"]* )?host( [^"]*)?"')  # app.js makes every .host a selectable host card
+
+    def test_a_table_holding_the_selected_drill_opens(self):
+        got = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();"
+                                   "p.click('#drills','drill','i-0eeeeeeeeeeeeeeee');await p.tick();")
+        self.assertRegex(got, r'<details class="htable" data-host="SQL01" open')
+
+
 if __name__ == "__main__":
     unittest.main()

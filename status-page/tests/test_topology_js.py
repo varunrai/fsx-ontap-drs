@@ -128,5 +128,36 @@ class PanelModelTest(unittest.TestCase):
         self.assertIsNotNone(other["rows"][0]["cells"][0])
 
 
+def timeline(d):
+    return run("T.timeline(d,{selected:'APP01',scope:'host',fsId:null,now:%d})" % MS, d)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TimelineModelTest(unittest.TestCase):
+    def test_spans_the_oldest_clone_to_the_latest_ttl(self):
+        got = timeline(payload([vol("data"), clone("data", OLD, -75, -3), clone("data", NEW, -2, 70)], [host()]))
+        self.assertEqual((got["start"], got["end"]), (MS - 75 * 3600000, MS + 70 * 3600000))
+        self.assertAlmostEqual(got["nowPct"], 75 / 145 * 100, places=3)
+        self.assertEqual([x["pastTtl"] for x in got["rows"][0]["drills"]], [True, False])
+
+    def test_is_at_least_a_day_each_way(self):
+        got = timeline(payload([vol("data"), clone("data", NEW, -2, 10)], [host()]))
+        self.assertEqual((got["start"], got["end"], got["nowPct"]), (MS - 86400000, MS + 86400000, 50))
+
+    def test_a_clone_without_times_forks_at_now_with_no_end(self):
+        got = timeline(payload([vol("data"), clone("data", NEW, None, None)], [host()]))
+        drill = got["rows"][0]["drills"][0]
+        self.assertEqual((drill["fromPct"], drill["toPct"]), (got["nowPct"], None))
+
+    def test_no_clones_is_empty(self):
+        self.assertTrue(timeline(payload([vol("data")], [host()]))["empty"])
+
+    def test_a_folded_drill_gets_its_column_back_when_selected(self):
+        ids = ["i-0%s" % (c * 16) for c in "12345"]
+        vols = [vol("data")] + [clone("data", o, -40 + i, 30) for i, o in enumerate(ids)]
+        got = run("T.panel(d,{selected:'APP01',scope:'host',fsId:null,drill:'%s',now:%d})" % (ids[0], MS), payload(vols, [host()]))
+        self.assertEqual([c["n"] for c in got["groups"][0]["hosts"][0]["columns"]], [1, 4, 5])
+
+
 if __name__ == "__main__":
     unittest.main()

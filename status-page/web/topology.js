@@ -86,9 +86,9 @@
     return { nodes, rows };
   }
 
-  // Up to three drill columns; beyond that the two newest and every past-TTL one, oldest first.
-  function shown(list) {
-    const columns = list.length <= 3 ? list : list.filter((x, i) => x.pastTtl || i >= list.length - 2);
+  // Up to three drill columns; beyond that the two newest, every past-TTL one and the selected one, oldest first.
+  function shown(list, selected) {
+    const columns = list.length <= 3 ? list : list.filter((x, i) => x.pastTtl || x.id === selected || i >= list.length - 2);
     return { columns, older: list.length - columns.length };
   }
 
@@ -122,38 +122,39 @@
     });
   }
 
-  function tableOf(d, key, volumes, instances, numbers, now, mapped) {
+  function tableOf(d, key, volumes, instances, numbers, { now, drill }, mapped) {
     const list = drillsFrom(volumes.filter((v) => v.kind === "clone"), instances, now).map((x) => ({ ...x, n: numbers?.get(x.id) ?? x.n }));
-    const { columns, older } = shown(list);
-    return { key, pastTtl: list.some((x) => x.pastTtl), drillCount: list.length, columns, older, rows: rowsOf(parentsOf(d, volumes), columns, mapped) };
+    const { columns, older } = shown(list, drill);
+    return { key, pastTtl: list.some((x) => x.pastTtl), drillCount: list.length, drills: list, columns, older, rows: rowsOf(parentsOf(d, volumes), columns, mapped) };
   }
 
   const hostKey = (h) => h.key || h.hostname;
   // what a host's table lists: its production volumes and its own clones
   const claims = (d, h) => hostVolumes(d, h).filter((v) => v.kind !== "clone" || v.host === h.hostname);
 
-  function hostTable(d, h, fsId, selected, now) {
+  function hostTable(d, h, fsId, selected, opts) {
     const own = (h.instances || []).filter((i) => i.role !== "drill");  // a drill maps clones, not the production LUNs
     const mapped = (name) => new Set(own.flatMap((i) => i.luns || []).filter((l) => l.volume === name).map((l) => l.lun));
-    const numbers = new Map(drills(d, h, now).map((x) => [x.id, x.n]));  // one numbering per host, over all its file systems
+    const numbers = new Map(drills(d, h, opts.now).map((x) => [x.id, x.n]));  // one numbering per host, over all its file systems
     const key = fsIdsOf(h, d).length > 1 ? `${hostKey(h)}|${fsId}` : hostKey(h);
-    const t = tableOf(d, key, claims(d, h).filter((v) => volFs(v, d) === fsId), h.instances, numbers, now, mapped);
+    const t = tableOf(d, key, claims(d, h).filter((v) => volFs(v, d) === fsId), h.instances, numbers, opts, mapped);
     const prod = (h.instances || []).find((i) => i.production);
     return { ...t, open: selected || t.pastTtl, hostname: h.hostname, volumeCount: t.rows.length,
       production: prod ? { instanceId: prod.instanceId, role: prod.role } : null };
   }
 
   // the volumes and clones of an SVM that no listed host claims (a removed host record leaves its clones behind)
-  function otherTable(d, fsId, svm, hosts, now) {
+  function otherTable(d, fsId, svm, hosts, opts) {
     const claimed = new Set(hosts.flatMap((h) => claims(d, h)));
     const volumes = (d.volumes || []).filter((v) => volFs(v, d) === fsId && sameSvm(v, { svm }) && !claimed.has(v));
     if (!volumes.length) return null;
-    const t = tableOf(d, `other|${fsId}|${svm}`, volumes, [], null, now, () => new Set());
+    const t = tableOf(d, `other|${fsId}|${svm}`, volumes, [], null, opts, () => new Set());
     return { ...t, open: t.pastTtl };
   }
 
   // The drills panel: per file system and SVM, a table per host. Scope "host" is the selected host; "all" every host.
-  function panel(d, { selected, scope, fsId, now }) {
+  function panel(d, opts) {
+    const { selected, scope, fsId } = opts;
     const hosts = d.hosts || [], fss = fileSystemsOf(d);
     const sel = hosts.find((h) => hostKey(h) === selected) || hosts.find((h) => h.hostname === selected) || hosts[0];
     const all = scope === "all" || !sel;
@@ -161,12 +162,42 @@
     const groups = fss.filter((f) => ids.includes(f.id)).flatMap((fs) => svmsOf(fs).map((s) => {
       const here = hosts.filter((h) => fsIdsOf(h, d).includes(fs.id) && sameSvm(h, { svm: s.name }) && (all || h === sel));
       if (!all && !here.length) return null;
-      const tables = here.map((h) => hostTable(d, h, fs.id, h === sel, now));
-      const other = all ? otherTable(d, fs.id, s.name, here, now) : null;
+      const tables = here.map((h) => hostTable(d, h, fs.id, h === sel, opts));
+      const other = all ? otherTable(d, fs.id, s.name, here, opts) : null;
       return tables.length || other || s.readFailed ? { fsId: fs.id, svm: s.name, readFailed: !!s.readFailed, hosts: tables, other } : null;
     }));
     return { groups: groups.filter(Boolean) };
   }
 
-  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints, shown, panel };
+  // When each drill cloned each volume and when that clone's TTL ends, as percentages of one shared time axis.
+  function timeline(d, opts) {
+    const { now } = opts, DAY = 86400000, all = opts.scope === "all";
+    const rows = [];
+    const line = (kind, label, marks = []) => rows.push({ kind, label, marks });
+    const volume = (t, name) => line("volume", name, t.drills.filter((x) => x.clones[name]).map((x) => ({ id: x.id, n: x.n, clone: x.clones[name] })));
+    panel(d, opts).groups.forEach((g) => {
+      if (all) line("svm", g.svm);
+      g.hosts.forEach((t) => {
+        if (all) line("host", t.drillCount ? t.hostname : `${t.hostname} · no drills`);
+        if (!all || t.drillCount) t.rows.forEach((r) => volume(t, r.name));
+      });
+      const cloned = g.other ? g.other.rows.filter((r) => g.other.drills.some((x) => x.clones[r.name])) : [];
+      if (cloned.length) {
+        line("host", "Other volumes");
+        cloned.forEach((r) => volume(g.other, r.name));
+      }
+    });
+    const at = (iso) => (iso ? Date.parse(iso) : NaN);
+    const clones = rows.flatMap((r) => r.marks.map((m) => m.clone));
+    const start = Math.min(now - DAY, ...clones.map((c) => at(c.createdAt)).filter(Number.isFinite));
+    const end = Math.max(now + DAY, ...clones.map((c) => at(c.expiresAt)).filter(Number.isFinite));
+    const pct = (t) => Math.max(0, Math.min(100, ((t - start) / (end - start)) * 100));
+    const mark = ({ id, n, clone }) => {
+      const from = at(clone.createdAt), to = at(clone.expiresAt);
+      return { id, n, fromPct: pct(Number.isFinite(from) ? from : now), toPct: Number.isFinite(to) ? pct(to) : null, pastTtl: expired(clone, now) };
+    };
+    return { empty: !clones.length, start, end, nowPct: pct(now), rows: rows.map((r) => ({ kind: r.kind, label: r.label, drills: r.marks.map(mark) })) };
+  }
+
+  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints, shown, panel, timeline };
 });
