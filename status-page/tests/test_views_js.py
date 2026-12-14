@@ -10,6 +10,7 @@ FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_dom.js")
 FS = "fs-0cccccccccccccccc"
 OLD, NEW = "i-0dddddddddddddddd", "i-06666666666666666"
 APP = "?demo=1&scenario=svms&host=APP01"
+PANEL = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web", "panel.js"))
 SQL = "?demo=1&scenario=svms&host=SQL01"
 DOWN = "?demo=1&scenario=svmsdown&host=SQL01"
 
@@ -172,6 +173,49 @@ class EndpointTableTest(unittest.TestCase):
     def test_an_unread_svm_says_so(self):
         panel = html(APP, "#storage", "p.patch(d=>{d.fsxn.svms[1].readFailed=true;d.fsxn.lifs=d.fsxn.lifs.slice(0,2);return d});await p.tick();")
         self.assertRegex(panel, r"svm_sql</th><td[^>]*>could not be read")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class DrillPanelTest(unittest.TestCase):
+    def test_opens_on_the_selected_host(self):
+        panel = html(APP, "#drills")
+        for needle in ("Production", 'data-drill="%s"' % OLD, 'data-drill="%s"' % NEW, "past TTL", "ONTAP used"):
+            self.assertIn(needle, panel)
+        self.assertNotIn("sql01_data", panel)
+
+    def test_all_on_this_file_system(self):
+        panel = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();")
+        for needle in ("sql01_data", "Other volumes", "not cloned", 'data-vol="%s|svm_sql|app01_data"' % FS):
+            self.assertIn(needle, panel)
+
+    def test_a_group_the_reader_opened_stays_open_over_a_poll(self):
+        panel = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();"
+                                     "p.click('#drills','host-toggle','SQL01');await p.tick();await p.tick();")
+        self.assertRegex(panel, r'<details class="htable" data-host="SQL01" open')
+
+    def test_an_unread_svm_says_so(self):
+        panel = html(APP, "#drills", "p.patch(d=>{d.fsxn.svms[1].readFailed=true;d.volumes=d.volumes.filter(v=>v.svm!=='svm_sql');return d});"
+                                     "p.click('#drills','scope','all');await p.tick();")
+        self.assertIn("svm_sql could not be read", panel)
+
+    def test_a_long_lun_list_is_a_strip_until_it_is_expanded(self):
+        search = "?demo=1&scenario=steady&host=FILE01"
+        before = html(search, "#drills")
+        self.assertIn('class="strip"', before)
+        self.assertNotIn('class="lr"', before)
+        key = "FILE01|%s|svm_dr|file01_share" % FS
+        self.assertIn('data-expand="%s" aria-expanded="false"' % key, before)
+        after = html(search, "#drills", "p.click('#drills','expand','%s');await p.tick();" % key)
+        self.assertIn('data-expand="%s" aria-expanded="true"' % key, after)
+        self.assertEqual(after.count('class="lr"'), 11)
+
+    def test_a_repaint_keeps_sideways_scroll_and_focus(self):
+        script = """const P=require(process.argv[1]);let boxes=[{dataset:{scroll:'APP01'},scrollLeft:120}],focused=null;
+          const root={querySelectorAll:()=>boxes,contains:()=>true,querySelector:(s)=>({focus:()=>{focused=s}})};
+          P.keepPlace(root,()=>{boxes=[{dataset:{scroll:'APP01'},scrollLeft:0}]},{dataset:{focus:'drill:x'}});
+          console.log(JSON.stringify([boxes[0].scrollLeft,focused]))"""
+        out = subprocess.run(["node", "-e", script, PANEL], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(out.stdout), [120, '[data-focus="drill:x"]'])
 
 
 if __name__ == "__main__":

@@ -86,5 +86,87 @@
     return { nodes, rows };
   }
 
-  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints };
+  // Up to three drill columns; beyond that the two newest and every past-TTL one, oldest first.
+  function shown(list) {
+    const columns = list.length <= 3 ? list : list.filter((x, i) => x.pastTtl || i >= list.length - 2);
+    return { columns, older: list.length - columns.length };
+  }
+
+  // a LUN is the same LUN in a clone when its path below the volume is the same
+  const lunId = (l) => String(l.lun || l.name).replace(/^\/vol\/[^/]+\//, "");
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+
+  // The production volumes of a table: the ones listed, plus the parent of every clone (not in the payload: volume null).
+  function parentsOf(d, volumes) {
+    const out = new Map(volumes.filter((v) => v.kind !== "clone").map((v) => [volKey(v, d), { key: volKey(v, d), name: v.name, volume: v }]));
+    volumes.filter((v) => v.kind === "clone").forEach((v) => {
+      const name = v.parent || v.name, key = volKey({ ...v, name }, d);
+      if (!out.has(key)) out.set(key, { key, name, volume: (d.volumes || []).find((p) => p.kind !== "clone" && volKey(p, d) === key) || null });
+    });
+    return [...out.values()].sort(byName);
+  }
+
+  // One row per production volume: its clone in each drill column, then its LUNs. `mapped(name)` is the LUN paths the
+  // host maps of that volume; when it reports none, every LUN of the volume is listed.
+  function rowsOf(parents, columns, mapped) {
+    return parents.map(({ key, name, volume }) => {
+      const cells = columns.map((c) => c.clones[name] || null);
+      const mine = mapped(name), all = volume?.luns || [], known = new Set(all.map(lunId));
+      const listed = new Map(all.filter((l) => !mine.size || mine.has(l.lun)).map((l) => [lunId(l), l]));
+      cells.forEach((v) => (v?.luns || []).forEach((l) => { if (!known.has(lunId(l))) listed.set(lunId(l), l); }));  // a LUN only a clone has
+      const luns = [...listed].map(([id, l]) => ({
+        id, name: l.name || id, letter: String(l.letter || "").split(",")[0], prod: known.has(id) ? l : null,
+        cells: cells.map((v) => (v?.luns || []).find((x) => lunId(x) === id) || null),
+      }));
+      return { key, name, volume, cells, luns };
+    });
+  }
+
+  function tableOf(d, key, volumes, instances, numbers, now, mapped) {
+    const list = drillsFrom(volumes.filter((v) => v.kind === "clone"), instances, now).map((x) => ({ ...x, n: numbers?.get(x.id) ?? x.n }));
+    const { columns, older } = shown(list);
+    return { key, pastTtl: list.some((x) => x.pastTtl), drillCount: list.length, columns, older, rows: rowsOf(parentsOf(d, volumes), columns, mapped) };
+  }
+
+  const hostKey = (h) => h.key || h.hostname;
+  // what a host's table lists: its production volumes and its own clones
+  const claims = (d, h) => hostVolumes(d, h).filter((v) => v.kind !== "clone" || v.host === h.hostname);
+
+  function hostTable(d, h, fsId, selected, now) {
+    const own = (h.instances || []).filter((i) => i.role !== "drill");  // a drill maps clones, not the production LUNs
+    const mapped = (name) => new Set(own.flatMap((i) => i.luns || []).filter((l) => l.volume === name).map((l) => l.lun));
+    const numbers = new Map(drills(d, h, now).map((x) => [x.id, x.n]));  // one numbering per host, over all its file systems
+    const key = fsIdsOf(h, d).length > 1 ? `${hostKey(h)}|${fsId}` : hostKey(h);
+    const t = tableOf(d, key, claims(d, h).filter((v) => volFs(v, d) === fsId), h.instances, numbers, now, mapped);
+    const prod = (h.instances || []).find((i) => i.production);
+    return { ...t, open: selected || t.pastTtl, hostname: h.hostname, volumeCount: t.rows.length,
+      production: prod ? { instanceId: prod.instanceId, role: prod.role } : null };
+  }
+
+  // the volumes and clones of an SVM that no listed host claims (a removed host record leaves its clones behind)
+  function otherTable(d, fsId, svm, hosts, now) {
+    const claimed = new Set(hosts.flatMap((h) => claims(d, h)));
+    const volumes = (d.volumes || []).filter((v) => volFs(v, d) === fsId && sameSvm(v, { svm }) && !claimed.has(v));
+    if (!volumes.length) return null;
+    const t = tableOf(d, `other|${fsId}|${svm}`, volumes, [], null, now, () => new Set());
+    return { ...t, open: t.pastTtl };
+  }
+
+  // The drills panel: per file system and SVM, a table per host. Scope "host" is the selected host; "all" every host.
+  function panel(d, { selected, scope, fsId, now }) {
+    const hosts = d.hosts || [], fss = fileSystemsOf(d);
+    const sel = hosts.find((h) => hostKey(h) === selected) || hosts.find((h) => h.hostname === selected) || hosts[0];
+    const all = scope === "all" || !sel;
+    const ids = all && fsId ? [fsId] : sel ? fsIdsOf(sel, d) : fss.slice(0, 1).map((f) => f.id);
+    const groups = fss.filter((f) => ids.includes(f.id)).flatMap((fs) => svmsOf(fs).map((s) => {
+      const here = hosts.filter((h) => fsIdsOf(h, d).includes(fs.id) && sameSvm(h, { svm: s.name }) && (all || h === sel));
+      if (!all && !here.length) return null;
+      const tables = here.map((h) => hostTable(d, h, fs.id, h === sel, now));
+      const other = all ? otherTable(d, fs.id, s.name, here, now) : null;
+      return tables.length || other || s.readFailed ? { fsId: fs.id, svm: s.name, readFailed: !!s.readFailed, hosts: tables, other } : null;
+    }));
+    return { groups: groups.filter(Boolean) };
+  }
+
+  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints, shown, panel };
 });

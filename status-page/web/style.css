@@ -128,14 +128,15 @@ svg g.pulse > rect.card { animation: cardpulse 1.5s ease-out; animation-delay: i
 main {
   display: grid; gap: 12px; padding: 12px 18px 18px;
   grid-template-columns: 250px minmax(560px, 1fr) 330px;
-  grid-template-rows: auto auto;
-  grid-template-areas: "hosts stage storage" "hosts flow events";
+  grid-template-rows: auto 1fr auto;  /* a tall side column stretches the table's row, not the diagram's */
+  grid-template-areas: "hosts stage storage" "hosts drills storage" "hosts flow events";
 }
 .panel { background: var(--panel); border: 1px solid var(--line);
   border-radius: 12px; padding: 12px; position: relative; overflow: hidden; }
 .panel h3 { margin: 0 0 10px; font: 600 14px var(--sans); color: var(--text); }
 #hosts { grid-area: hosts; }
 #stage { grid-area: stage; }
+#drills { grid-area: drills; min-width: 0; }
 #storage { grid-area: storage; }
 #flow { grid-area: flow; }
 #events { grid-area: events; }
@@ -350,6 +351,29 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .tbar.est > span { opacity: .5; background-image: repeating-linear-gradient(45deg, #0004 0 3px, transparent 3px 6px); }
 .chip.role-source { color: var(--source); } .chip.role-drill { color: var(--drill); } .chip.role-recovery { color: var(--recovery); }
 
+/* ------------------------------------------------ volumes and drills */
+.dscope { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.dscope button { font: 12px var(--sans); padding: 3px 10px; color: var(--dim); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.dscope button[aria-pressed="true"] { color: var(--text); border-color: var(--cyan); }
+#drills h4 { margin: 10px 0 6px; font: 600 13px var(--mono); }
+#drills .unread { margin: 0 0 6px; font-size: 12px; color: var(--amber); }
+#drills .past { color: var(--red); }
+.htable { margin-bottom: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; }
+.htable > summary { padding: 7px 10px; font-size: 13px; cursor: pointer; }
+.htable > summary b { font-family: var(--mono); }
+.dscroll { overflow-x: auto; }
+.dtab { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+.dtab th, .dtab td { text-align: left; vertical-align: top; padding: 5px 10px; min-width: 150px; font-weight: 400; border-top: 1px solid var(--line); }
+/* the production column stays put while the drill columns scroll sideways under it */
+.dtab th:first-child { position: sticky; left: 0; z-index: 1; min-width: 230px; background: var(--panel2); border-right: 1px solid var(--line); }
+.dtab .sub { display: block; }
+.dtab .vr > * { border-top-color: #2a4372; }
+.dtab .vr b { color: var(--text); font-weight: 700; }
+.dtab .lr > * { border-top-style: dashed; white-space: nowrap; }
+.dtab button { font: 600 12px var(--mono); padding: 1px 6px; color: var(--text); background: none; border: 1px solid #2a4372; border-radius: 5px; cursor: pointer; }
+.dtab .dr button { border-color: #d65db166; }
+.ds { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; max-width: 280px; }
+
 /* ------------------------------------------------ pipeline */
 .pipe { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0; margin-top: 4px; }
 .step { display: flex; flex-direction: column; align-items: center; min-width: 74px; text-align: center; font-size: 12px; color: var(--dim); }
@@ -373,7 +397,7 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 #events li.error { color: #fecaca; } #events li.warn { color: #fde68a; }
 
 @media (max-width: 1250px) {
-  main { grid-template-columns: 1fr; grid-template-areas: "hosts" "stage" "flow" "storage" "events"; }
+  main { grid-template-columns: 1fr; grid-template-areas: "hosts" "stage" "drills" "flow" "storage" "events"; }
   header { flex-wrap: wrap; }
   .brand small, #region { display: none; }
   #hosts .list-wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }

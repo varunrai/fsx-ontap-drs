@@ -87,5 +87,46 @@ class LaneTest(unittest.TestCase):
         self.assertEqual(got, [["svm2", True, ["1 endpoint down"]], ["svm1", False, ["could not be read"]]])
 
 
+def model(d, scope="all", selected="APP01"):
+    return run("T.panel(d,{selected:'%s',scope:'%s',fsId:null,now:%d})" % (selected, scope, MS), d)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class PanelModelTest(unittest.TestCase):
+    def test_three_columns_at_most_and_a_past_ttl_drill_is_never_folded(self):
+        ids = ["i-0%s" % (c * 16) for c in "12345"]
+        vols = [vol("data")] + [clone("data", ids[0], -90, -18)] + [clone("data", o, -40 + i, 30) for i, o in enumerate(ids[1:])]
+        table = model(payload(vols, [host()]))["groups"][0]["hosts"][0]
+        self.assertEqual([c["n"] for c in table["columns"]], [1, 4, 5])
+        self.assertEqual(table["older"], 2)
+
+    def test_selected_and_past_ttl_hosts_are_open(self):
+        d = payload([vol("data"), vol("b"), vol("c"), clone("c", OLD, -75, -3, host="C01")],
+                    [host(), host("B01", volumes=("b",)), host("C01", volumes=("c",))])
+        got = {t["hostname"]: t["open"] for t in model(d)["groups"][0]["hosts"]}
+        self.assertEqual(got, {"APP01": True, "B01": False, "C01": True})
+
+    def test_a_volume_added_after_the_drill_is_not_cloned(self):
+        d = payload([vol("data"), vol("tempdb"), clone("data", NEW)], [host(volumes=("data", "tempdb"))])
+        rows = {r["name"]: r["cells"] for r in model(d)["groups"][0]["hosts"][0]["rows"]}
+        self.assertIsNotNone(rows["data"][0])
+        self.assertEqual(rows["tempdb"], [None])
+
+    def test_a_shared_volume_lists_each_hosts_own_luns(self):
+        inst = lambda lun: {"instanceId": "i-0" + lun[-1] * 16, "role": "source", "state": "running",
+                            "luns": [{"lun": "/vol/data/" + lun, "volume": "data"}], "paths": []}
+        d = payload([vol("data", luns=("lun0", "lun1"))],
+                    [host(instances=[inst("lun0")]), host("B01", instances=[inst("lun1")])])
+        got = [[x["name"] for x in t["rows"][0]["luns"]] for t in model(d)["groups"][0]["hosts"]]
+        self.assertEqual(got, [["lun0"], ["lun1"]])
+
+    def test_a_clone_of_no_listed_host_is_under_other_and_opens_when_past_ttl(self):
+        d = payload([vol("data"), vol("gone"), clone("gone", OLD, -75, -3, host="GONE")], [host()])
+        other = model(d)["groups"][0]["other"]
+        self.assertEqual([r["name"] for r in other["rows"]], ["gone"])
+        self.assertTrue(other["open"])
+        self.assertIsNotNone(other["rows"][0]["cells"][0])
+
+
 if __name__ == "__main__":
     unittest.main()
