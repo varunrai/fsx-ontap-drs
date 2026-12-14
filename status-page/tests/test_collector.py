@@ -1095,6 +1095,21 @@ class SharedAutomationsTest(unittest.TestCase):
         self.assertEqual(len(auto), 1, fleet["errors"])
         self.assertFalse(auto[0].startswith("["))
 
+    def test_fleet_drops_the_other_backends_reading_of_a_run_on_a_production_instance(self):  # #325
+        a = collector.build_status(base_raw(), CFG, NOW)
+        b = collector.build_status(second_raw(), CFG, NOW)
+        src = next(i["instanceId"] for h in a["hosts"] for i in h["instances"] if i["role"] == "source")
+        rejected = {"time": NOW.isoformat(), "level": "warn",
+                    "text": f"attach Automation started for production instance {src}: rejected (fail-closed), production untouched"}
+        failed = {"time": NOW.isoformat(), "level": "error", "text": f"post-launch attach on {src}: Failed"}
+        other = {"time": NOW.isoformat(), "level": "error", "text": "post-launch attach on i-0eeeeeeeeeeeeeeee: Failed"}
+        a["events"].append(rejected)
+        b["events"] += [failed, other]
+        fleet = collector.build_fleet([({"name": "a", "fsxId": "fs-a"}, a), ({"name": "b", "fsxId": "fs-b"}, b)], NOW)
+        self.assertIn(rejected, fleet["events"])
+        self.assertNotIn(failed, fleet["events"])
+        self.assertIn(other, fleet["events"])  # a real drill instance's failure stays
+
     def test_fleet_shows_an_event_the_backends_share_once(self):
         a = collector.build_status(base_raw(), CFG, NOW)
         b = collector.build_status(second_raw(), CFG, NOW)
@@ -1145,6 +1160,19 @@ class ReadinessFetchTest(unittest.TestCase):
         now[0] += 301
         f.get(["s-1", "s-2"])
         self.assertEqual(len(cli.calls), 20)
+
+    def test_a_result_with_failed_reads_is_kept_only_briefly(self):  # #325
+        cli, now = RecordingCli(fail={("ec2", "describe-launch-template-versions")}), [1000.0]
+        f = collector.ReadinessFetcher(cli, ttl=300, clock=lambda: now[0])
+        self.assertTrue(f.get(["s-1"])["errors"])
+        n = len(cli.calls)
+        now[0] += collector.ERROR_TTL_SECONDS - 1
+        f.get(["s-1"])
+        self.assertEqual(len(cli.calls), n)  # still within the short window
+        now[0] += 2
+        cli.fail.clear()
+        self.assertEqual(f.get(["s-1"])["errors"], [])  # read again, well before the 300 s TTL
+        self.assertGreater(len(cli.calls), n)
 
     def test_readiness_read_error_is_partial(self):
         cli = RecordingCli(fail={("ec2", "describe-launch-template-versions")})

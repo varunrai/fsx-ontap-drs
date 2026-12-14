@@ -249,6 +249,9 @@ def _automations(cli, doc, now):
     return out, errors
 
 
+ERROR_TTL_SECONDS = 30  # #325: how long a launch-settings result with failed reads is reused
+
+
 class ReadinessFetcher:
     """Per-source-server launch settings for the readiness checks, cached separately from the page's short TTL.
 
@@ -267,7 +270,10 @@ class ReadinessFetcher:
         settings minutes after the source server appeared, so a progress update must refetch them."""
         key = (tuple(sorted({i for i in source_server_ids if i})), version)
         with self._lock:
-            if self._value is None or key != self._key or self._clock() - self._at > self._ttl:
+            # #325: a result with failed reads is kept only briefly, so one throttled call does not hold the unknown
+            # checks and the error banner for the full TTL
+            ttl = min(self._ttl, ERROR_TTL_SECONDS) if (self._value or {}).get("errors") else self._ttl
+            if self._value is None or key != self._key or self._clock() - self._at > ttl:
                 self._value, self._key, self._at = self._fetch(key[0]), key, self._clock()
             return self._value
 
@@ -999,6 +1005,15 @@ def _backend_name(backend):
     return backend.get("name") or backend.get("fsxId") or "backend"
 
 
+_POST_LAUNCH_EVENT = re.compile(r"post-launch attach on (i-[0-9a-f]+): ")
+
+
+def _post_launch_instance(event):
+    """The instance of a "post-launch attach on i-...: <status>" event, or None for any other event."""
+    m = _POST_LAUNCH_EVENT.match(str(event.get("text") or ""))
+    return m[1] if m else None
+
+
 def build_fleet(parts, now=None):
     """Merge per-backend statuses [(backend, status)] into one status with `fileSystems`.
 
@@ -1019,6 +1034,12 @@ def build_fleet(parts, now=None):
             hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fsxn.get("id")]})
         # #251: backends share the DRS jobs and their orchestrator's executions; show such an event once
         events.extend(e for e in status.get("events") or [] if e not in events)
+    # #325: a run on one file system's production instance is "rejected, production untouched" there, while another file
+    # system, which does not know that instance, reported it as a failed post-launch attach. Drop the second reading.
+    sources = {i.get("instanceId") for h in hosts for i in h.get("instances") or [] if i.get("role") == "source"}
+    events = [e for e in events if _post_launch_instance(e) not in sources]
+    for backend, status in parts:
+        name = _backend_name(backend)
         errors.extend(f"[{name}] {e}" if multi else e for e in status.get("errors") or [])
         for k, n in ((status.get("readiness") or {}).get("counts") or {}).items():
             counts[k] = counts.get(k, 0) + n

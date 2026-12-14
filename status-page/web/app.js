@@ -231,23 +231,37 @@
     try { await poll(); } finally { inFlight = false; }
   }
 
+  // #325: a hung request must not hold inFlight for ever (polling would stop with no banner): it is aborted after this.
+  const FETCH_TIMEOUT_MS = 60000;
   async function poll() {
     let data;
     if (isDemo) {
       data = Demo.status();
     } else {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
       try {
-        const r = await fetch("api/status", { cache: "no-store" });
+        const r = await fetch("api/status", { cache: "no-store", signal: abort.signal });
         const body = await r.json();
         if (!r.ok) throw new Error(body.error || r.status);
         data = body;
         ui.lastOk = Date.now();
+        ui.fetchError = null;
       } catch (e) {
-        banner(`Live API unavailable: ${esc(e.message)} &nbsp;·&nbsp; <a href="?demo=1">open demo mode</a>`);
+        // #325: kept outside render(), so a click that redraws the old payload does not hide that it is stale
+        ui.fetchError = e.name === "AbortError" ? `no answer within ${FETCH_TIMEOUT_MS / 1000} s` : e.message;
+        banner(fetchErrorBanner());
         return;
+      } finally {
+        clearTimeout(timer);
       }
     }
     render(data);
+  }
+
+  function fetchErrorBanner() {
+    const since = ui.lastOk ? ` (showing data from ${new Date(ui.lastOk).toLocaleTimeString()})` : "";
+    return `Live API unavailable: ${esc(ui.fetchError)}${since} &nbsp;·&nbsp; <a href="?demo=1">open demo mode</a>`;
   }
 
   // The state strip: no longer drawn (the bell lists the problems). Its sentence is the status region's text, visually
@@ -483,7 +497,8 @@
     $("#region").textContent = `${d.region || ""} · ${fss.length > 1 ? `${fss.length} file systems` : d.fsxn?.id || ""}`;
     renderFsFilter(d);
     $("#updated").textContent = `updated ${new Date(d.generatedAt).toLocaleTimeString()}`;
-    banner((d.errors || []).length ? `Partial data: ${d.errors.map(esc).join(" · ")}` : "");
+    banner(ui.fetchError ? fetchErrorBanner()
+      : (d.errors || []).length ? `Partial data: ${d.errors.map(esc).join(" · ")}` : "");
     const hosts = d.hosts || [];
     const host = findHost(hosts, ui.selected) || hosts[0];
     ui.selected = host ? hk(host) : undefined;
