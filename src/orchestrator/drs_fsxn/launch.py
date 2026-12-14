@@ -21,6 +21,7 @@ Codes used below:
 
 import json
 import re
+import uuid
 
 from . import logic
 from .logic import DRILL, NOOP, RECOVERY, FailClosed
@@ -66,8 +67,12 @@ class LaunchMixin:
         if tags.get(DRS_MANAGED_TAG) != DRS_MANAGED_VALUE and not tags.get(HOST_TAG):
             return {"instanceId": instance_id, "started": False, "reason": "not a DRS launch of a protected host"}
 
-        execution = self.aws.start_automation(document, {"InstanceId": [instance_id]})
-        self._note(f"#150: early trigger {execution} started for {instance_id}")
+        # EC2 can send `running` twice for one DRS launch (lab run 12: 1 to 2 minutes apart, on every launch). One
+        # Automation per instance: the token is the same for every event of this instance, so SSM returns the run
+        # the first event started instead of starting a second one that races it on the guest.
+        token = str(uuid.uuid5(uuid.NAMESPACE_URL, f"drs-fsxn/early-trigger/{instance_id}"))
+        execution = self.aws.start_automation(document, {"InstanceId": [instance_id]}, client_token=token)
+        self._note(f"#150: early trigger {execution} started for {instance_id} (client token {token})")
         return {"instanceId": instance_id, "started": True, "executionId": execution}
 
     def open_network(self, instance_id, mode_override="auto"):

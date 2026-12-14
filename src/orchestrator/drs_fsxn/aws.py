@@ -138,9 +138,13 @@ class AwsAdapter:
         response = self.ssm.get_automation_execution(AutomationExecutionId=execution_id)
         return (response.get("AutomationExecution") or {}).get("ExecutedBy") or ""
 
-    def start_automation(self, document, parameters):
-        """Start an SSM Automation; returns its execution id."""
-        response = self.ssm.start_automation_execution(DocumentName=document, Parameters=parameters)
+    def start_automation(self, document, parameters, client_token=None):
+        """Start an SSM Automation; returns its execution id. With client_token (a UUID) SSM starts it at most once:
+        a repeat with the same token and parameters returns the first execution's id."""
+        kwargs = {"DocumentName": document, "Parameters": parameters}
+        if client_token:
+            kwargs["ClientToken"] = client_token
+        response = self.ssm.start_automation_execution(**kwargs)
         return response["AutomationExecutionId"]
 
     def delete_param(self, name):
