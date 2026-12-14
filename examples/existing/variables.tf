@@ -88,6 +88,12 @@ variable "file_systems" {
   default = {}
 }
 
+variable "secret_kms_key_arns" {
+  description = "Customer managed KMS keys that encrypt the ONTAP secrets, if any (#315). Empty for the AWS managed key."
+  type        = list(string)
+  default     = []
+}
+
 variable "ontap_verify_tls" {
   description = "Verify the ONTAP REST TLS certificate. Set false only for the default self-signed certificate."
   type        = bool

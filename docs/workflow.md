@@ -399,6 +399,7 @@ The last column says whether `examples/existing` passes the input through. It pa
 | `file_systems` | `{}` | The registry form: several file systems ([architecture](./architecture.md#terraform-file_systems-phase-2)) | yes |
 | `fsxn_file_system_id` | `""` | The file system id, for the status page (`fsx_file_system_id` in the example) | yes |
 | `ontap_verify_tls` | `true` | Verify the ONTAP certificate | yes |
+| `secret_kms_key_arns` | `[]` | Customer managed KMS keys of the ONTAP secrets: `kms:Decrypt` through Secrets Manager ([#315](https://github.com/varunrai/fsx-ontap-drs/issues/315)) | yes |
 | `enable_lab_actions` | `false` | The lab-only Lambda actions; `examples/lab` only | no |
 | `drill_ttl_hours` | `72` | Drill clones older than this raise an alert in the daily sweep | yes |
 | `drill_qos_max_iops`, `drill_qos_max_mbps` | `5000`, `50` | QoS ceiling on drill clones ([G-08](validation/evidence.md#g-08)) | yes |

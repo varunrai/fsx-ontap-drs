@@ -118,6 +118,20 @@ data "aws_iam_policy_document" "lambda" {
     # #125: exactly the registry's secrets, never a wildcard (the single form: ontap_secret_arn)
     resources = distinct([for k in local.backend_keys : local.backends[k].ontap_secret_arn])
   }
+  dynamic "statement" {
+    # #315: a secret on a customer managed key needs kms:Decrypt on it, and only for Secrets Manager's use
+    for_each = length(var.secret_kms_key_arns) > 0 ? [1] : []
+    content {
+      sid       = "OntapSecretKey"
+      actions   = ["kms:Decrypt"]
+      resources = var.secret_kms_key_arns
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["secretsmanager.${local.region}.amazonaws.com"]
+      }
+    }
+  }
   statement {
     sid       = "Alerts"
     actions   = ["sns:Publish"]

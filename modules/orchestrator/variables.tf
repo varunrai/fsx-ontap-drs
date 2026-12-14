@@ -76,6 +76,17 @@ variable "svm_name" {
   default     = ""
 }
 
+variable "secret_kms_key_arns" {
+  description = "ARNs of the customer managed KMS keys that encrypt the ONTAP secrets (admin and read-only), if any (#315). The orchestrator role, and the status page role when it is on, get kms:Decrypt on them, only through Secrets Manager (kms:ViaService). Empty for secrets on the AWS managed key."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.secret_kms_key_arns : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/", a))])
+    error_message = "secret_kms_key_arns must be KMS key ARNs (arn:<partition>:kms:<region>:<account>:key/<id>), not aliases."
+  }
+}
+
 variable "ontap_secret_arn" {
   description = "Single form (leave empty with file_systems). ARN of the existing Secrets Manager secret ({\"username\", \"password\"}) the Lambda uses for ONTAP. The module never creates a secret."
   type        = string
