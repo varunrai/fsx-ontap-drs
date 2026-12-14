@@ -271,7 +271,10 @@ sequenceDiagram
 Lambda steps are `aws:invokeLambdaFunction`, so a function error always fails the step ([L-40](./validation/evidence.md#l-40)
 explains why not `aws:executeScript`). A failed Lambda step reports only that the function failed; the error itself is
 in the orchestrator Lambda's CloudWatch log. If any step fails, the trigger exits non-zero and DRS marks the launch
-action failed.
+action failed. DRS can also mark it failed when the attach passed: its run of the trigger only waits for the attach
+an earlier run started, and the restart that ends DRS's post-launch conversion can end that wait (lab run 12). A drill
+that passed is therefore recorded in the host record (`lastDrill`), and `drs-test.sh` and the status page read the
+attach itself.
 
 | Step | Runs as | What it does |
 |---|---|---|
@@ -353,7 +356,7 @@ deleted, is in the [lab guide](./lab-guide.md#restore-a-lun-from-a-locked-snapsh
 | [onboard.sh](../scripts/onboard.sh) | both | writes | Preflight, agent, tag and host record, configure-drs; writes the progress record the status page shows. |
 | [install-drs-agent.sh](../scripts/install-drs-agent.sh) | both, failback | writes | Boot-disk-only agent install and per-server replication settings. |
 | [configure-drs.sh](../scripts/configure-drs.sh) | both, failback | writes | Launch configuration, launch template, post-launch action. `LAUNCH_SUBNET_ID` points a failback at production. |
-| [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`; both exit non-zero unless the job completed, an instance launched and every post-launch action succeeded), `inspect`, `verify`, `prod-check`, `terminate` (a drill instance as asked; one from a real recovery needs `CONFIRM=yes`), `settings`; `--backend <name>` before the command. |
+| [drs-test.sh](../scripts/drs-test.sh) | both | recovery changes production | `drill`, `recovery` (needs `CONFIRM=yes`; both exit non-zero unless the job completed, an instance launched and every post-launch action succeeded; when only DRS's attach action failed, the instance's newest AttachLuns execution decides), `inspect`, `verify`, `prod-check`, `terminate` (a drill instance as asked; one from a real recovery needs `CONFIRM=yes`), `settings`; `--backend <name>` before the command. |
 | [lab-down.sh](../scripts/lab-down.sh) | lab | destroys | Ordered, guarded teardown; plan only without `--yes`. |
 | [restore-lun.sh](../scripts/restore-lun.sh) | both | changes production LUNs | Restores a stopped host's LUNs in place from a snapshot (default `lastVerifiedGood`; after an anomaly, the newest verified point older than it) after keeping the current state. `--dry-run` shows the plan; `--yes` restores; with neither it exits 2. `--allow-after-anomaly` lifts the anomaly check. |
 | [backup-restore-test.sh](../scripts/backup-restore-test.sh) | both | creates and deletes a scratch volume | Restores the newest AWS Backup recovery point of a protected volume to `drsfsxn_rt_<epoch>`, compares its LUNs with production, deletes it, and records the result in SSM `<prefix>/backup/<volume>`. Needs `--yes`. |
