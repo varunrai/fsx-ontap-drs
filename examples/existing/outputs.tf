@@ -91,3 +91,8 @@ output "backends" {
   description = "The file systems the orchestrator serves (#125): SSM prefix, file system id and SVM, by registry name."
   value       = module.orchestrator.backends
 }
+
+# #312: the longest lock the orchestrator sets (lab-down.sh and the status page read it)
+output "lock_max_hours" {
+  value = module.orchestrator.lock_max_hours
+}

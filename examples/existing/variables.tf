@@ -82,6 +82,8 @@ variable "file_systems" {
     param_prefix            = optional(string)
     status_ontap_secret_arn = optional(string, "")
     status_ontap_host       = optional(string, "")
+    # #312: false on every entry but one that shares a security group (two SVMs of one file system); see the module
+    manage_security_group_rules = optional(bool, true)
   }))
   default = {}
 }
@@ -140,4 +142,91 @@ variable "status_ontap_secret_arn" {
   description = "ARN of a Secrets Manager secret (JSON keys username and password) for a READ-ONLY ONTAP user. Required when enable_status_page is true; do not reuse the orchestrator's admin secret."
   type        = string
   default     = ""
+}
+
+# ---------------------------------------------------------------- #312: tuning inputs passed to the module.
+# The defaults are the module's; its variables.tf describes and validates each one.
+
+variable "lock_max_hours" {
+  description = "Longest lock, in hours, the orchestrator may set or extend on a snapshot (#180). Keep it small in dev and test accounts: a locked snapshot blocks deleting its volume and file system until it expires."
+  type        = number
+  default     = 840
+}
+
+variable "verified_lock_hours" {
+  description = "A passed drill extends the lock on the restore point it tested to this many hours (clipped to lock_max_hours)."
+  type        = number
+  default     = 840
+}
+
+variable "verified_warn_hours" {
+  description = "The drill sweep alerts when a host's verified restore point stays locked for less than this many hours."
+  type        = number
+  default     = 48
+}
+
+variable "anomaly_growth_pct" {
+  description = "The hourly ladder check flags a host when a protected volume's snapshot space grows by at least this percent of the volume per hour. Raise it for hosts with a high normal change rate."
+  type        = number
+  default     = 20
+}
+
+variable "enable_early_trigger" {
+  description = "Start the attach as soon as a DRS launch is running, instead of waiting for DRS's post-launch action (#150)."
+  type        = bool
+  default     = true
+}
+
+variable "status_discovery_name_prefix" {
+  description = "The status page shows other orchestrator deployments whose Lambda function name starts with this prefix."
+  type        = string
+  default     = "drs-fsxn"
+}
+
+variable "status_discovery_secret_arns" {
+  description = "Read-only ONTAP secrets of the other file systems the status page may read."
+  type        = list(string)
+  default     = []
+}
+
+variable "status_cache_seconds" {
+  description = "How long the status page Lambda caches a collected status (seconds)."
+  type        = number
+  default     = 30
+}
+
+variable "status_page_concurrency" {
+  description = "Reserved concurrent executions for the status page Lambda."
+  type        = number
+  default     = 5
+}
+
+variable "status_drill_max_age_days" {
+  description = "Readiness: a host whose last successful drill is older than this many days is flagged."
+  type        = number
+  default     = 30
+}
+
+variable "status_progress_stale_hours" {
+  description = "Readiness: an onboard.sh progress record with no update for this many hours is stale."
+  type        = number
+  default     = 2
+}
+
+variable "status_ladder_stale_hours" {
+  description = "Readiness: a protected volume whose newest locked snapshot is older than this many hours is flagged."
+  type        = number
+  default     = 2
+}
+
+variable "status_backup_test_max_age_days" {
+  description = "Readiness: an AWS Backup restore test older than this many days is flagged."
+  type        = number
+  default     = 30
+}
+
+variable "status_readiness_ttl_seconds" {
+  description = "How long the status page caches the per-host DRS launch settings (seconds)."
+  type        = number
+  default     = 300
 }

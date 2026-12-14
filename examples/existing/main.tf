@@ -53,4 +53,22 @@ module "orchestrator" {
   status_ontap_secret_arn = var.status_ontap_secret_arn
   status_ontap_host       = var.status_ontap_host
   fsxn_file_system_id     = var.fsx_file_system_id
+
+  # #312: locked restore points, the anomaly check and the early trigger
+  lock_max_hours       = var.lock_max_hours
+  verified_lock_hours  = var.verified_lock_hours
+  verified_warn_hours  = var.verified_warn_hours
+  anomaly_growth_pct   = var.anomaly_growth_pct
+  enable_early_trigger = var.enable_early_trigger
+
+  # #312: status page discovery, load limits and readiness thresholds
+  status_discovery_name_prefix    = var.status_discovery_name_prefix
+  status_discovery_secret_arns    = var.status_discovery_secret_arns
+  status_cache_seconds            = var.status_cache_seconds
+  status_page_concurrency         = var.status_page_concurrency
+  status_drill_max_age_days       = var.status_drill_max_age_days
+  status_progress_stale_hours     = var.status_progress_stale_hours
+  status_ladder_stale_hours       = var.status_ladder_stale_hours
+  status_backup_test_max_age_days = var.status_backup_test_max_age_days
+  status_readiness_ttl_seconds    = var.status_readiness_ttl_seconds
 }

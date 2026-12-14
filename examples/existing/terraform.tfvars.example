@@ -35,6 +35,8 @@ fsx_file_system_id     = ""
 #     ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-creds-fs2"
 #     security_group_id = "sg-0cccccccccccccccc"
 #   }
+#   # A second SVM of the default file system shares its security group: only one entry manages the rules.
+#   # svm2 = { ..., security_group_id = "sg-0bbbbbbbbbbbbbbbb", manage_security_group_rules = false }
 # }
 
 drill_ttl_hours    = 72
@@ -46,3 +48,11 @@ alert_email        = "dr-alerts@example.com"
 enable_status_page      = false
 status_ontap_host       = ""   # SVM management IP for an SVM-scoped read-only user; empty = cluster endpoint
 status_ontap_secret_arn = ""
+
+# Optional tuning (#312); the values shown are the module's defaults. Keep lock_max_hours small in dev and test
+# accounts: a locked snapshot blocks deleting its volume until it expires.
+# lock_max_hours       = 840
+# verified_lock_hours  = 840
+# verified_warn_hours  = 48
+# anomaly_growth_pct   = 20   # raise it for hosts that rewrite much of their volume in an hour
+# enable_early_trigger = true
