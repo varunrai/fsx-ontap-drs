@@ -281,7 +281,8 @@ if $BOOT_LOGIN; then
   # #153: the startup task logs in (without persistence, only on this instance ID) and the saved logins go, so a
   # DRS copy boots with no iSCSI login and needs no reboot while isolated. The live sessions stay up.
   log "boot login: converting $INSTANCE ($BOOT_LOGIN_DOC)"
-  bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1)"
+  # #320: no summary line must reach the die below with its reason, not stop errexit on grep's status first
+  bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1 || true)"
   jq -e --arg i "$INSTANCE" \
     '.instanceId == $i and .persistentLeft == 0 and .taskRegistered == true and .connections > 0' \
     <<<"$bl" >/dev/null 2>&1 || die "boot login conversion did not verify: ${bl:-no summary}"
