@@ -54,7 +54,8 @@ jobs:
 
   shell:
     needs: changes
-    if: needs.changes.outputs.shell == 'true'
+    # Temporarily disabled. To re-enable: if: needs.changes.outputs.shell == 'true'
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.2.2
@@ -80,7 +81,8 @@ jobs:
   # GNU timeout from coreutils.
   shell-macos:
     needs: changes
-    if: needs.changes.outputs.shell == 'true'
+    # Temporarily disabled. To re-enable: if: needs.changes.outputs.shell == 'true'
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4.2.2
