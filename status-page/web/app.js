@@ -11,13 +11,12 @@
   // AWS Architecture Icons (FSx for NetApp ONTAP, EC2 instance), inlined so the hosted page needs no extra static files (#139).
   const MONO_FSX = `<g stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"> <g fill="none"> <rect x="0" y="0" width="80" height="80"></rect> </g> <g transform="translate(12.000000, 28.000000)" fill="#5fd0e6"> <path d="M42,24.932 L47.17,32.616 C47.415,32.98 47.868,33.142 48.292,33.015 C48.713,32.886 49,32.498 49,32.058 L49,20.07 L47,20.07 L47,28.78 L41.83,21.096 C41.584,20.731 41.13,20.568 40.708,20.698 C40.287,20.826 40,21.214 40,21.654 L40,33.07 L42,33.07 L42,24.932 Z M29.473,12.681 L30.459,14.073 L26.807,19.407 L24.617,19.407 L29.473,12.681 Z M32.577,11.243 L34.306,13.702 C33.972,14.398 33.713,15.128 33.552,15.888 L30.408,11.385 L31.513,9.854 L35.645,3.956 L37.804,3.956 L32.577,11.243 Z M29.446,10.077 L25.103,3.956 L27.382,3.956 L30.597,8.545 L29.446,10.077 Z M22.815,11.597 C23.413,12.332 23.712,13.252 23.712,14.357 C23.712,15.971 23.118,17.276 21.931,18.273 C20.744,19.27 19.18,19.769 17.241,19.769 C15.228,19.769 13.434,19.388 11.856,18.627 L11.856,17.24 C13.76,17.929 15.509,18.273 17.105,18.273 C18.609,18.273 19.81,17.92 20.708,17.213 C21.605,16.506 22.054,15.545 22.054,14.33 C22.054,13.587 21.809,12.953 21.319,12.427 C20.83,11.901 20.041,11.43 18.954,11.013 L15.799,9.789 C14.403,9.245 13.379,8.597 12.727,7.845 C12.074,7.093 11.748,6.164 11.748,5.058 C11.748,3.553 12.287,2.334 13.366,1.4 C14.444,0.467 15.863,-7.10542736e-15 17.621,-7.10542736e-15 C18.419,-7.10542736e-15 19.257,0.095 20.137,0.285 C21.016,0.476 21.845,0.743 22.625,1.087 L22.625,2.474 C20.776,1.822 19.135,1.495 17.703,1.495 C16.307,1.495 15.237,1.799 14.494,2.406 C13.751,3.014 13.379,3.879 13.379,5.003 C13.379,5.638 13.492,6.15 13.719,6.54 C13.946,6.93 14.317,7.283 14.834,7.6 C15.351,7.917 16.089,8.257 17.05,8.62 L19.96,9.735 C21.265,10.242 22.217,10.863 22.815,11.597 L22.815,11.597 Z M0,19.306 L1.604,19.306 L1.604,10.55 L9.191,10.55 L9.191,9.109 L1.604,9.109 L1.604,1.903 L10.578,1.903 L10.578,0.462 L0,0.462 L0,19.306 Z M51.708,26.767 L51.546,24.774 C51.841,24.746 54.478,24.419 54.478,21.579 C54.478,19.226 52.651,18.561 51.563,18.374 C51.05,18.286 50.696,17.823 50.734,17.315 C50.641,16.281 50.184,15.549 49.502,15.35 C48.954,15.189 48.379,15.402 48.007,15.906 C47.787,16.203 47.424,16.358 47.054,16.3 C46.688,16.245 46.382,15.993 46.259,15.644 C45.937,14.729 45.472,13.964 44.879,13.369 C44.158,12.646 42.18,11.093 39.394,12.273 C37.82,12.939 36.54,14.941 36.54,16.735 C36.54,16.942 36.553,17.146 36.576,17.347 C36.635,17.845 36.316,18.309 35.83,18.433 C34.728,18.714 33.414,19.482 33.414,21.544 C33.414,21.686 33.42,21.822 33.433,21.953 C33.58,23.522 35.004,24.754 36.675,24.755 L36.673,26.755 C33.981,26.753 31.684,24.724 31.44,22.138 C31.424,21.945 31.414,21.748 31.414,21.544 C31.414,19.297 32.567,17.558 34.54,16.755 L34.54,16.735 C34.54,14.125 36.291,11.415 38.614,10.431 C41.325,9.282 44.196,9.853 46.295,11.957 C46.794,12.457 47.222,13.037 47.576,13.691 C48.332,13.289 49.213,13.182 50.063,13.43 C51.415,13.826 52.351,14.979 52.649,16.577 C54.615,17.155 56.478,18.706 56.478,21.579 C56.478,25.377 53.357,26.634 51.708,26.767 L51.708,26.767 Z"></path> </g> </g>`, MONO_EC2 = `<g stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"> <path d="M9,39 L39,39 L39,9 L9,9 L9,39 Z M46,13 L46,11 L41,11 L41,8 C41,7.448 40.552,7 40,7 L37,7 L37,2 L35,2 L35,7 L31,7 L31,2 L29,2 L29,7 L25,7 L25,2 L23,2 L23,7 L19,7 L19,2 L17,2 L17,7 L13,7 L13,2 L11,2 L11,7 L8,7 C7.447,7 7,7.448 7,8 L7,11 L2,11 L2,13 L7,13 L7,17 L2,17 L2,19 L7,19 L7,23 L2,23 L2,25 L7,25 L7,29 L2,29 L2,31 L7,31 L7,35 L2,35 L2,37 L7,37 L7,40 C7,40.553 7.447,41 8,41 L11,41 L11,46 L13,46 L13,41 L17,41 L17,46 L19,46 L19,41 L23,41 L23,46 L25,46 L25,41 L29,41 L29,46 L31,46 L31,41 L35,41 L35,46 L37,46 L37,41 L40,41 C40.552,41 41,40.553 41,40 L41,37 L46,37 L46,35 L41,35 L41,31 L46,31 L46,29 L41,29 L41,25 L46,25 L46,23 L41,23 L41,19 L46,19 L46,17 L41,17 L41,13 L46,13 Z" fill="#5fd0e6"></path> </g>`;
   const LIVE_MS = 10000, DEMO_MS = 1000;
-  const ui = { drv: { mode: "windows", sel: null }, selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set() };
+  const ui = { drv: { mode: "windows", sel: null }, selected: params.get("host"), sig: "", keys: new Set(), lastOk: null, fsSel: new Set((params.get("fs") || "").split(",").filter((x) => x && x !== "all")), fsOpen: {}, fsCollapsed: new Set(), laneOpen: new Set(),  // laneOpen: "fsId|svm" of other SVMs' lanes the reader opened
+    scope: "host", panelFs: null, hostOpen: new Map(), volOpen: new Set(), drillSel: null };  // the drills panel: what it lists, and what the reader opened
   // Several file systems: a host is addressed by its key (<backend>/<hostname>), because two backends may reuse a hostname.
   const hk = (h) => h.key || h.hostname;
   const findHost = (hosts, sel) => hosts.find((h) => hk(h) === sel) || hosts.find((h) => h.hostname === sel);
-  const fileSystemsOf = (d) => (d.fileSystems && d.fileSystems.length ? d.fileSystems : d.fsxn ? [d.fsxn] : []);
-  const fsIdsOf = (h, d) => (h.fsIds && h.fsIds.length ? h.fsIds : [fileSystemsOf(d)[0]?.id]);
-  const volFs = (v, d) => v.fsId || fileSystemsOf(d)[0]?.id;
+  const { fileSystemsOf, fsIdsOf, volFs, sameSvm, hostVolumes } = Topology;
   const fsPct = (f) => { const c = f.capacity || {}; return c.totalGiB ? Math.min(100, (c.usedGiB / c.totalGiB) * 100) : 0; };
   const fsName = (f) => f.name || f.backend || f.id || "file system";
   // groups for the host list: shared file systems (2+ hosts) first, then dedicated ones, each in payload order.
@@ -57,7 +56,6 @@
   // NTFS fullness from the guest report, else ONTAP thin usage of the LUN
   const fullness = (l) => (l.fsSizeGiB ? { pct: l.fsUsedGiB / l.fsSizeGiB, src: "ntfs" }
     : l.sizeGiB ? { pct: (l.usedGiB || 0) / l.sizeGiB, src: "ontap" } : { pct: 0, src: null });
-  const ontapPct = (l) => (l.sizeGiB ? Math.min(1, (l.usedGiB || 0) / l.sizeGiB) : 0);
   const LAYERS = `<div class="tip-note"><b>NTFS</b> = space the Windows file system has allocated (guest view) · <b>ONTAP</b> = blocks actually written to the thin LUN, i.e. what the FSxN volume consumes. They differ with thin provisioning.</div>`;
   const level = (p) => (p >= 0.9 ? "crit" : p >= 0.75 ? "warn" : "ok");
   const letterRuns = (letters) => {
@@ -291,7 +289,7 @@
   // Every active alert in one header panel, worst first, the same problem on several hosts grouped. Seen ids live in
   // this browser only (localStorage, optional); "appeared / cleared while you were watching" lives in memory only.
   const SEEN_KEY = "drs-status-seen", SEEN_MAX = 500;
-  const FOCUS_EL = { instance: "#arch", replication: "#flow", clones: "#storage" };
+  const FOCUS_EL = { instance: "#arch", replication: "#flow", clones: "#drills" };
   const ICON = { crit: "%23f87171", warn: "%23fbbf24", ok: "%2322d3ee" };
   const bell = { notes: null, byId: new Map(), html: "", open: new Set(), prev: null, prevInfo: new Map(), icon: "" };
   ui.firstSeen = new Map();
@@ -514,6 +512,7 @@
     ui.selected = host ? hk(host) : undefined;
     renderHosts(d, hosts);
     D.renderStage(d, host);
+    P.render(d, host);
     renderStorage(d, host);
     renderFlow(host);
     renderEvents(d.events || []);
@@ -660,6 +659,7 @@
   function selectHost(key, d) {
     ui.selected = key;
     ui.sig = "";
+    ui.panelFs = null;  // the drills panel follows the picked host's file system
     const picked = findHost(ui.data?.hosts || d?.hosts || [], key);
     if (picked) fsIdsOf(picked, ui.data || d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
     const p = new URLSearchParams(location.search);
@@ -717,7 +717,9 @@
   const last = (a) => (a && a.length ? a[a.length - 1] : null);
 
   function renderStorage(d, host) {
-    if (!setHtml($("#storage"), storageHtml(d, host)) || fileSystemsOf(d).length < 2) return;
+    let wrote = false;  // a volume line under the keyboard keeps it over a redraw
+    DrillPanel.keepPlace($("#storage"), () => { wrote = setHtml($("#storage"), storageHtml(d, host)); }, document.activeElement);
+    if (!wrote || fileSystemsOf(d).length < 2) return;
     document.querySelector("[data-fleet-over]")?.addEventListener("click", (e) => setFsSel(e.currentTarget.dataset.fleetOver.split(",")));
     document.querySelectorAll("[data-fs-open]").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.fsOpen, cur = b.getAttribute("aria-expanded") === "true";
@@ -746,7 +748,7 @@
 
   // a thin SSD | capacity pool split under a volume row's usage bar; drawn only when part of the volume has tiered out
   const tierRow = (v) => { const t = Drives.tier(v);
-    return t.has && t.poolGiB > 0 ? `<div class="tsplit mini" title="${esc(`${gib(t.ssdGiB)} on SSD · ${gib(t.poolGiB)} in the capacity pool (${Math.round(t.poolPct * 100)}%)`)}"><i class="ssd" style="width:${((1 - t.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolPct * 100).toFixed(1)}%"></i></div>` : ""; };
+    return t.has && t.poolGiB > 0 ? `<span class="tsplit mini" title="${esc(`${gib(t.ssdGiB)} on SSD · ${gib(t.poolGiB)} in the capacity pool (${Math.round(t.poolPct * 100)}%)`)}"><i class="ssd" style="width:${((1 - t.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(t.poolPct * 100).toFixed(1)}%"></i></span>` : ""; };
   // The two tiers, each with the encoding that is honest for it. The SSD tier is provisioned, so it is a bar against its size with the
   // 85% critical line marked. The capacity pool grows on demand and has no size: a number, its share of the data, and a two-hour trend.
   function tiersCard(f) {
@@ -778,40 +780,64 @@
       <div class="frow">${t.poolUsedGiB != null ? `<span class="k">Capacity pool</span><span class="v">${gib(t.poolUsedGiB)} <small>${t.poolCount} of ${t.count} file systems</small></span>` : ""}
         ${ui.fsSel.size ? `<span class="dim">${t.count} selected</span>` : ""}${t.over.length ? `<button type="button" class="fsq over" data-fleet-over="${esc(t.over.join(","))}">${t.over.length} over ${Math.round(Drives.SSD_CRIT * 100)}%</button>` : ""}</div></div>`;
   }
+  // the iSCSI LIFs as SVM rows by node columns: each SVM has its own pair, and a LIF sits under the node it is on now
+  function endpointTile(d, host, f) {
+    const { nodes, rows } = Topology.endpoints(f);
+    const mine = host && fsIdsOf(host, d).includes(f.id) ? host.svm : null;
+    const lif = (l) => `<div><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)}${l.state === "up" ? "" : " down"}${l.home ? "" : ' <span title="away from its home node">⇄</span>'}</div>`;
+    const cell = (lifs) => (lifs.length ? `<td class="${lifs.every((l) => l.state === "up") ? "up" : "down"}">${lifs.map(lif).join("")}</td>` : "<td>—</td>");
+    return `<div class="tile eps"><div class="k">iSCSI endpoints</div><table class="eptable"><thead><tr><th>SVM</th>${nodes.map((n) => `<th title="${esc(n.name)}">node ${esc(String(n.name).slice(-2))}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((r) => `<tr${r.svm && r.svm === mine ? ' class="sel"' : ""}><th>${esc(r.svm || "—")}</th>${r.readFailed ? `<td colspan="${Math.max(1, nodes.length)}">could not be read</td>` : r.cells.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`;
+  }
   function fsPanelBody(d, host, f, volumes) {
     const m = f.metrics || {};
-    const vols = [...volumes].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
     const now = Date.now();
-    const hostFs = host ? fsIdsOf(host, d) : [];
+    const mine = host ? Topology.claimedKeys(d, host) : new Set();
+    // one line per production volume (and per volume that only its clones remember), in SVM order
+    const svmOf = (p) => p.key.split("|")[1], order = Topology.svmsOf(f).map((s) => s.name);
+    const rank = (p) => (order.includes(svmOf(p)) ? order.indexOf(svmOf(p)) : order.length);
+    const lines = Topology.parents(d, volumes).sort((a, b) => rank(a) - rank(b));
+    const several = new Set(lines.map(svmOf)).size > 1;
     return `<div class="tiles">
         ${tiersCard(f)}
         ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
           .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
             return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
-        <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
+        ${endpointTile(d, host, f)}
       </div>
-      <div class="list">${vols.map((v) => {
-        const ttl = v.kind === "clone" && v.expiresAt && v.createdAt
-          ? Math.min(100, ((now - Date.parse(v.createdAt)) / (Date.parse(v.expiresAt) - Date.parse(v.createdAt))) * 100) : null;
-        const expired = v.expiresAt && Date.parse(v.expiresAt) < now;
-        const mine = host && (host.volumes.includes(v.name) || v.host === host.hostname) && (!v.fsId || hostFs.includes(v.fsId));
-        const many = (v.luns || []).length > 6;
-        const chips = [...(v.luns || [])].sort((x, y) => Drives.byLunName(x.name, y.name)).map((l) => {
-          const f = { pct: ontapPct(l) };  // storage panel = ONTAP layer, same as the volume tank
-          const text = many ? `<b>${esc(l.letter ? l.letter.split(",")[0] : "·")}</b>`
-            : `${esc(l.name)}${l.letter ? ` · <b>${esc(l.letter)}:</b>` : ""} · ${gib(l.sizeGiB)}`;
-          return `<span class="lchip ${level(f.pct)} ${many ? "mini" : ""}" style="--p:${(f.pct * 100).toFixed(0)}%" title="${esc(l.name)} · ${gib(l.sizeGiB)} · ONTAP ${(f.pct * 100).toFixed(0)}% written${l.fsSizeGiB ? ` · NTFS ${Math.round(fullness(l).pct * 100)}% allocated` : ""}">${text}</span>`;
-        }).join("");
-        return `<div class="r" data-tip="${D.volTipKey(v)}" style="${mine ? "" : "opacity:.55"}">
-          <span class="mono nm" title="${esc(v.name)}">${v.kind === "clone" ? `↳ clone of ${esc(v.parent)}` : esc(v.name)}<span class="kind ${v.kind}">${v.kind === "clone" ? "FLEXCLONE" : "PROD"}</span></span>
-          <span class="mono dim">${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms</span>
-          <div class="bar"><span style="width:${v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></div>${tierRow(v)}
-          ${chips ? `<div class="lchips">${chips}</div>` : ""}
-          ${ttl != null ? `<span class="dim" style="font-size:10px">TTL ${expired ? "<b style='color:var(--red)'>expired</b>" : `expires in ${dur((Date.parse(v.expiresAt) - now) / 1000)}`} · owner ${esc(v.owner || "?")}</span><span></span>
-            <div class="bar ttl ${expired ? "expired" : ""}"><span style="width:${ttl}%"></span></div>` : ""}
-        </div>`;
-      }).join("")}</div>`;
+      <div class="list">${lines.map((p, i) => `${several && (!i || svmOf(p) !== svmOf(lines[i - 1])) ? `<h4>SVM ${esc(svmOf(p))}</h4>` : ""}${
+        volumeLine(d, p, volumes, mine.has(p.key), now)}`).join("")}</div>`;
   }
+  // a volume's line in the side panel: how full it is and its clones at a glance; a click compares them in the drills panel
+  function volumeLine(d, p, volumes, mine, now) {
+    const v = p.volume;
+    const clones = volumes.filter((c) => c.kind === "clone" && Topology.volKey({ ...c, name: c.parent || c.name }, d) === p.key);
+    const past = clones.some((c) => c.expiresAt && Date.parse(c.expiresAt) < now);
+    const what = v ? `${p.name}: ${gib(v.usedGiB)} of ${gib(v.sizeGiB)} used · ${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms` : `${p.name}: the volume is not listed`;
+    return `<button type="button" class="vline" data-open-vol="${esc(p.key)}" style="${mine ? "" : "opacity:.55"}" data-focus="vol:${esc(p.key)}" title="${esc(`${what} · show in Volumes and drills`)}">
+        <span class="nm">${esc(p.name)}</span>
+        <span>${clones.length ? `<span class="more">+${clones.length} clone${clones.length === 1 ? "" : "s"}</span>` : ""}${past ? ' <span class="past">past TTL</span>' : ""}</span>
+        <span class="bar"><span style="width:${v && v.sizeGiB ? Math.min(100, (v.usedGiB / v.sizeGiB) * 100) : 0}%"></span></span>${v ? tierRow(v) : ""}</button>`;
+  }
+
+  // a side-panel volume opens in the drills panel: in its host's table, or in the SVM's "Other volumes"
+  function openVolume(key) {
+    const d = ui.data;
+    if (!d) return;
+    const loc = Topology.locate(d, key, ui.selected), sel = findHost(d.hosts || [], ui.selected);
+    ui.panelFs = null;
+    if (sel && loc.hostKey === hk(sel)) ui.scope = "host";
+    else if (sel && fsIdsOf(sel, d).includes(loc.fsId)) ui.scope = "all";
+    else if (loc.hostKey) { selectHost(loc.hostKey, d); ui.scope = "host"; }
+    else { ui.scope = "all"; ui.panelFs = loc.fsId; }
+    ui.hostOpen.set(loc.table, true);
+    render(d);
+    pulse(`#drills [data-host="${CSS.escape(loc.table)}"] [data-vol="${CSS.escape(key)}"]`);
+  }
+  $("#storage").addEventListener("click", (e) => {
+    const line = e.target.closest?.("[data-open-vol]");
+    if (line) openVolume(line.dataset.openVol);
+  });
 
   // ------------------------------------------------------------ pipeline
   function renderFlow(host) {
@@ -879,7 +905,8 @@
     const over = m.over.length ? `<div class="dp-over" title="Over 75% is amber, over 90% is red">${m.over.map((t) => `<button type="button" class="ov ${t.level}" data-pick="${esc(t.key)}">${esc(dpName(t))} ${dpPct(t.pct)}</button>`).join("")}</div>` : "";
     let body;
     if (m.layout === "map") {
-      const vol = (name) => (d.volumes || []).find((v) => v.name === name) || (d.volumes || []).find((v) => v.parent === name);
+      const host = (d.hosts || []).find((h) => h.instances.includes(inst)), mine = host ? hostVolumes(d, host) : d.volumes || [];
+      const vol = (name) => mine.find((v) => v.name === name) || mine.find((v) => v.parent === name);
       body = `<div class="dp-map" role="group" aria-label="Drives by volume">${m.groups.map((g) => {
         const v = vol(g.name), vp = v && v.sizeGiB ? Math.min(100, ((v.usedGiB || 0) / v.sizeGiB) * 100) : null;
         return `<div class="dp-grp"><div class="dp-gh"><b class="mono">${esc(g.name)}</b><span class="dim">${g.count === g.tiles.length ? `${g.count} drive${g.count === 1 ? "" : "s"} · ${gib(g.sizeGiB)}` : `${g.count} of ${g.tiles.length} drives`}</span>${vp == null ? "" : `<span class="gbar" title="Volume ${Math.round(vp)}% full"><i style="width:${vp}%"></i></span>`}</div>
@@ -900,10 +927,32 @@
       ${over}${body}<div class="dp-read" aria-live="polite">${read}</div></div>`;
   }
 
+  // The popup of a tank that stands for several clones of one volume: one row per clone, numbered as its host's drills.
+  function stackTip(d, fsId, svm, parent) {
+    const clones = (d.volumes || []).filter((v) => v.kind === "clone" && v.parent === parent && volFs(v, d) === fsId && (v.svm || "") === svm);
+    const now = Date.now();
+    const rows = [...new Set(clones.map((v) => v.host))].flatMap((name) => {
+      const mine = clones.filter((v) => v.host === name);
+      const host = (d.hosts || []).find((h) => h.hostname === name && sameSvm({ svm }, h) && fsIdsOf(h, d).includes(fsId));
+      const drills = host ? Topology.drills(d, host, now) : Topology.drillsFrom(mine, [], now);
+      const number = new Map(drills.map((x) => [x.id, x.n]));
+      return mine.map((v) => ({ v, n: number.get(v.owner || "unknown") || 0 })).sort((a, b) => a.n - b.n);
+    });
+    if (!rows.length) return "";
+    const ttl = (v) => {
+      const left = (Date.parse(v.expiresAt) - now) / 1000;
+      return Number.isNaN(left) ? "—" : left < 0 ? `<span class="past">past TTL by ${dur(-left)}</span>` : `${dur(left)} left`;
+    };
+    return `<div class="dp"><div class="tip-h"><b class="mono">${esc(parent)}</b><span class="kind clone">${rows.length} FLEXCLONES</span></div>
+      <table class="tip-t dp-table"><thead><tr><th>Drill</th><th>Host</th><th>Instance</th><th>Age</th><th>TTL</th><th>ONTAP used</th><th>QoS</th></tr></thead><tbody>${rows.map(({ v, n }) => `<tr>
+        <td>#${n}</td><td>${esc(v.host || "—")}</td><td class="mono" title="${esc(v.owner || "")}">${v.owner ? esc(Topology.short(v.owner)) : "—"}</td><td class="num">${ago(v.createdAt)}</td>
+        <td>${ttl(v)}</td><td class="num">${gib(v.usedGiB)}</td><td class="mono">${esc(v.qos || "—")}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
   // Volume popup: the same header, controls and drive badges as the instance drive panel, plus where the data lives (SSD or capacity pool).
   function volTip(d, v) {
     const owners = {}, mode = ui.drv.mode, tr = Drives.tier(v);
-    (d.hosts || []).filter((h) => !v.fsId || fsIdsOf(h, d).includes(v.fsId)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
+    (d.hosts || []).filter((h) => (!v.fsId || fsIdsOf(h, d).includes(v.fsId)) && sameSvm(v, h)).forEach((h) => h.instances.filter(live).forEach((i) => (i.luns || []).forEach((l) => { owners[l.lun] = `${h.hostname} ${i.role}`; })));
     const pct = v.sizeGiB ? Math.round((v.usedGiB / v.sizeGiB) * 100) : 0;
     const meta = v.kind === "clone" ? `<div class="dp-meta"><span>clone of <b class="mono">${esc(v.parent)}</b></span>${v.owner ? `<span>owner <span class="mono">${esc(v.owner)}</span></span>` : ""}${v.qos ? `<span>QoS <span class="mono">${esc(v.qos)}</span></span>` : ""}</div>` : "";
     const tierHtml = tr.has ? `<div class="dp-tier"><div class="tsplit" role="img" aria-label="${esc(`${gib(tr.ssdGiB)} on SSD, ${gib(tr.poolGiB)} in the capacity pool`)}"><i class="ssd" style="width:${((1 - tr.poolPct) * 100).toFixed(1)}%"></i><i class="pool" style="width:${(tr.poolPct * 100).toFixed(1)}%"></i></div>
@@ -923,7 +972,7 @@
   }
   function showTip(key) {
     const d = ui.data;
-    const [kind, id, fsId] = key.split("|");
+    const [kind, id, second, third] = key.split("|");  // inst|id · fs|id · vol|name|fsId|svm · stack|fsId|svm|parent
     let html = "";
     tip.anchor = null;
     if (d && kind === "inst") {
@@ -935,9 +984,12 @@
     } else if (d && kind === "fs") {
       const f = fileSystemsOf(d).find((x) => x.id === id);
       if (f) html = fsTip(d, f);
-    } else if (d && kind === "vol") {
-      const v = (d.volumes || []).find((x) => x.name === id && (!fsId || x.fsId === fsId));
-      if (v) html = volTip(d, v);
+    } else if (d && (kind === "vol" || kind === "stack")) {
+      if (kind === "stack") html = stackTip(d, id, second, third);
+      else {
+        const v = (d.volumes || []).find((x) => x.name === id && volFs(x, d) === second && (x.svm || "") === third);
+        if (v) html = volTip(d, v);
+      }
       const src = tip.src && document.contains(tip.src) ? tip.src : document.querySelector(`[data-tip="${CSS.escape(key)}"]`);
       if (src) tip.anchor = src.getBoundingClientRect();
     }
@@ -1042,7 +1094,7 @@
     if (next) { next.focus(); const line = tipEl.querySelector(".dp-read"); if (line && dpReads[next.dataset.drive]) line.innerHTML = dpReads[next.dataset.drive]; }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") hideTip();
+    if (e.key === "Escape") { hideTip(); P.clearDrill(); }
     if (e.key === "Enter" && e.target.dataset?.tip) {
       const r = e.target.getBoundingClientRect();
       tip.pinned = true; tip.x = r.right; tip.y = r.top; showTip(e.target.dataset.tip); redrawTip();
@@ -1051,6 +1103,26 @@
 
   // #328: the diagram (web/diagram.js), set up once every helper it uses exists
   const D = Diagram({ $, MONO_EC2, MONO_FSX, STATE_LABEL, esc, fileSystemsOf, fit, fmtLag, fsIdsOf, fullness, gib, glyph, hk, level, live, mpio, setHtml, shortIqn, tip, ui, volFs, cur: () => cur });
+
+  // web/panel.js: the volumes and drills table
+  const P = DrillPanel({ $, esc, setHtml, gib, dur, level, ui, hk });
+
+  // another SVM's lane opens and closes from its head; the choice outlives redraws
+  function toggleLane(e) {
+    const head = e.target.closest?.("[data-lane]");
+    if (!head || !ui.data) return;
+    const key = head.dataset.lane, had = document.activeElement === head;
+    if (!ui.laneOpen.delete(key)) ui.laneOpen.add(key);
+    ui.sig = "";
+    render(ui.data);
+    if (had) document.querySelector(`#arch [data-lane="${CSS.escape(key)}"]`)?.focus();
+  }
+  $("#arch").addEventListener("click", toggleLane);
+  $("#arch").addEventListener("keydown", (e) => {
+    if ((e.key !== "Enter" && e.key !== " ") || !e.target.closest?.("[data-lane]")) return;
+    e.preventDefault();  // Space must not scroll the page
+    toggleLane(e);
+  });
 
   // ------------------------------------------------------------ boot
   if (isDemo) {

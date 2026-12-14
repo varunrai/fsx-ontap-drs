@@ -5,6 +5,7 @@ window.Demo = (() => {
   const AZ = ["ap-southeast-1a", "ap-southeast-1b"];
   const NODES = ["FsxId0c4a9e1b7d5f-01", "FsxId0c4a9e1b7d5f-02"];
   const LIF = ["10.20.1.45", "10.20.2.87"];
+  const SVM = "svm_dr", SVM2 = "svm_sql", LIF2 = ["10.20.1.46", "10.20.2.88"];  // ⑨ ⑩ put a second SVM on the file system
   const SPT = 2; // sessions per target
   const STEP_S = 3, TRIGGER_S = 6;
   const STEPS = ["WaitForSsmOnline", "Prepare", "GuestIdentity", "OpenNetwork", "GuestLogin", "VerifySessions", "GuestAttach", "Finalize"];
@@ -26,8 +27,9 @@ window.Demo = (() => {
       [0.42, 0.67, 0.91, 0.23, 0.55, 0.78, 0.12, 0.84, 0.49, 0.97, 0.61][i % 11]]),
     WEB01: [["web01_data", "lun0", "D", "WEBDATA", 120, 0.35]],
   };
-  const serial = (h, i, clone) => `lWB1g+${clone ? "c" : "p"}${h.slice(0, 3)}${String(i).padStart(2, "0")}`;
+  const serial = (h, i, clone, owner) => `lWB1g+${clone ? (owner === DRILL[h] ? "c" : "d") : "p"}${h.slice(0, 3)}${String(i).padStart(2, "0")}`;
   const DRILL = { APP01: "i-0dddddddddddddddd", SQL01: "i-0eeeeeeeeeeeeeeee", FILE01: "i-0ffffffffffffffff", WEB01: "i-05555555555555555" };
+  const DRILL2 = "i-06666666666666666";  // ⑨ ⑩: APP01's second, newer drill
   const REC = "i-01111111111111111", FB = "i-02222222222222222";
   const SCENARIOS = [
     { id: "steady", title: "① Steady state", dur: 25 },
@@ -38,6 +40,8 @@ window.Demo = (() => {
     { id: "onboarding", title: "⑥ Onboarding and drift", dur: 60 },
     { id: "fleet", title: "⑦ Several file systems", dur: 40 },
     { id: "fleetmany", title: "⑧ Many file systems (14)", dur: 30 },
+    { id: "svms", title: "⑨ Two SVMs on one file system", dur: 40 },
+    { id: "svmsdown", title: "⑩ Two SVMs, node/AZ down", dur: 35 },
   ];
   let cur = "steady", t0 = Date.now(), touring = false;
   const listeners = [];
@@ -80,20 +84,20 @@ window.Demo = (() => {
     return { lif: l.ip, sessions: n, expected: spt, state: n ? "up" : "down" };
   });
   const sptOf = (h) => HOSTS[h].spt || SPT;
-  function lunsOf(h, kind, igroup) {
+  function lunsOf(h, kind, igroup, owner = DRILL[h]) {
     return LUNS[h].map(([vol, lun, letter, label, size, full], i) => {
-      const v = kind === "clone" ? cloneName(h, vol) : vol;
+      const v = kind === "clone" ? cloneName(h, vol, owner) : vol;
       const f = Math.min(0.99, full + (kind === "clone" ? 0.01 : 0));
-      return { lun: `/vol/${v}/${lun}`, volume: v, kind, igroup, serial: serial(h, i, kind === "clone"),
+      return { lun: `/vol/${v}/${lun}`, volume: v, kind, igroup, serial: serial(h, i, kind === "clone", owner),
         sizeGiB: size, usedGiB: +(size * f * 1.02).toFixed(1), letter, label, diskNumber: i + 1,
         fsSizeGiB: size - 1, fsUsedGiB: +((size - 1) * f).toFixed(1) };
     });
   }
   // volume -> LUN list (drive letters as the guest reports them)
-  const volLuns = (h, vol, kind) => lunsOf(h, kind, kind === "clone" ? `drl_${DRILL[h].slice(2)}` : h.toLowerCase())
+  const volLuns = (h, vol, kind, owner = DRILL[h]) => lunsOf(h, kind, kind === "clone" ? `drl_${owner.slice(2)}` : h.toLowerCase(), owner)
     .filter((l) => l.volume === vol).map((l) => ({ ...l, name: l.lun.split("/").pop(), igroups: [l.igroup] }));
   const prodNames = (h) => HOSTS[h].vols.map((v) => v[0]);
-  const cloneName = (h, v) => `drl_${DRILL[h].slice(2)}_${v}`;
+  const cloneName = (h, v, owner = DRILL[h]) => `drl_${owner.slice(2)}_${v}`;
   const rep = (h, o = {}) => ({ sourceServerId: `s-${HOSTS[h].src.slice(2, 19)}`, state: "CONTINUOUS", lagSeconds: 2 + Math.abs(wobble(h.length, 2)),
     lastSnapshot: iso(600), direction: "failover", stagingAz: AZ[1], replicatingInstanceId: HOSTS[h].src, ...o });
 
@@ -102,16 +106,16 @@ window.Demo = (() => {
       paths: paths(fsxn, true, sptOf(h)), luns: lunsOf(h, "prod", h.toLowerCase()), ...o });
   }
 
-  function drillInst(h, fsxn, t, extra = {}) {
+  function drillInst(h, fsxn, t, extra = {}, owner = DRILL[h]) {
     const { wf, done } = typeof t === "number" ? workflow(t, extra) : { wf: t, done: STEPS.length };
     const failed = wf?.status === "Failed";
     return inst({
-      role: "drill", instanceId: DRILL[h], name: `${h}-drill`, az: AZ[1], ips: ["10.20.2.31"],
+      role: "drill", instanceId: owner, name: `${h}-drill`, az: AZ[1], ips: ["10.20.2.31"],
       state: typeof t === "number" && t < 2 ? "pending" : "running",
-      iqn: done >= 3 ? IQN(`drill-${DRILL[h].slice(2)}`) : IQN(h.toLowerCase()),
+      iqn: done >= 3 ? IQN(`drill-${owner.slice(2)}`) : IQN(h.toLowerCase()),
       network: failed ? "isolated" : done >= 4 ? "drill" : "isolated",
       paths: !failed && done >= 5 ? paths(fsxn, true, sptOf(h)) : [],
-      luns: !failed && done >= 7 ? lunsOf(h, "clone", `drl_${DRILL[h].slice(2)}`) : [],
+      luns: !failed && done >= 7 ? lunsOf(h, "clone", `drl_${owner.slice(2)}`, owner) : [],
       workflow: wf, _done: done,
     });
   }
@@ -119,30 +123,32 @@ window.Demo = (() => {
   // where a volume's data lives: tiering policy and the share that has cooled into the capacity pool
   const TIERING = { file01_arch: ["auto", 0.65], file01_share: ["auto", 0.25], web01_data: ["auto", 0.3], app01_data: ["snapshot-only", 0.1], app01_logs: ["snapshot-only", 0.05] };
   const tierOf = (v, used) => { const [policy, share] = TIERING[v] || ["none", 0]; return { ssdGiB: +(used * (1 - share)).toFixed(1), poolGiB: +(used * share).toFixed(1), policy }; };
-  function clones(h, ageSec, ttlH = 72) {
+  function clones(h, ageSec, ttlH = 72, owner = DRILL[h], svm = SVM) {
     return HOSTS[h].vols.map(([v, size, used]) => ({
-      name: cloneName(h, v), kind: "clone", parent: v, sizeGiB: size, usedGiB: +(used * 0.02 + ageSec / 36000).toFixed(1),
+      name: cloneName(h, v, owner), svm, kind: "clone", parent: v, sizeGiB: size, usedGiB: +(used * 0.02 + ageSec / 36000).toFixed(1),
       tier: { ssdGiB: +(used * 0.02 + ageSec / 36000).toFixed(1), poolGiB: 0, policy: "none" },
       iops: Math.round(150 + Math.abs(wobble(v.length, 120))), latencyMs: +(0.5 + Math.abs(wobble(v.length, 0.2))).toFixed(2),
-      throughputMBps: 4, qos: "drs-fsxn-drill", owner: DRILL[h], host: h,
-      createdAt: iso(ageSec), expiresAt: iso(ageSec - ttlH * 3600), luns: volLuns(h, cloneName(h, v), "clone"),
+      throughputMBps: 4, qos: "drs-fsxn-drill", owner, host: h,
+      createdAt: iso(ageSec), expiresAt: iso(ageSec - ttlH * 3600), luns: volLuns(h, cloneName(h, v, owner), "clone", owner),
     }));
   }
 
-  function prodVolumes(withExtra = false) {
+  function prodVolumes(withExtra = false, svmOf = () => SVM) {
     return Object.entries(HOSTS).filter(([, d]) => withExtra || !d.extra).flatMap(([h, d]) => d.vols.map(([v, size, used], i) => ({
-      name: v, kind: "prod", parent: null, sizeGiB: size, usedGiB: used, tier: tierOf(v, used),
+      name: v, svm: svmOf(h), kind: "prod", parent: null, sizeGiB: size, usedGiB: used, tier: tierOf(v, used),
       iops: Math.round(800 + Math.abs(wobble(i + h.length, 600))), latencyMs: +(0.35 + Math.abs(wobble(i, 0.15))).toFixed(2),
       throughputMBps: +(20 + Math.abs(wobble(i, 15))).toFixed(1), qos: null, owner: null, host: null, createdAt: iso(90 * 86400), expiresAt: null,
       luns: volLuns(h, v, "prod"),
     })));
   }
 
-  function fsxnBase() {
+  // svms = [[name, backend, [LIF IP on node 01, on node 02]]]: each SVM has its own iSCSI LIF on both nodes
+  function fsxnBase(svms = [[SVM, "drs-fsxn", LIF]]) {
     return {
-      id: "fs-0cccccccccccccccc", name: "drs-fsxn-lab", svm: "svm_dr", deployment: "MULTI_AZ_1", lifecycle: "AVAILABLE", azs: AZ,
+      id: "fs-0cccccccccccccccc", name: "drs-fsxn-lab", svms: svms.map(([name, backend]) => ({ name, backend, readFailed: false })),
+      deployment: "MULTI_AZ_1", lifecycle: "AVAILABLE", azs: AZ,
       nodes: NODES.map((n, i) => ({ name: n, az: AZ[i], state: "up", takeover: "not_attempted" })),
-      lifs: LIF.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: NODES[i], node: NODES[i], az: AZ[i], state: "up", home: true })),
+      lifs: svms.flatMap(([svm, , ips]) => ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, svm, homeNode: NODES[i], node: NODES[i], az: AZ[i], state: "up", home: true }))),
       capacity: { totalGiB: 4096, usedGiB: 1148, poolUsedGiB: 2380 }, throughputCapMBps: 256, metrics: {},
     };
   }
@@ -187,7 +193,7 @@ window.Demo = (() => {
     return readiness("ready", {}, done(9));
   }
 
-  function finishHost(hostname, state, instances, replication, volumes, nowIso, rd) {
+  function finishHost(hostname, state, instances, replication, volumes, nowIso, rd, svm = SVM) {
     const alerts = [];
     const alert = (level, text, kind, ref, view, focus, since) => ({
       level, text, kind, ref: ref ?? null, target: { view: view || "status", focus: focus || "instance" }, ...(since ? { since } : {}),
@@ -213,7 +219,7 @@ window.Demo = (() => {
     });
     const prod = instances.find((i) => i.production);
     return {
-      hostname, iqn: prod?.iqn || IQN(hostname.toLowerCase()), state, alerts,
+      hostname, svm, iqn: prod?.iqn || IQN(hostname.toLowerCase()), state, alerts,
       health: alerts.some((a) => a.level === "crit") ? "crit" : alerts.length ? "warn" : "ok",
       consistencyGroup: HOSTS[hostname]?.cg ?? null, productionInstanceId: prod?.instanceId,
       volumes: HOSTS[hostname] ? prodNames(hostname) : [], replication, instances, readiness: rd,
@@ -225,12 +231,12 @@ window.Demo = (() => {
   // dedicated (WEB01, still syncing). SQL01 keeps its tempdb on the second file system: the "spans 2 FS" case.
   function buildFleet(many) {
     const mkFs = (c, name, backend, ips, used, total, health) => {
-      const fs = fsxnBase();
+      const fs = fsxnBase([[SVM, backend, ips]]);
       const id = `fs-0${c.repeat(16)}`, node = `FsxId0${c.repeat(12)}`;
-      Object.assign(fs, { id, name, backend, health, svm: "svm_dr",
+      Object.assign(fs, { id, name, backend, health,
         nodes: [1, 2].map((n, i) => ({ name: `${node}-0${n}`, az: AZ[i], state: "up", takeover: "not_attempted" })),
         capacity: { totalGiB: total, usedGiB: used, poolUsedGiB: used > 500 ? Math.round(used * 0.8) : null } });
-      fs.lifs = ips.map((ip, i) => ({ ip, name: `iscsi_${i + 1}`, homeNode: fs.nodes[i].name, node: fs.nodes[i].name, az: AZ[i], state: "up", home: true }));
+      fs.lifs = fs.lifs.map((l, i) => ({ ...l, homeNode: fs.nodes[i].name, node: fs.nodes[i].name }));
       fs.metrics = metrics(1, backend === "drs-fsxn-files" ? 0.4 : 0, used, fs.capacity.poolUsedGiB);
       return fs;
     };
@@ -288,7 +294,8 @@ window.Demo = (() => {
 
   function build(id, t) {
     if (id === "fleet" || id === "fleetmany") return buildFleet(id === "fleetmany");
-    const fsxn = fsxnBase();
+    const twoSvms = id === "svms" || id === "svmsdown";
+    const fsxn = twoSvms ? fsxnBase([[SVM, "drs-fsxn-dr", LIF], [SVM2, "drs-fsxn-sql", LIF2]]) : fsxnBase();
     let volumes = prodVolumes();
     const events = [
       { time: iso(86400 * 0.9), level: "info", text: "DRS drill job drsjob-5c1 (user) completed" },
@@ -439,12 +446,47 @@ window.Demo = (() => {
       events.push({ time: iso(3600), level: "warn", text: "readiness: FILE01 launch template uses a non-isolated security group" });
     }
 
+    // ⑨ ⑩: one file system read by two deployments, one per SVM. APP01 and FILE01 are on svm_dr, SQL01 on svm_sql,
+    // and svm_sql has its own volume called app01_data that belongs to none of them.
+    if (twoSvms) {
+      const H = 3600, svmOf = (h) => (h === "SQL01" ? SVM2 : SVM);
+      if (id === "svmsdown") { // node 02 (AZ-B) is down: each SVM's LIF on it stays there, unreachable
+        fsxn.lifs = fsxn.lifs.map((l) => (l.node === NODES[1] ? { ...l, state: "down" } : l));
+        fsxn.nodes[1] = { ...fsxn.nodes[1], state: "down", takeover: null };
+        latBump = 1.6;
+      }
+      const mine = (h) => ({ lifs: fsxn.lifs.filter((l) => l.svm === svmOf(h)) });  // a host logs in to its SVM's LIFs only
+      const ran = (executionId, ageSec) => ({ executionId, status: "Success", started: iso(ageSec), steps: STEPS.map((name) => ({ name, status: "Success" })) });
+      const older = drillInst("APP01", mine("APP01"), ran("demo-app-1", 75 * H));
+      const newer = drillInst("APP01", mine("APP01"), ran("demo-app-2", 2 * H), {}, DRILL2);
+      newer.ips = ["10.20.2.32"];
+      const sql = drillInst("SQL01", mine("SQL01"), ran("demo-sql", 20 * H));
+      sql.luns = sql.luns.filter((l) => l.letter !== "T");  // sql01_tempdb was added after the drill
+      volumes = [
+        ...prodVolumes(false, svmOf),
+        { name: "app01_data", svm: SVM2, kind: "prod", parent: null, sizeGiB: 100, usedGiB: 12, tier: { ssdGiB: 12, poolGiB: 0, policy: "none" },
+          iops: 40, latencyMs: 0.4, throughputMBps: 1, qos: null, owner: null, host: null, createdAt: iso(30 * 86400), expiresAt: null,
+          luns: [{ lun: "/vol/app01_data/lun0", volume: "app01_data", name: "lun0", kind: "prod", igroup: "analytics", igroups: ["analytics"],
+            serial: "lWB1g+pxxx00", sizeGiB: 80, usedGiB: 10 }] },
+        ...clones("APP01", 75 * H), ...clones("APP01", 2 * H, 72, DRILL2),
+        ...clones("SQL01", 20 * H, 72, DRILL.SQL01, SVM2).filter((v) => v.parent !== "sql01_tempdb"),
+      ];
+      [["APP01", "drill", [older, newer]], ["SQL01", "drill", [sql]], ["FILE01", "protected", []]].forEach(([h, state, drills]) => {
+        hosts[h] = [state, [sourceInst(h, mine(h)), ...drills], rep(h), readinessFor(h, "protected"), svmOf(h)];
+      });
+      events.length = 0;
+      events.push({ time: iso(2 * H), level: "info", text: "DRS drill job drsjob-2b7 (APP01) completed" });
+      events.push({ time: iso(3 * H), level: "warn", text: "sweep: APP01 drill clones past 72 h TTL" });
+      events.push({ time: iso(20 * H), level: "info", text: "DRS drill job drsjob-7a2 (SQL01) completed" });
+      if (id === "svmsdown") events.push({ time: iso(t), level: "error", text: `${NODES[1]} (${AZ[1]}) unreachable: iSCSI LIFs ${LIF[1]} (${SVM}) and ${LIF2[1]} (${SVM2}) down` });
+    }
+
     const nowIso = new Date().toISOString();
     fsxn.metrics = metrics(load, latBump);
     fsxn.capacity.usedGiB = +(1148 + volumes.filter((v) => v.kind === "clone").reduce((a, v) => a + v.usedGiB, 0)).toFixed(1);
     const out = {
       generatedAt: nowIso, source: "demo", region: "ap-southeast-1", errors: [], fsxn, volumes,
-      hosts: Object.entries(hosts).map(([h, [state, insts, r, rd]]) => finishHost(h, state, insts, r, volumes, nowIso, rd)),
+      hosts: Object.entries(hosts).map(([h, [state, insts, r, rd, svm]]) => finishHost(h, state, insts, r, volumes, nowIso, rd, svm)),
       events: events.sort((a, b) => b.time.localeCompare(a.time)),
     };
     out.readiness = { counts: out.hosts.reduce((c, h) => ({ ...c, [h.readiness.state]: (c[h.readiness.state] || 0) + 1 }), {}) };

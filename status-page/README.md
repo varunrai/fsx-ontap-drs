@@ -10,10 +10,12 @@ A small, read-only **NOC-style status page** for the drill-aware DRS + FSxN iSCS
   - Production volumes and their drill **FlexClones** are linked to the snapshot they came from, with QoS shown.
   - DRS replication is drawn to the staging area, reversed during failback.
   - A fenced source is greyed out with "IQN rotated".
+  - Each file system box holds one lane per SVM across the two nodes, with that SVM's iSCSI endpoints and volumes; clones of the same volume are one stacked tank with a ×N badge.
 - **Data disks:** each instance card shows a tile per FSxN LUN (up to 22 in rows of 11), labelled with its drive letter and filled by NTFS usage (green < 75 %, amber < 90 %, red). Hover the strip for a pop-up table (drive, label, LUN, size, NTFS used, ONTAP used); click to pin it, Esc to close. Hovering or clicking an instance also opens its **drive panel**: a tile map grouped by FSxN volume (a compact table for six or fewer drives), the drives over 75 % (amber) or 90 % (red) listed worst first, a Windows | Storage switch for what the fill measures (space the guest has allocated, or blocks ONTAP has written), and the age of the guest report (amber after an hour). On a drill or recovery instance a drive that did not come back shows as a dashed gap, for example "20 of 22 drives". Each FSxN volume is drawn as a tank filled to its ONTAP used/size, plus a LUN badge; hovering it lists every LUN with its drive letter, the host and role it is mapped to, written (ONTAP) and allocated (NTFS) space, and serial.
-- **Two usage layers, kept separate:** host cards and drive tiles show **NTFS allocated** (guest view: what Windows thinks is used). The FSxN panel (tanks, LUN chips) shows **ONTAP written** (blocks actually written to the thin LUN, i.e. what the volume consumes). With thin LUNs they legitimately differ: e.g. a 30 GiB file pre-allocated with `fsutil file createnew` is 60 % NTFS but ~0 % ONTAP. Volume used also includes snapshot space (the locked ladder snapshots, drill snapshots, `pre_restore_*`).
+- **Two usage layers, kept separate:** host cards and drive tiles show **NTFS allocated** (guest view: what Windows thinks is used). The diagram's tanks and the volume tables show **ONTAP written** (blocks actually written to the thin LUN, i.e. what the volume consumes). With thin LUNs they legitimately differ: e.g. a 30 GiB file pre-allocated with `fsutil file createnew` is 60 % NTFS but ~0 % ONTAP. Volume used also includes snapshot space (the locked ladder snapshots, drill snapshots, `pre_restore_*`).
 - **Post-launch pipeline:** Trigger+reboot → SSM online → Prepare (FlexClone / Fence + rotate IQN) → Set IQN → Open SG → iSCSI login → Verify sessions → Attach disks → Finalize, plus Fail-closed on failure.
-- **FSxN panel:** SSD capacity, throughput vs. provisioned, IOPS and latency sparklines, iSCSI endpoints, every volume/clone with IOPS, latency and clone TTL.
+- **FSxN panel:** SSD capacity, throughput vs. provisioned, IOPS and latency sparklines, the iSCSI endpoints as an SVM by node table, and one line per volume (used bar, number of clones, "past TTL"); clicking a line opens it below.
+- **Volumes and drills:** a timeline of when each drill cloned and when its TTL ends, then a table per host with production beside each drill's clones, volume by volume and LUN by LUN, for the selected host or every host on its file system.
 - **Event feed:** DRS jobs and post-launch runs from the last 24 h.
 
 No build step and no dependencies: vanilla JS + SVG + CSS animations, plus a Python stdlib server (the hosted Lambda uses boto3, which the Lambda runtime provides).
@@ -41,7 +43,7 @@ python3 server.py ... --dump    # print one status JSON and exit (troubleshootin
 python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
 
-URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding|fleet|fleetmany`, `&fs=<file system id>[,<id>...]` (file-system filter), `&tour` (auto-cycle),
+URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding|fleet|fleetmany|svms|svmsdown`, `&fs=<file system id>[,<id>...]` (file-system filter), `&tour` (auto-cycle),
 `&host=APP01`, and `#readiness` to open the Onboarding & readiness tab.
 
 Opening `web/index.html` directly (or from any static host) also works with `?demo=1`.
@@ -57,6 +59,8 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
 | ⑧ Many file systems | The fleet of ⑦ plus eleven file systems without hosts (one unreachable, one critical, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
+| ⑨ Two SVMs on one file system | `svm_dr` (APP01, FILE01) and `svm_sql` (SQL01), each with its own iSCSI LIF on both nodes and its own orchestrator deployment. APP01 has two drills, one past its clone TTL; SQL01's drill is older than one of its volumes; `svm_sql` also has a volume called `app01_data` that no host owns |
+| ⑩ Two SVMs, node/AZ down | The same with node 02 down: each SVM's LIF on it is unreachable and every host runs on its node 01 LIF |
 
 ## Live data sources (all read-only)
 
@@ -120,9 +124,11 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 
 ## Schema (`GET /api/status`)
 
-`fsxn` is an alias of the first entry of `fileSystems`; `fileSystems`, `volumes[].fsId`, `hosts[].key` and `hosts[].fsIds`
-are new and the rest is unchanged, so a single-file-system deployment gets the same data plus those fields. Several
-file systems, backend discovery and the hosted requirements are described in [../docs/status-page.md](../docs/status-page.md#several-file-systems).
+`fsxn` is an alias of the first entry of `fileSystems`. `fileSystems` has one entry per FSx file system: backends that
+read the same FSx id (one per SVM) are merged into it, its SVMs are listed in `svms`, and capacity and metrics are
+counted once. Every LIF, volume and host names its `svm`; volumes and hosts also name their file system (`fsId`,
+`fsIds`), and hosts have a `key`. Several file systems, backend discovery and the hosted requirements are described in
+[../docs/status-page.md](../docs/status-page.md#several-file-systems).
 
 One orchestrator that serves several file systems (#125: the lab, or `file_systems` in the module) needs no flags: the
 local server reads the Terraform output `backends` and shows each file system, sending its registry name as `backend`
@@ -130,15 +136,16 @@ with every ONTAP read. A `--backend` entry takes the same name as `registry=<nam
 
 ```text
 { generatedAt, source: "live"|"demo", region, errors[],
-  fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment
-  fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
-          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
+  fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown,     // one per FSx file system
+                        svms[{name, backend, readFailed}] } ],      // one per orchestrator deployment reading it
+  fsxn: { id, name, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
+          lifs[{ip, name, svm, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
           throughputCapMBps, metrics{throughput[], iops[], latency[], ssdUsed[], poolUsed[]} },  // ssdUsed / poolUsed: two hours of each tier in GiB
-  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
+  volumes[{ fsId, svm, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },
-  hosts[{ key: "<backend>/<hostname>", fsIds[], hostname, iqn, state, health: ok|warn|crit, alerts[{level, text, kind, ref, since?, target{view, focus}}], consistencyGroup,
+  hosts[{ key: "<backend>/<hostname>", fsIds[], svm, hostname, iqn, state, health: ok|warn|crit, alerts[{level, text, kind, ref, since?, target{view, focus}}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
           instances[{ role: source|drill|recovery, instanceId, name, state, az, ips[], iqn,

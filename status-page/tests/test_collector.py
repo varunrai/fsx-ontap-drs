@@ -1278,6 +1278,96 @@ def second_raw(fs_id="fs-0ffffffffffffffff", host="APP01", used_gib=200):
     return raw
 
 
+SAME = "fs-0eeeeeeeeeeeeeeee"
+CFG2 = {**CFG, "svm": "svm2"}
+SVM_A, SVM_B = {"name": "be-a", "fsxId": SAME}, {"name": "be-b", "fsxId": SAME}
+
+
+def two_svms(raw_a=None, raw_b=None):
+    """Two backends reading two SVMs of one file system."""
+    return [(SVM_A, collector.build_status(raw_a or base_raw(), CFG, NOW)),
+            (SVM_B, collector.build_status(raw_b or second_raw(SAME, "APP02", 300), CFG2, NOW))]
+
+
+def unread(svm):
+    return {"generatedAt": NOW.isoformat(), "region": "ap-southeast-1", "errors": ["read failed: x"],
+            "fsxn": {"id": SAME, "svm": svm}, "volumes": [], "hosts": [], "events": [],
+            "readiness": {"counts": {}}, "readFailed": True}
+
+
+class OneFileSystemSeveralSvmsTest(unittest.TestCase):
+    def test_one_entry_and_capacity_counted_once(self):
+        fleet = collector.build_fleet(two_svms(), NOW)
+        (fs,) = fleet["fileSystems"]
+        self.assertEqual(fs["svms"], [{"name": "svm1", "backend": "be-a", "readFailed": False},
+                                      {"name": "svm2", "backend": "be-b", "readFailed": False}])
+        self.assertNotIn("svm", fs)
+        self.assertEqual(fs["capacity"]["usedGiB"], 200.0)  # not 300, not 500
+        self.assertEqual([n["name"] for n in fs["nodes"]], ["FsxId1-01", "FsxId1-02"])
+        self.assertEqual([x["svm"] for x in fs["lifs"]], ["svm1", "svm1", "svm2", "svm2"])
+        self.assertEqual(sorted(v["svm"] for v in fleet["volumes"] if v["name"] == "app01_data"), ["svm1", "svm2"])
+        self.assertEqual({v["fsId"] for v in fleet["volumes"]}, {SAME})
+        self.assertEqual([(h["key"], h["svm"], h["fsIds"]) for h in fleet["hosts"]],
+                         [("be-a/APP01", "svm1", [SAME]), ("be-b/APP02", "svm2", [SAME])])
+
+    def test_without_cloudwatch_used_adds_up_every_svm(self):
+        a, b = base_raw(), second_raw(SAME, "APP02")
+        a["metrics"]["used"] = b["metrics"]["used"] = []
+        (fs,) = collector.build_fleet(two_svms(a, b), NOW)["fileSystems"]
+        self.assertEqual(fs["capacity"]["usedGiB"], 82.0)  # 40 + 1 GiB of volumes on each SVM
+
+    def test_node_is_down_only_when_every_svm_says_so(self):
+        a, b = base_raw(), second_raw(SAME, "APP02")
+        a["lifs"][1]["state"] = "down"
+        (fs,) = collector.build_fleet(two_svms(a, b), NOW)["fileSystems"]
+        self.assertEqual([n["state"] for n in fs["nodes"]], ["up", "up"])
+        self.assertEqual(fs["health"], "warn")
+        b["lifs"][1]["state"] = "down"
+        (fs,) = collector.build_fleet(two_svms(a, b), NOW)["fileSystems"]
+        self.assertEqual([n["state"] for n in fs["nodes"]], ["up", "down"])
+
+    def test_one_svm_unread_is_warn_and_the_read_one_supplies_the_file_system(self):
+        ok = collector.build_status(base_raw(), CFG, NOW)
+        for parts in ([(SVM_A, ok), (SVM_B, unread("svm2"))], [(SVM_B, unread("svm2")), (SVM_A, ok)]):
+            (fs,) = collector.build_fleet(parts, NOW)["fileSystems"]
+            self.assertEqual(fs["health"], "warn")
+            self.assertEqual(fs["capacity"]["usedGiB"], 200.0)
+            self.assertEqual({s["name"]: s["readFailed"] for s in fs["svms"]}, {"svm1": False, "svm2": True})
+            self.assertEqual([s["backend"] for s in fs["svms"]], [p[0]["name"] for p in parts])
+
+    def test_no_svm_read_is_unknown(self):
+        (fs,) = collector.build_fleet([(SVM_A, unread("svm1")), (SVM_B, unread("svm2"))], NOW)["fileSystems"]
+        self.assertEqual(fs["health"], "unknown")
+
+    def test_a_failed_ontap_read_keeps_the_cloudwatch_used_figure(self):
+        raw = base_raw()
+        raw["volumes"] = None
+        (fs,) = collector.build_fleet([(SVM_A, {**collector.build_status(raw, CFG, NOW), "readFailed": True})], NOW)["fileSystems"]
+        self.assertEqual(fs["capacity"]["usedGiB"], 200.0)
+        self.assertEqual(fs["health"], "unknown")
+
+    def test_cloudwatch_read_by_an_unread_svm_still_counts(self):
+        a, b = base_raw(), second_raw(SAME, "APP02")
+        a["metrics"]["used"] = []
+        b["volumes"] = None
+        parts = [(SVM_A, collector.build_status(a, CFG, NOW)),
+                 (SVM_B, {**collector.build_status(b, CFG2, NOW), "readFailed": True})]
+        (fs,) = collector.build_fleet(parts, NOW)["fileSystems"]
+        self.assertEqual(fs["capacity"]["usedGiB"], 200.0)  # not the 41 GiB of the read SVM's volumes
+
+    def test_masking_covers_the_new_fields_and_keeps_drills_matchable(self):
+        import redact
+        out = redact.redact(collector.build_fleet(two_svms(), NOW), b"k")
+        text = json.dumps(out)
+        self.assertNotIn(SAME, text)
+        self.assertNotIn(LIF_A, text)
+        (fs,) = out["fileSystems"]
+        self.assertEqual([s["name"] for s in fs["svms"]], ["svm1", "svm2"])
+        self.assertEqual({v["fsId"] for v in out["volumes"]}, {fs["id"]})
+        clone = next(v for v in out["volumes"] if v["kind"] == "clone")
+        self.assertIn(clone["owner"], {i["instanceId"] for h in out["hosts"] for i in h["instances"]})
+
+
 class FleetTest(unittest.TestCase):
     A = {"name": "drs-fsxn-a", "fsxId": "fs-0eeeeeeeeeeeeeeee"}
     B = {"name": "drs-fsxn-b", "fsxId": "fs-0ffffffffffffffff"}
@@ -1293,7 +1383,8 @@ class FleetTest(unittest.TestCase):
         for key in ("generatedAt", "source", "region", "errors", "events", "readiness"):
             self.assertEqual(fleet[key], st[key], key)
         self.assertEqual(len(fleet["fileSystems"]), 1)
-        self.assertEqual({k: v for k, v in fleet["fsxn"].items() if k not in ("backend", "health")}, st["fsxn"])
+        self.assertEqual({k: v for k, v in fleet["fsxn"].items() if k not in ("backend", "health", "svms")},
+                         {k: v for k, v in st["fsxn"].items() if k != "svm"})
         self.assertIs(fleet["fsxn"], fleet["fileSystems"][0])
         self.assertEqual([{k: v for k, v in h.items() if k not in ("key", "fsIds")} for h in fleet["hosts"]],
                          st["hosts"])

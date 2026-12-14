@@ -43,7 +43,7 @@ _CONTENT_TYPES = {
     ".ico": "image/x-icon",
     ".txt": "text/plain; charset=utf-8",
 }
-_STATIC_NAMES = ("index.html", "app.js", "demo.js", "summary.js", "drives.js", "diagram.js", "style.css")
+_STATIC_NAMES = ("index.html", "app.js", "demo.js", "summary.js", "drives.js", "topology.js", "diagram.js", "panel.js", "style.css")
 _TEXT_PREFIXES = ("text/", "application/json", "image/svg")
 _BASE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _ERROR_BODY = json.dumps({"error": "status collection failed"})
