@@ -40,7 +40,8 @@ locals {
   # The primary first, then by name: the primary keeps the single form's resource addresses and indexes. #314: it is
   # primary_file_system, else "default", else the only entry; with several and neither, input_errors asks for one,
   # because "first by name" moved its rules whenever a name sorting earlier was added.
-  primary_key = (var.primary_file_system != "" ? var.primary_file_system
+  # an unknown primary_file_system is not used here (every lookup by key would fail first); input_errors reports it
+  primary_key = (contains(keys(local.backends), var.primary_file_system) ? var.primary_file_system
   : contains(keys(local.backends), "default") ? "default" : sort(keys(local.backends))[0])
   backend_keys  = concat([local.primary_key], [for k in sort(keys(local.backends)) : k if k != local.primary_key])
   first_backend = local.backends[local.backend_keys[0]]
