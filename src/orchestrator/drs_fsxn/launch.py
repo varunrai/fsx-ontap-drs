@@ -24,6 +24,7 @@ import re
 import uuid
 
 from . import logic
+from .config import normalize_host
 from .logic import DRILL, NOOP, RECOVERY, FailClosed
 
 
@@ -217,6 +218,7 @@ class LaunchMixin:
         outcome = {}
         if status == "Success" and mode == DRILL:
             outcome = self._mark_verified_or_alert(instance_id, hostname)
+            self._record_drill_attach(instance_id, hostname)
 
         # 3. One notification with the outcome.
         subject = f"DRS-FSxN {mode} {status}: {hostname} {instance_id}"
@@ -245,3 +247,21 @@ class LaunchMixin:
         if mark is None:
             return {"verifiedGood": None, "verifiedGoodNotMarked": why}
         return {"verifiedGood": {"snapshot": mark["snapshot"], "lockUntil": mark["lockUntil"]}}
+
+    def _record_drill_attach(self, instance_id, hostname):
+        """Record in the host record that this drill's attach passed: lastDrill {jobId, instanceId, status, at}.
+
+        DRS's post-launch action only waits for this attach, and the restart that ends DRS's post-launch conversion
+        can end that wait: DRS then reports the action FAILED although the attach passed (lab run 12). The status
+        page's "last drill" check reads this record to tell the two apart. Never fails the drill; a failure is noted.
+        """
+        try:
+            host = normalize_host(hostname)
+            job_id = self._drill_job(instance_id)
+            if not job_id:
+                self._note(f"drill result not recorded for {host}: no DRS job id for {instance_id}")
+                return
+            self._update_host_record(host, {"lastDrill": {"jobId": job_id, "instanceId": instance_id,
+                                                          "status": "Success", "at": logic.iso_utc(self._now())}})
+        except Exception as e:  # noqa: BLE001 - the drill itself passed
+            self._note(f"drill result not recorded for {hostname}: {type(e).__name__}: {e}")

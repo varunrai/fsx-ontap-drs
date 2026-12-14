@@ -438,6 +438,16 @@ def main(argv):
             out(st.get("runs", [{"action": "FSxN attach LUNs", "status": "SUCCEEDED"}]))
     elif (svc, op) == ("drs", "describe-job-log-items"):
         out(st.get("launch_instance", "i-0bbbbbbbbbbbbbbbb"))
+    elif (svc, op) == ("ssm", "describe-automation-executions"):
+        # lab run 12: "attach_execs" = [{"id", "instance", "status"}], newest first (drs-test.sh attach_result)
+        out("\t".join(e["id"] for e in st.get("attach_execs", [])))
+    elif (svc, op) == ("ssm", "get-automation-execution"):
+        ex = next((e for e in st.get("attach_execs", []) if e["id"] == opt(a, "--automation-execution-id")), None)
+        if ex is None:
+            print("An error occurred (AutomationExecutionNotFoundException)", file=sys.stderr)
+            rc = 255
+        else:
+            out(ex["instance"] if "InstanceId" in (q or "") else ex["status"])
     elif (svc, op) == ("lambda", "invoke"):
         p = json.loads(opt(a, "--payload"))
         act = p.get("action")

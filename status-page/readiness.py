@@ -335,7 +335,7 @@ def active_drill(jobs, sid, now):
     return best
 
 
-def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
+def _last_drill(jobs, ss, cfg, now, fix, syncing=False, record=None):
     sid = (ss or {}).get("sourceServerID")
     live = active_drill(jobs, sid, now)
     if live:  # a drill that has started but not finished: not "not drilled", and not the previous result
@@ -357,6 +357,16 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     last = max(drills, key=lambda j: _time(j["creationDateTime"]))
     age = (now - _time(last["creationDateTime"])).total_seconds()
     kind, detail, phase = drill_outcome(last, sid, now, hide_free_text=bool(cfg.get("hideFreeText")))
+    # Lab run 12: DRS's post-launch action only waits for the attach, and the restart that ends DRS's post-launch
+    # conversion can end that wait: DRS reports FAILED (or never finishes) although the attach passed. The
+    # orchestrator records a passed drill attach in the host record (lastDrill), which then decides.
+    noted = (record or {}).get("lastDrill") if isinstance((record or {}).get("lastDrill"), dict) else {}
+    attached = bool(last.get("jobID")) and noted.get("jobId") == last.get("jobID") and noted.get("status") == "Success"
+    if attached and kind != "ok":
+        kind, detail = "ok", None
+        drs_note = " (the attach passed; DRS reported its post-launch action as not succeeded)"
+    else:
+        drs_note = ""
     if kind == "failed":
         return _c("lastDrill", "crit", f"last drill {_age(age)} ago failed: {detail}", fix["drill"])
     if kind == "stalled":
@@ -367,7 +377,7 @@ def _last_drill(jobs, ss, cfg, now, fix, syncing=False):
     if age > float(cfg.get("drillMaxAgeDays", 30)) * 86400:
         return _c("lastDrill", "warn", f"drill overdue: last drill {_age(age)} ago (limit {cfg.get('drillMaxAgeDays', 30)} d)",
                   fix["drill"])
-    return _c("lastDrill", "pass", f"succeeded {_age(age)} ago")
+    return _c("lastDrill", "pass", f"succeeded {_age(age)} ago{drs_note}")
 
 
 # ------------------------------------------------------------------ restore points (#180)
@@ -532,7 +542,7 @@ def evaluate(inp, cfg, now):
         "launchConfig": lambda: _launch_config(inp.get("launchConfig"), fix),
         "postLaunch": lambda: _post_launch(inp.get("launchActions"), cfg, fix),
         "lastDrill": lambda: _last_drill(inp.get("drillJobs"), ss, cfg, now, fix, syncing=any(
-            c["id"] == "replication" and c["status"] == "running" for c in checks)),
+            c["id"] == "replication" and c["status"] == "running" for c in checks), record=rec),
         "ladder": lambda: _ladder(rec, inp.get("volumes"), inp.get("snapshots"), cfg, now, fix),
         "verified": lambda: _verified(rec, cfg, now, fix),
         "backup": lambda: _backup(inp.get("volumes"), inp.get("backupTests"), cfg, now, fix),

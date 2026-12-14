@@ -1897,6 +1897,34 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], until)
         self.assertEqual(rec_of(aws)["verifiedHistory"][0]["snapshot"], LOCKED)
 
+    def test_successful_drill_records_its_attach(self):
+        # lab run 12: DRS can report its post-launch action FAILED while the attach passed; the record says which
+        orch, _, aws = self._drill()
+        orch.finalize(DR, "drill", "APP01")
+        self.assertEqual(rec_of(aws)["lastDrill"], {"jobId": "drsjob-1", "instanceId": DR, "status": "Success",
+                                                   "at": logic.iso_utc(self.NOW)})
+
+    def test_drill_attach_not_recorded_on_failure_or_without_a_job(self):
+        orch, _, aws = self._drill()
+        orch.finalize(DR, "unknown", "", status="Failed", detail="attach failed")
+        self.assertNotIn("lastDrill", rec_of(aws))
+        orch, _, aws = self._drill()
+        aws.ri[DR] = {k: v for k, v in aws.ri[DR].items() if k != "jobID"}
+        self.assertEqual(orch.finalize(DR, "drill", "APP01"), {"status": "Success"})  # the drill still passes
+        self.assertNotIn("lastDrill", rec_of(aws))
+
+    def test_a_failed_record_write_does_not_fail_the_drill(self):
+        orch, _, aws = self._drill()
+        real = orch._update_host_record
+
+        def failing(host, changes, drop=()):
+            if "lastDrill" in changes:
+                raise RuntimeError("SSM throttled")
+            return real(host, changes, drop)
+        orch._update_host_record = failing
+        self.assertEqual(orch.finalize(DR, "drill", "APP01"), {"status": "Success"})
+        self.assertTrue(any("drill result not recorded" in n for n in orch.log))
+
     def test_finalize_twice_does_not_duplicate_history(self):
         orch, _, aws = self._drill()
         orch.finalize(DR, "drill", "APP01")

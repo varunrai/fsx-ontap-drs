@@ -39,7 +39,8 @@ fi
 # print the recovery instance id. #282: exits non-zero unless the job completed, an instance launched and every
 # post-launch run succeeded; a failure after the launch names the instance, which is left for you to inspect.
 start_launch() {
-  local sid job iid status launch i runs_query runs="" done=false filter
+  local sid job iid status launch i runs_query runs="" done=false filter since
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   runs_query='items[0].participatingServers[0].launchActionsStatus.runs[]'
   runs_query+='.{action:action.name,status:status,failure:failureReason}'
   sid="$(source_server_id "$HOST" "$SRC")" || die "no single DRS source server for $HOST (see above)"
@@ -73,13 +74,49 @@ start_launch() {
   done
   $done || die "the post-launch actions of $iid did not finish in time; the instance is left running for you"
   if ! jq -e 'all(.status == "SUCCEEDED")' <<<"$runs" >/dev/null; then
-    local why
+    local why result
     why="$(jq -r 'map(select(.status != "SUCCEEDED") | "\(.action): \(.status) \(.failure // "")") | join("; ")' \
       <<<"$runs")"
+    # Lab run 12: DRS's run of the trigger only waits for the attach an earlier run started, and Windows restarting
+    # at the end of DRS's post-launch conversion can end that wait. DRS then reports the action FAILED although the
+    # attach succeeded. When only our action failed, the instance's attach Automation decides.
+    if jq -e --arg a "$ATTACH_ACTION" 'map(select(.status != "SUCCEEDED")) | all(.action == $a)' <<<"$runs" >/dev/null; then
+      result="$(attach_result "$iid" "$since")"
+      if [[ "${result#* }" == "Success" ]]; then
+        log "DRS reports $why, but the attach Automation ${result%% *} for $iid succeeded (DRS's run was most" \
+          "likely ended by the restart after its post-launch conversion); the launch passed"
+        echo "$iid"; return 0
+      fi
+      [[ -n "$result" ]] && why+="; attach Automation ${result%% *}: ${result#* }"
+    fi
     die "post-launch action failed on $iid: $why; the instance is left as it is; inspect it, then terminate it" \
       "with: $0 terminate $iid"
   fi
   echo "$iid"
+}
+
+ATTACH_ACTION="FSxN attach LUNs"  # the post-launch action configure-drs.sh registers
+# attach_result <instance> <since>: "<execution id> <status>" of the newest attach Automation (AttachLuns) for the
+# instance started after <since>, once it has finished (or after the wait); nothing when there is none.
+attach_result() {
+  local iid="$1" since="$2" doc ids id status i
+  doc="${DRS_FSXN_ATTACH_DOC:-$(tf_out_opt automation_document)}"
+  doc="${doc:-${FN%-orchestrator}-AttachLuns}"
+  ids="$(aws ssm describe-automation-executions \
+    --filters "Key=DocumentNamePrefix,Values=$doc" "Key=StartTimeAfter,Values=$since" \
+    --query 'reverse(sort_by(AutomationExecutionMetadataList, &ExecutionStartTime))[].AutomationExecutionId' \
+    --output text 2>/dev/null)" || return 0
+  for id in $ids; do
+    [[ "$(aws ssm get-automation-execution --automation-execution-id "$id" \
+      --query 'AutomationExecution.Parameters.InstanceId[0]' --output text 2>/dev/null)" == "$iid" ]] || continue
+    for i in $(seq 1 "${DRS_TEST_ATTACH_POLLS:-60}"); do
+      status="$(aws ssm get-automation-execution --automation-execution-id "$id" \
+        --query 'AutomationExecution.AutomationExecutionStatus' --output text 2>/dev/null)"
+      [[ "$status" =~ ^(Pending|InProgress|Waiting)$ ]] || break
+      sleep 30
+    done
+    echo "$id ${status:-unknown}"; return 0
+  done
 }
 
 case "${1:-}" in
