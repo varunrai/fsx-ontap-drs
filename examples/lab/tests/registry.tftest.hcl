@@ -253,3 +253,31 @@ run "status_page_needs_a_secret_for_the_svm" {
 
   expect_failures = [var.additional_status_ontap]
 }
+
+# #313: an extra file system is named after its key, so adding one never renames (and replaces) another
+run "extra_file_systems_are_named_by_key" {
+  command = plan
+
+  variables {
+    additional_file_systems = { secondary = ["APP03"], aaa = ["APP04"] }
+  }
+
+  assert {
+    condition     = aws_security_group.fsxn["secondary"].name == "drs-fsxn-secondary-fsxn" && aws_security_group.fsxn["aaa"].name == "drs-fsxn-aaa-fsxn"
+    error_message = "each extra file system's security group is named <name_prefix>-<name>, whatever the other names"
+  }
+}
+
+run "an_old_lab_keeps_its_position_names" {
+  command = plan
+
+  variables {
+    additional_file_systems         = { secondary = ["APP03"] }
+    additional_file_system_prefixes = { secondary = "drs-fsxn2" }
+  }
+
+  assert {
+    condition     = aws_security_group.fsxn["secondary"].name == "drs-fsxn2-fsxn"
+    error_message = "additional_file_system_prefixes keeps a lab's old name"
+  }
+}
