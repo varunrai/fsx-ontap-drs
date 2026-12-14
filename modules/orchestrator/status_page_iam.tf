@@ -21,11 +21,21 @@ resource "aws_iam_role_policy_attachment" "status_vpc" {
   count      = var.enable_status_page ? 1 : 0
   role       = aws_iam_role.status[0].name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+  # destroy order: the allow is detached before the policy that denies log group creation is removed
+  depends_on = [aws_iam_role_policy.status]
 }
 
 data "aws_iam_policy_document" "status" {
   count = var.enable_status_page ? 1 : 0
 
+  statement {
+    # Terraform owns the function's log group. The managed VPC policy would let a late log delivery during destroy
+    # create it again, outside Terraform.
+    sid       = "NoLogGroupCreate"
+    effect    = "Deny"
+    actions   = ["logs:CreateLogGroup"]
+    resources = ["*"]
+  }
   statement {
     sid       = "DrsRead"
     actions   = ["drs:DescribeSourceServers", "drs:DescribeRecoveryInstances", "drs:DescribeJobs"]

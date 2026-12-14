@@ -2,7 +2,7 @@
 # Guard: the hosted status page Lambda role must stay read-only.
 # Lints modules/orchestrator/status_page_iam.tf with an embedded python3 tokenizer (stdlib only): comments
 # are stripped outside strings, then every `actions` attribute must be a literal list of plain double-quoted
-# strings. Also checked: action allow/deny lists, the managed-policy attachment, the IAM resource types used,
+# strings. A statement with a literal effect = "Deny" grants nothing, so its actions skip the grant checks. Also checked: action allow/deny lists, the managed-policy attachment, the IAM resource types used,
 # and that no sibling .tf file attaches a policy to the status role. Anything the lint cannot read as a literal
 # (jsonencode, heredocs, file(), non-literal or non-string list elements ...) fails, so it cannot hide an action.
 # Resources (ARNs) are not inspected: Describe-style actions need "*".
@@ -97,6 +97,31 @@ def bad(code, msg):
     rc = 1
     print("FAIL %s: %s" % (code, msg))
 
+def is_deny(toks, k):
+    """True when the block holding toks[k] has, at its own depth, exactly effect = "Deny"."""
+    depth, i = 0, k - 1
+    while i >= 0:
+        if toks[i] == ("P", "}"):
+            depth += 1
+        elif toks[i] == ("P", "{"):
+            if not depth:
+                break
+            depth -= 1
+        i -= 1
+    if i < 0:
+        return False
+    depth, m = 0, i + 1
+    while m < len(toks) and depth >= 0:
+        if toks[m] == ("P", "{"):
+            depth += 1
+        elif toks[m] == ("P", "}"):
+            depth -= 1
+        elif not depth and toks[m:m + 3] == [("I", "effect"), ("P", "="), ("S", "Deny")]:
+            after = toks[m + 3] if m + 3 < len(toks) else None
+            return after == ("P", "}") or (after is not None and after[0] == "I")
+        m += 1
+    return False
+
 def lint(path):
     if not os.path.isfile(path):
         bad("MISSING", "status_page_iam.tf is missing (%s)" % path); return
@@ -125,7 +150,7 @@ def lint(path):
         found_attr = True
         if k + 2 >= len(toks) or toks[k + 2] != ("P", "["):
             bad("NONLITERAL_ACTIONS", "actions is not a literal list"); continue
-        j, want_item, good = k + 3, True, True
+        j, want_item, good, denied = k + 3, True, True, is_deny(toks, k)
         while True:
             if j >= len(toks):
                 bad("LIST_ELEMENT", "unterminated actions list"); good = False; break
@@ -135,7 +160,9 @@ def lint(path):
             if want_item and t == "S":
                 if "${" in v or "%{" in v:
                     bad("INTERP_ACTION", "interpolation in action string %r" % v); good = False
-                actions.append(v); want_item = False
+                if not denied:
+                    actions.append(v)
+                want_item = False
             elif not want_item and (t, v) == ("P", ","):
                 want_item = True
             else:
@@ -310,6 +337,17 @@ doc() { printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    actions
 accept "literal dollar-escape string" 's|sid       = "DrsRead"|sid       = "$${literal}" # "|'
 accept "literal percent-escape string" 's|sid       = "DrsRead"|sid       = "%%{literal}" # "|'
 accept "trailing comments with brackets and quotes" 's|'"$A"',|'"$A"', # see [1] "ec2:RunInstances" // x /* y|'
+# A Deny statement grants nothing; anything but a literal effect = "Deny" in the same block is read as a grant.
+stmt() { # effect-line : a policy document with one mutating action
+  printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    %s\n    actions   = ["logs:CreateLogGroup"]\n    resources = ["*"]\n  }\n}\n' "$1"
+}
+mkdir -p "$T/deny"; cp "$REAL" "$T/deny/status_page_iam.tf"; stmt 'effect    = "Deny"' >> "$T/deny/status_page_iam.tf"
+lint "$T/deny/status_page_iam.tf" >/dev/null && echo "PASS selftest: deny statement accepted" || { echo "FAIL selftest: deny statement rejected"; fail=1; }
+mutant "allow of a mutating action"   MUTATING "$(stmt 'effect    = "Allow"')"
+mutant "effect from a variable"       MUTATING "$(stmt 'effect    = var.effect')"
+mutant "conditional effect"           MUTATING "$(stmt 'effect    = "Deny" == var.x ? "Deny" : "Allow"')"
+mutant "deny only in a nested block"  MUTATING "$(stmt 'condition { effect = "Deny" }')"
+mutant "deny in another statement"    MUTATING "$(printf 'data "aws_iam_policy_document" "y" {\n  statement {\n    effect = "Deny"\n    actions = ["ec2:DescribeInstances"]\n  }\n  statement {\n    actions = ["logs:CreateLogGroup"]\n  }\n}')"
 mutant "action sts:AssumeRole"               STS_ACTION      "" "$(inj '"sts:AssumeRole"')"
 mutant "action ssm:StartAutomationExecution" MUTATING        "" "$(inj '"ssm:StartAutomationExecution"')"
 mutant "action lambda:InvokeFunction"        LAMBDA_INVOKE   "" "$(inj '"lambda:InvokeFunction"')"
