@@ -49,8 +49,9 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   launch action failed.
 - **A source server of another instance with the same short name** ([#318](https://github.com/varunrai/fsx-ontap-drs/issues/318)).
   The host record is found by the short hostname, so `app01.dev` and `app01.prod` share one. A launch whose source
-  server replicates an instance that is neither the record's `instanceId` nor its `previousInstanceId` fails closed
-  before anything changes. A host whose server was rebuilt is registered again with `onboard.sh`. The scripts that
+  server replicates an instance that is not the record's `instanceId`, its `previousInstanceId` or the
+  `sourceInstanceId` a recovery recorded fails closed before anything changes. (DRS keeps replicating the original
+  server after a recovery, so a second recovery launches from an instance two owners back; lab run 12.) A host whose server was rebuilt is registered again with `onboard.sh`. The scripts that
   look up a source server by hostname refuse to pick one of several and narrow them by the instance ID.
 - **Several volumes without an ONTAP consistency group:** a drill does not start ([G-09](validation/evidence.md#g-09)), and `register_source`
   rejects the host. The host-record setting `allowInconsistentSnapshots` turns this off; it makes the clones

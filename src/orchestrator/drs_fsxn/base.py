@@ -65,11 +65,14 @@ class OrchestratorBase:
     @staticmethod
     def _assert_same_server(host, record, hints, source_server_id):
         """#318: the host record is found by the short hostname only, so app01.dev and app01.prod would share one. The
-        source server's EC2 instance must be the record's instance or the one before it (a drill after a recovery
-        launches from the original source server). A source with no instance hint, or a record naming none, is not
-        checked. A host whose server was rebuilt is registered again (onboard.sh), which records its new instance."""
+        source server's EC2 instance must be the record's instance, the one before it, or the source a recovery
+        recorded (sourceInstanceId): DRS keeps replicating the original source server after a recovery, so a second
+        recovery, and every step after its rotation, launches from an instance two owners back (lab run 12). A source
+        with no instance hint, or a record naming none, is not checked. A host whose server was rebuilt is registered
+        again (onboard.sh), which records its new instance."""
         instance = hints.get("awsInstanceID")
-        known = sorted({record.get("instanceId"), record.get("previousInstanceId")} - {None, ""})
+        known = sorted({record.get("instanceId"), record.get("previousInstanceId"),
+                        record.get("sourceInstanceId")} - {None, ""})
         if instance and known and instance not in known:
             raise FailClosed(f"source server {source_server_id} replicates {instance}, but the host record {host} "
                              f"belongs to {known}: another server with the same short name? If {host} was rebuilt as "

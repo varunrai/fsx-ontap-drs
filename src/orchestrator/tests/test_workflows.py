@@ -1254,6 +1254,33 @@ class DrillTests(unittest.TestCase):
         aws.params[HOST_PARAM] = json.dumps(rec)
         self.assertEqual(plan_of(orch.prepare(DR))["mode"], "drill")
 
+    def test_a_second_and_third_recovery_pass_every_step(self):
+        # lab run 12: DRS keeps replicating the original source after a recovery. The second recovery's rotation moved
+        # it out of instanceId/previousInstanceId, and open_network then failed closed and contained the new server.
+        for old_record in (False, True):  # True: the first recovery was recorded before sourceInstanceId existed
+            orch, _, aws = build(drill=False)
+            aws.states[SRC] = "stopped"
+            orch.prepare(DR)
+            orch.open_network(DR)
+            self.assertEqual(rec_of(aws)["sourceInstanceId"], SRC)
+            if old_record:
+                rec = rec_of(aws)
+                rec.pop("sourceInstanceId")
+                aws.params[HOST_PARAM] = json.dumps(rec)
+            prev = DR
+            for n, iid in enumerate(("i-0dddddddddddddddd", "i-0eeeeeeeeeeeeeeee"), start=2):
+                aws.ri[iid] = {**aws.ri[DR], "recoveryInstanceID": iid, "jobID": f"drsjob-{n}"}
+                aws.jobs[f"drsjob-{n}"] = {"initiatedBy": "START_RECOVERY"}
+                aws.ips[iid] = [f"10.0.2.6{n}"]
+                aws.states[iid] = "running"
+                aws.states[prev] = "terminated"  # DRS terminated the earlier recovery instance
+                orch.prepare(iid)
+                orch.open_network(iid)
+                rec = rec_of(aws)
+                self.assertEqual((rec["instanceId"], rec["previousInstanceId"], rec["sourceInstanceId"]),
+                                 (iid, prev, SRC), (old_record, n))
+                prev = iid
+
     def test_a_source_without_an_instance_hint_is_not_checked(self):
         orch, _, aws = build(drill=True)
         aws.sources["s-1"]["sourceProperties"]["identificationHints"].pop("awsInstanceID")
