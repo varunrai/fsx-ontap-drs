@@ -59,18 +59,30 @@ SSM_ONLINE=false
 MPIO=null HOSTNAME_HINT="" SESS=null IQN_ACTUAL=""
 if [[ "$SSM_ONLINE" == true ]]; then
   log "guest facts over SSM"
-  state="$(run_ps "$INSTANCE" "\$f = (Get-WindowsFeature Multipath-IO).Installed
-if (-not \$f -or -not (Get-Command Get-MSDSMSupportedHW -ErrorAction SilentlyContinue)) { 'none'; exit }
-if (Get-MSDSMSupportedHW | ? { \$_.VendorId -eq 'MSFT2005' -and \$_.ProductId -eq 'iSCSIBusType_0x9' }) { 'claimed' } else { 'installed' }" | tr -d '\r\n ' || true)"
+  # #328: one SSM command for all four facts (each read on its own; one that fails is left out, so unknown).
+  # mpio: none / installed / claimed. iqn: #279, always read, also with --iqn: a typed IQN of another server must
+  # fail the preflight. sessions: connections per target address (the design expects 2 to each LIF).
+  guest="$(run_ps "$INSTANCE" '# preflight guest facts
+$o = [ordered]@{}
+try {
+  if (-not (Get-WindowsFeature Multipath-IO).Installed -or -not (Get-Command Get-MSDSMSupportedHW -ErrorAction SilentlyContinue)) { $o.mpio = "none" }
+  elseif (Get-MSDSMSupportedHW | ? { $_.VendorId -eq "MSFT2005" -and $_.ProductId -eq "iSCSIBusType_0x9" }) { $o.mpio = "claimed" }
+  else { $o.mpio = "installed" }
+} catch { }
+try { $o.iqn = [string](Get-InitiatorPort | ? ConnectionType -eq "iSCSI").NodeAddress } catch { }
+$o.hostname = $env:COMPUTERNAME
+try { $o.sessions = @(Get-IscsiConnection -ErrorAction Stop | Group-Object TargetAddress | ForEach-Object { $_.Count }) -join "," } catch { }
+$o | ConvertTo-Json -Compress' | tr -d '\r\n' || true)"
+  jq -e 'type == "object"' <<<"$guest" >/dev/null 2>&1 || guest='{}'
+  state="$(jq -r '.mpio // ""' <<<"$guest")"
   [[ "$state" == "claimed" ]] && MPIO=true || { [[ -n "$state" ]] && MPIO=false; }
-  # #279: always read the host's own IQN, also with --iqn: a typed IQN of another server must fail the preflight.
-  IQN_ACTUAL="$(run_ps "$INSTANCE" "(Get-InitiatorPort | ? ConnectionType -eq 'iSCSI').NodeAddress" \
-    | tr -d '\r\n ' || true)"
+  IQN_ACTUAL="$(jq -r '.iqn // ""' <<<"$guest" | tr -d ' ')"
   [[ -n "$IQN" ]] || IQN="$IQN_ACTUAL"
-  HOSTNAME_HINT="$(run_ps "$INSTANCE" '$env:COMPUTERNAME' | tr -d '\r\n ' || true)"
-  # connections per target address (the design expects 2 to each LIF); unknown when the query fails
-  sess="$(run_ps "$INSTANCE" '@(Get-IscsiConnection -ErrorAction SilentlyContinue | Group-Object TargetAddress | ForEach-Object { $_.Count }) -join ","' | tr -d '\r\n ' || true)"
-  if [[ "$sess" =~ ^[0-9]+(,[0-9]+)*$ ]]; then SESS="[$sess]"; elif [[ -z "$sess" ]]; then SESS="[]"; fi
+  HOSTNAME_HINT="$(jq -r '.hostname // ""' <<<"$guest" | tr -d ' ')"
+  if jq -e 'has("sessions")' <<<"$guest" >/dev/null; then
+    sess="$(jq -r '.sessions' <<<"$guest" | tr -d ' ')"
+    if [[ "$sess" =~ ^[0-9]+(,[0-9]+)*$ ]]; then SESS="[$sess]"; elif [[ -z "$sess" ]]; then SESS="[]"; fi
+  fi
 fi
 
 DRS=""
@@ -113,10 +125,14 @@ if [[ -n "${FN:-}" && -n "$IQN" ]]; then
     if [[ "$SSM_ONLINE" == true ]]; then
       ips="$(jq -r '(.lifIps // [])[]' <<<"$resp")"
       if [[ -n "$ips" ]]; then
-        LIFS="$(for ip in $ips; do
-          r="$(run_ps "$INSTANCE" "(Test-NetConnection $ip -Port 3260 -WarningAction SilentlyContinue).TcpTestSucceeded" | tr -d '\r\n ' || true)"
-          [[ "${r,,}" == "true" ]] && echo true || echo false
-        done | jq -s -c .)"
+        # #328: one SSM command tests every LIF; the answer lists them in order (an unreadable one is false).
+        list="$(printf "'%s'," $ips)"
+        r="$(run_ps "$INSTANCE" "# preflight LIF reachability
+ConvertTo-Json -Compress -InputObject @(@(${list%,}) | ForEach-Object { [bool](Test-NetConnection \$_ -Port 3260 -WarningAction SilentlyContinue).TcpTestSucceeded })" \
+          | tr -d '\r\n' || true)"
+        n="$(wc -w <<<"$ips")"
+        LIFS="$(jq -c --argjson n "$n" 'if type == "array" and length == $n then map(. == true) else error end' \
+          <<<"$r" 2>/dev/null || jq -cn --argjson n "$n" '[range($n) | false]')"
       fi
     fi
   fi

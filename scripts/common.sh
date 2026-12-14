@@ -17,8 +17,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
 
 # tf_out <name> / tf_out_json <name>: a Terraform output of TF_DIR (raw text / JSON); fail when it does not exist.
-tf_out() { terraform -chdir="$TF_DIR" output -raw "$1"; }
-tf_out_json() { terraform -chdir="$TF_DIR" output -json "$1"; }
+# #328: every output is read once, here in the sourcing shell, so the command substitutions that call tf_out
+# (subshells) all see it; a name it lacks falls back to its own terraform output call. tf_out_reload after a change.
+_TF_OUTPUTS=""
+tf_out_reload() {
+  _TF_OUTPUTS="$( { [[ -d "$TF_DIR" ]] && terraform -chdir="$TF_DIR" output -json 2>/dev/null; } || true)"
+  jq -e 'type == "object"' <<<"$_TF_OUTPUTS" >/dev/null 2>&1 || _TF_OUTPUTS=""
+}
+tf_out() {
+  local v
+  if [[ -n "$_TF_OUTPUTS" ]] && v="$(jq -er --arg n "$1" '.[$n].value
+      | if type == "string" or type == "number" or type == "boolean" then tostring else error("not a primitive") end' \
+      <<<"$_TF_OUTPUTS" 2>/dev/null)"; then
+    printf '%s' "$v"; return 0
+  fi
+  terraform -chdir="$TF_DIR" output -raw "$1"
+}
+tf_out_json() {
+  local v
+  if [[ -n "$_TF_OUTPUTS" ]] && v="$(jq -ec --arg n "$1" '.[$n] | select(. != null) | .value' <<<"$_TF_OUTPUTS" 2>/dev/null)"; then
+    printf '%s\n' "$v"; return 0
+  fi
+  terraform -chdir="$TF_DIR" output -json "$1"
+}
+tf_out_reload
 # tf_out_opt <name>: the output, or nothing. Terraform outputs are used only when the directory has state;
 # existing-server users may have none.
 tf_out_opt() { [[ -d "$TF_DIR" ]] && tf_out "$1" 2>/dev/null || true; }
