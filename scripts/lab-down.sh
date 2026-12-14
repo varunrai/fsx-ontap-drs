@@ -697,9 +697,9 @@ else
       ctgt="${CG_TGT[$cgn]:-$FN|}"
       [[ "${ctgt%%|*}" == "$cfn" ]] || continue
       cleanup_req="$(jq -cn --arg cg "$cgn" '{action:"lab_cleanup",consistencyGroup:$cg}')"
-      ARC=0; AERR="$(invoke_target "$ctgt" "$cleanup_req" 2>&1 >/dev/null | tr '\n' ' ')" || true
-      # invoke_lambda dies with ERROR: on failure; success leaves only log noise
-      if grep -q 'ERROR:' <<<"$AERR"; then ARC=1; fi
+      # invoke_target exits non-zero when the call or the Lambda failed (its stderr says why)
+      ARC=0; AERR="$(invoke_target "$ctgt" "$cleanup_req" 2>&1 >/dev/null)" || ARC=$?
+      AERR="$(tr '\n' ' ' <<<"$AERR")"
       step_result "c) lab_cleanup" c "lab_cleanup for $cgn on $(target_label "$ctgt") ($CLEANUP_WHY)" || true
     done
   done
@@ -709,11 +709,9 @@ fi
 #     block the SVM delete in terraform destroy. Only volumes with that name prefix on the lab's own file systems.
 # rt_vols: describe the lab file systems; RT_LIVE = scratch volumes not yet deleting, RT_ALL = every scratch volume
 rt_vols() {
-  aws_try aws fsx describe-volumes --filters "Name=file-system-id,Values=$(paste -sd, <<<"$FSX_IDS")" --output json
-  [[ $ARC -eq 0 ]] || return 1
-  RT_ALL="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | .VolumeId' <<<"$AOUT")"
-  RT_LIVE="$(jq -r '.Volumes[] | select(.Name | startswith("drsfsxn_rt_")) | select(.Lifecycle != "DELETING")
-    | .VolumeId' <<<"$AOUT")"
+  lab_volumes || return 1   # LAB_VOLS rows: id, name, file system, lifecycle, SVM root
+  RT_ALL="$(awk -F'\t' 'index($2, "drsfsxn_rt_") == 1 { print $1 }' <<<"$LAB_VOLS")"
+  RT_LIVE="$(awk -F'\t' 'index($2, "drsfsxn_rt_") == 1 && $4 != "DELETING" { print $1 }' <<<"$LAB_VOLS")"
 }
 if [[ -z "$FSX_IDS" ]] || ! $CAN_AWS; then
   skipped "c2) scratch volumes: no lab file system known"
@@ -910,6 +908,23 @@ drs_region_empty() {
   return 0
 }
 
+# purge_orphans <step> <label> <noun> <id regex> <delete op> <id flag> <none-left message> <describe op and args...>:
+# the orphan purges of steps h and i. Lists the ids (aws ec2 <describe...> --output text) and deletes each one that
+# matches <id regex>, one aws ec2 <delete op> <id flag> <id> call per id.
+purge_orphans() {
+  local step="$1" label="$2" noun="$3" re="$4" op="$5" flag="$6" none="$7" id n=0
+  shift 7
+  aws_try aws ec2 "$@" --output text
+  if [[ $ARC -ne 0 ]]; then step_result "$label: $1" "$step" "" || true; return 0; fi
+  for id in ${AOUT//None/}; do
+    [[ "$id" =~ $re ]] || continue
+    n=$((n + 1))
+    aws_try aws ec2 "$op" "$flag" "$id"
+    step_result "$step) purge $op $id" "$step" "purged orphan $noun $id" || true
+  done
+  [[ $n -gt 0 ]] || skipped "$label: $none"
+}
+
 # h) DRS snapshots: exactly the ids collected for the lab source server, plus orphans only on request
 if ! $CAN_AWS; then
   skipped "h) snapshots: no region"
@@ -921,21 +936,9 @@ else
     step_result "h) delete-snapshot $sn" h "deleted snapshot $sn" || true
   done
   if $PURGE && drs_region_empty "h) purge" h; then
-    aws_try aws ec2 describe-snapshots --owner-ids self \
-      --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" \
-      --query 'Snapshots[].SnapshotId' --output text
-    if [[ $ARC -ne 0 ]]; then
-      step_result "h) purge: describe-snapshots" h "" || true
-    else
-      orphans=0
-      for sn in ${AOUT//None/}; do
-        [[ "$sn" =~ ^snap-[0-9a-f]+$ ]] || continue
-        orphans=$((orphans + 1))
-        aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
-        step_result "h) purge delete-snapshot $sn" h "purged orphan snapshot $sn" || true
-      done
-      [[ $orphans -gt 0 ]] || skipped "h) purge: no DRS-tagged snapshots in $REGION"
-    fi
+    purge_orphans h "h) purge" snapshot '^snap-[0-9a-f]+$' delete-snapshot --snapshot-id \
+      "no DRS-tagged snapshots in $REGION" describe-snapshots --owner-ids self \
+      --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" --query 'Snapshots[].SnapshotId'
   fi
 fi
 
@@ -944,21 +947,10 @@ if $PURGE_VOL; then
   if ! $CAN_AWS; then
     failed "i) --purge-orphan-volumes needs a region (pass --region <region> or set AWS_REGION)" i
   elif drs_region_empty "i) volume purge" i; then
-    aws_try aws ec2 describe-volumes \
+    purge_orphans i "i) volume purge" volume '^vol-[0-9a-f]+$' delete-volume --volume-id \
+      "no unattached DRS-tagged volumes in $REGION" describe-volumes \
       --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" "Name=status,Values=available" \
-      --query 'Volumes[].VolumeId' --output text
-    if [[ $ARC -ne 0 ]]; then
-      step_result "i) volume purge: describe-volumes" i "" || true
-    else
-      orphans=0
-      for vol in ${AOUT//None/}; do
-        [[ "$vol" =~ ^vol-[0-9a-f]+$ ]] || continue
-        orphans=$((orphans + 1))
-        aws_try aws ec2 delete-volume --volume-id "$vol"
-        step_result "i) purge delete-volume $vol" i "purged orphan volume $vol" || true
-      done
-      [[ $orphans -gt 0 ]] || skipped "i) volume purge: no unattached DRS-tagged volumes in $REGION"
-    fi
+      --query 'Volumes[].VolumeId' 
   fi
 fi
 

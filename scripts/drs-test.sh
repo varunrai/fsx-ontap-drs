@@ -12,7 +12,8 @@
 #   drs-test.sh --backend NAME <command>   the file system (registry name, #125) for inspect and settings; also
 #                                          DRS_FSXN_BACKEND. Needed when the deployment serves several file systems.
 if [[ "${1:-}" == --backend ]]; then
-  [[ "${2:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+  . "$(dirname "$0")/names.sh"
+  valid_backend_name "${2:-}" \
     || { echo "$(basename "$0"): invalid --backend '${2:-}' (a registry name)" >&2; exit 2; }
   export DRS_FSXN_BACKEND="$2"; shift 2
 fi

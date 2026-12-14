@@ -22,10 +22,8 @@ LC="$(tr '[:upper:]' '[:lower:]' <<<"$HOST")" NM="$(tr '[:upper:]-' '[:lower:]_'
 IQN="iqn.1991-05.com.microsoft:$LC"
 TARGETS="$(tf_out_json iscsi_ips | jq -r 'join(",")')"
 # The source's file system (#125): its registry name for lab_setup, and its iSCSI endpoints.
-HB="$(host_backend "$HOST")"
+use_host_backend "$HOST"   # FN, BACKEND and HB (common.sh)
 if [[ -n "$HB" ]]; then
-  FN="$(jq -r '.function' <<<"$HB")"
-  BACKEND="$(jq -r '.backend // empty' <<<"$HB")"
   TARGETS="$(jq -r '.iscsi_ips | join(",")' <<<"$HB")"
   log "$HOST is on file system $(jq -r '.fsx_file_system_id' <<<"$HB") (backend ${BACKEND:-none}, orchestrator $FN)"
 fi

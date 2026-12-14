@@ -14,6 +14,7 @@ export AWS_PAGER=""
 export AWS_DEFAULT_OUTPUT=json
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/names.sh"   # valid_backend_name, host_key
 TF_DIR="${TF_DIR:-$SCRIPT_DIR/../examples/lab}"
 
 # tf_out <name> / tf_out_json <name>: a Terraform output of TF_DIR (raw text / JSON); fail when it does not exist.
@@ -63,7 +64,6 @@ BACKEND="${DRS_FSXN_BACKEND:-}"
 
 # host_key <hostname>: the normalised upper-case short name the Lambda stores host records under
 # (SSM <prefix>/host/<key>).
-host_key() { local h="${1%%.*}"; printf '%s' "${h^^}"; }
 
 # host_backend <hostname>: the lab's view of the host's file system, as a JSON object (Terraform output
 # host_backends: backend = its registry name, function = the one orchestrator Lambda, param_prefix,
@@ -77,17 +77,17 @@ host_backend() {
 
 # When the caller names a lab host (DRS_FSXN_HOST) and did not pin the function or the backend itself, use the
 # host's file system (host_backends): its registry name, and the orchestrator Lambda.
-if [[ -n "${DRS_FSXN_HOST:-}" ]]; then
-  _hb="$(host_backend "$DRS_FSXN_HOST")"
-  if [[ -n "$_hb" ]]; then
-    [[ -n "${DRS_FSXN_FN:-}" ]] || FN="$(jq -r '.function' <<<"$_hb")"
-    [[ -n "$BACKEND" ]] || BACKEND="$(jq -r '.backend // empty' <<<"$_hb")"
-  fi
-  unset _hb
-fi
+# use_host_backend <hostname>: HB = the host's host_backends entry (empty without one); FN and BACKEND from it unless
+# DRS_FSXN_FN or a backend already chose them. lab-bootstrap.sh calls it for the host it prepares.
+use_host_backend() {
+  HB="$(host_backend "$1")"
+  [[ -n "$HB" ]] || return 0
+  [[ -n "${DRS_FSXN_FN:-}" ]] || FN="$(jq -r '.function' <<<"$HB")"
+  [[ -n "$BACKEND" ]] || BACKEND="$(jq -r '.backend // empty' <<<"$HB")"
+}
+HB=""
+if [[ -n "${DRS_FSXN_HOST:-}" ]]; then use_host_backend "$DRS_FSXN_HOST"; fi
 
-# valid_backend_name <name>: a backend registry name (^[a-z0-9][a-z0-9_-]{0,31}$, as the module and Lambda check).
-valid_backend_name() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
 
 # resolve_backend: choose the file system this run works on from the backend registry $DEPLOY_PREFIX/backends and
 # set BACKEND, PREFIX (its host records) and FSX_ID; die when it cannot be told. Call it before FSX_ID gets a

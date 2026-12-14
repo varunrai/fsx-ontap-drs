@@ -527,6 +527,8 @@ def main(argv):
                      "backends": {b: one([n for n in mine if where.get(n, "default") == b], b) for b in names}}
             else:
                 r = {"instanceId": p["instanceId"], **one(mine)}
+        elif act == "lab_cleanup" and st.get("lab_cleanup_error"):  # #328: lab-down step c judges by exit status
+            r, failing = {"errorMessage": st["lab_cleanup_error"], "errorType": "OntapError"}, ["lab_cleanup"]
         elif act == "lab_cleanup":
             r = {"deleted": p["consistencyGroup"]}
         else:
