@@ -495,12 +495,8 @@ def _hostname(ss):
 
 
 def iso_duration_seconds(text):
-    """'P1DT2H3M4.5S' -> seconds (DRS lagDuration)."""
-    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?", text or "")
-    if not m:
-        return None
-    d, h, mi, s = m.groups()
-    return int(d or 0) * 86400 + int(h or 0) * 3600 + int(mi or 0) * 60 + float(s or 0)
+    """'P1DT2H3M4.5S' -> seconds (DRS lagDuration); the one parser lives in readiness.py (#328)."""
+    return readiness_mod.duration_seconds(text)
 
 
 def parse_drill_comment(comment):
@@ -574,13 +570,8 @@ def _iso(value):
         return None
     if isinstance(value, (int, float)):
         return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat()
-    try:
-        parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return value
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc).isoformat()
+    parsed = readiness_mod.parse_time(str(value))  # the one ISO parser lives in readiness.py (#328)
+    return value if parsed is None else parsed.astimezone(dt.timezone.utc).isoformat()
 
 
 def _network(groups, sg_ids):

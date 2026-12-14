@@ -57,7 +57,8 @@ def parse_progress(text):
     return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
 
 
-def _time(value):
+def parse_time(value):
+    """ISO-8601 text (any offset; none means UTC) -> aware datetime, or None. Shared with collector.py (#328)."""
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -67,12 +68,16 @@ def _time(value):
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
-def _seconds(duration):
+def duration_seconds(duration):
+    """ISO-8601 duration such as DRS lagDuration ('P1DT2H3M4.5S') -> seconds, or None. Shared with collector.py."""
     m = _DUR.match(duration or "")
     if not m or not any(m.groups()):
         return None
     d, h, mi, s = m.groups()
     return int(d or 0) * 86400 + int(h or 0) * 3600 + int(mi or 0) * 60 + float(s or 0)
+
+
+_time, _seconds = parse_time, duration_seconds  # the names used in this module
 
 
 def _age(seconds):
