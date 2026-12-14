@@ -10,7 +10,9 @@ locals {
   extra_fs_names = sort(keys(var.additional_file_systems))
   file_systems = merge(
     { primary = { prefix = var.name_prefix, hosts = [for h in concat([var.source_hostname], var.additional_source_hostnames) : upper(h)] } },
-    { for i, k in local.extra_fs_names : k => { prefix = "${var.name_prefix}${i + 2}", hosts = [for h in var.additional_file_systems[k] : upper(h)] } },
+    # #313: named after the key, so adding a file system never renames another (a renamed security group replaces its
+    # FSx file system); additional_file_system_prefixes keeps the old position-based names of a lab deployed earlier
+    { for k in local.extra_fs_names : k => { prefix = lookup(var.additional_file_system_prefixes, k, "${var.name_prefix}-${k}"), hosts = [for h in var.additional_file_systems[k] : upper(h)] } },
   )
   # One entry per SVM, which is one entry in the orchestrator's backend registry: each file system's own SVM (same key
   # as the file system, ONTAP name svm_drs) and each additional_svms entry (#238: a second SVM svm_<name> on the
