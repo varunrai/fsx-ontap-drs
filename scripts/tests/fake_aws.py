@@ -273,6 +273,8 @@ def main(argv):
         ris = st.get("recovery_instances", [])
         if q == "length(items)":
             out(str(len(ris)))
+        elif q and "ec2InstanceID" in q:  # lab run 12: drs-test.sh asks for a live instance of a real recovery
+            out(st.get("live_recovery", ""))
         elif q and "isDrill" in q:  # #321: drs-test.sh terminate asks whether it is a drill; "ri_drill": false = recovery
             out(f"{'True' if st.get('ri_drill', True) else 'False'}\ts-0bbbbbbbbbbbbbbbb")
         elif opt(a, "--output") == "json":

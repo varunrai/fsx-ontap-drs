@@ -532,6 +532,9 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(res["state"], "failed-over")
         for cid in ("replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"):
             self.assertEqual(check(res, cid)["status"], "na", cid)
+        # lab run 12: a drill would make DRS terminate the recovery instance; the check says so instead of asking
+        self.assertIn("no drill until failback", check(res, "lastDrill")["text"])
+        self.assertEqual(check(res, "lastDrill")["fix"], "")  # no "start a drill" fix offered
         self.assertEqual(check(res, "tag")["status"], "pass")
         self.assertEqual(check(res, "record")["status"], "pass")
 

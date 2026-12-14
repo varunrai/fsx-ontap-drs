@@ -558,7 +558,12 @@ def evaluate(inp, cfg, now):
                       f"{_age((now - upd).total_seconds()) if upd else '?'} ago")
     checks = []
     for cid in CHECK_IDS:
-        if failed_over and cid in _NA_FAILED_OVER:
+        if failed_over and cid == "lastDrill":
+            # lab run 12: DRS keeps one launched instance per source server, so a drill would terminate the
+            # recovery instance that runs production now
+            checks.append(_c(cid, "na", "host is failed over: no drill until failback (DRS would terminate the "
+                                        "recovery instance when it launches the drill)"))
+        elif failed_over and cid in _NA_FAILED_OVER:
             checks.append(_c(cid, "na", "host is failed over"))
         elif step is not None and _STEP[cid] > step:
             checks.append(_c(cid, "pending", "waiting for onboarding"))

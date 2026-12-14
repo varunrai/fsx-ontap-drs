@@ -45,6 +45,20 @@ start_launch() {
   runs_query+='.{action:action.name,status:status,failure:failureReason}'
   sid="$(source_server_id "$HOST" "$SRC")" || die "no single DRS source server for $HOST (see above)"
   [[ -n "$sid" ]] || die "no DRS source server for $HOST"
+  # DRS keeps one launched instance per source server: starting a drill or a recovery terminates the instance it
+  # launched before. After a real recovery that instance runs production (lab run 12: a drill started after a recovery
+  # made DRS terminate the recovered server). Fail back first; a second recovery replaces the first only on request.
+  local prod_ri
+  prod_ri="$(aws drs describe-recovery-instances --filters "sourceServerIDs=$sid" --query \
+    'items[?isDrill==`false` && ec2InstanceState!=`TERMINATED` && ec2InstanceState!=`NOT_FOUND`].ec2InstanceID' \
+    --output text)" || die "could not check $sid for an instance of a real recovery; nothing was started"
+  if [[ -n "$prod_ri" && "$prod_ri" != "None" ]]; then
+    [[ "$1" == --is-drill ]] && die "$HOST was recovered: $prod_ri runs production now, and DRS would terminate it" \
+      "when it launches the drill. Fail back first; nothing was started"
+    [[ "${CONFIRM_REPLACE:-}" == "yes" ]] || die "$HOST was recovered: $prod_ri runs production now, and DRS" \
+      "terminates it when it launches another recovery. Set CONFIRM_REPLACE=yes to replace it; nothing was started"
+    log "CONFIRM_REPLACE=yes: DRS will terminate $prod_ri (the earlier recovery) when it launches this one"
+  fi
   job="$(aws drs start-recovery $1 --source-servers "sourceServerID=$sid" --query job.jobID --output text)"
   filter="{\"jobIDs\":[\"$job\"]}"
   log "job $job started ($1)"

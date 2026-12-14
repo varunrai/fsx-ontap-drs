@@ -127,6 +127,10 @@ Watch it with the [status page](./status-page.md). The tests that were run, and 
 
 ### Failback
 
+Do not start a drill of a recovered host before failback: DRS keeps one launched instance per source server and
+terminates the recovery instance, which runs production, when it launches the drill (lab run 12). `drs-test.sh drill`
+refuses, and `drs-test.sh recovery` asks for `CONFIRM_REPLACE=yes` before a second recovery replaces the first.
+
 LUNs never move, so failback is a recovery in the other direction:
 
 1. Reverse the replication: `aws drs reverse-replication --recovery-instance-id <AZ-B instance>`.
