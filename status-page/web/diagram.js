@@ -15,6 +15,7 @@ window.Diagram = (h) => {
     return mine.length ? mine : all.slice(0, 1);
   };
   const PANELS = [{ x: 20, w: 470 }, { x: 510, w: 470 }];
+  const sameSvm = (v, host) => !v.svm || !host.svm || v.svm === host.svm;  // an older payload names no SVM
 
   function renderStage(d, host) {
     if (!host) { setHtml($("#stage-head"), ""); $("#arch").innerHTML = ""; ui.sig = ""; return; }
@@ -50,8 +51,8 @@ window.Diagram = (h) => {
   function hostVolumes(d, host) {
     const names = new Set(host.volumes);
     host.instances.forEach((i) => (i.luns || []).forEach((l) => l.volume && names.add(l.volume)));
-    const ids = fsIdsOf(host, d);  // same volume name on another file system is another volume
-    return (d.volumes || []).filter((v) => ids.includes(volFs(v, d)) && (names.has(v.name) || (v.kind === "clone" && v.host === host.hostname)));
+    const ids = fsIdsOf(host, d);  // same volume name on another file system or SVM is another volume
+    return (d.volumes || []).filter((v) => ids.includes(volFs(v, d)) && sameSvm(v, host) && (names.has(v.name) || (v.kind === "clone" && v.host === host.hostname)));
   }
 
   function diagram(d, host, vols) {
@@ -88,7 +89,7 @@ window.Diagram = (h) => {
       const boxVols = vols.filter((v) => volFs(v, d) === fsxn.id);
       const otherVols = (d.volumes || []).filter((v) => volFs(v, d) === fsxn.id && !boxVols.includes(v)).length;
       out.push(`<g data-k="${bk ? `fsx-${bk}` : "fsx"}"><rect class="fsx" x="${FSX.x}" y="${FY}" width="${FSX.w}" height="${FSX.h}" rx="14"/><svg x="${FSX.x + 14}" y="${FY + 16}" width="66" height="45" viewBox="8 22 64 44" aria-hidden="true">${MONO_FSX}</svg>
-        <text x="${FSX.x + 16}" y="${FY - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc(fsxn.svm || "")}</text></g>`);
+        <text x="${FSX.x + 16}" y="${FY - 8}" font-size="11" class="t-dim">FSx for NetApp ONTAP · ${esc(fsxn.deployment || "MULTI_AZ")} · ${esc(fsxn.id || "")} · SVM ${esc((fsxn.svms || []).map((s) => s.name).join(", ") || fsxn.svm || "")}</text></g>`);
       const nodes = fsxn.nodes?.length ? fsxn.nodes : [{ name: "node-01", az: azs[0] }, { name: "node-02", az: azs[1] }];
       const lifs = fsxn.lifs || [];
       nodes.slice(0, 2).forEach((n, k) => {
@@ -270,7 +271,7 @@ window.Diagram = (h) => {
     const host = (d.hosts || []).find((h) => h.instances.includes(inst));
     if (!host) return [];
     const names = new Set(host.volumes || []), fsIds = fsIdsOf(host, d);  // the host record lists its volumes (a prod volume has no owner field)
-    return (d.volumes || []).filter((v) => v.kind === "prod" && names.has(v.name) && (!v.fsId || fsIds.includes(v.fsId)))
+    return (d.volumes || []).filter((v) => v.kind === "prod" && names.has(v.name) && (!v.fsId || fsIds.includes(v.fsId)) && sameSvm(v, host))
       .flatMap((v) => (v.luns || []).map((l) => ({ letter: l.letter, label: l.label, lun: l.lun, volume: v.name })));
   }
   const driveModel = (d, inst) => Drives.model(inst, expectedDrives(d, inst), d.volumes, Date.now(), ui.drv.mode);

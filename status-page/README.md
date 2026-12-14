@@ -41,7 +41,7 @@ python3 server.py ... --dump    # print one status JSON and exit (troubleshootin
 python3 server.py --redact      # live, with the hosted page's masking applied (local preview)
 ```
 
-URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding|fleet|fleetmany`, `&fs=<file system id>[,<id>...]` (file-system filter), `&tour` (auto-cycle),
+URL options: `?demo=1`, `&scenario=steady|drill|failover|failback|incident|onboarding|fleet|fleetmany|svms|svmsdown`, `&fs=<file system id>[,<id>...]` (file-system filter), `&tour` (auto-cycle),
 `&host=APP01`, and `#readiness` to open the Onboarding & readiness tab.
 
 Opening `web/index.html` directly (or from any static host) also works with `?demo=1`.
@@ -57,6 +57,8 @@ Opening `web/index.html` directly (or from any static host) also works with `?de
 | ⑥ Onboarding and drift | Readiness tab: SQL02 is onboarded live (`onboard.sh` steps 1-4, then the initial sync with its progress bar and ETA), FILE01 has drifted (launch template with a non-isolated SG, drill overdue at 41 days) with the fix commands; SQL02 ends as `untested` (never drilled), APP01 and SQL01 are ready |
 | ⑦ Several file systems | Three file systems: one shared (APP01, SQL01), one nearly full (FILE01, drifting), one with a host still syncing (WEB01). SQL01 keeps its tempdb on the second file system, so it shows a second FSxN box, a second storage panel and a ghost row ("spans 2 FS") |
 | ⑧ Many file systems | The fleet of ⑦ plus eleven file systems without hosts (one unreachable, one critical, one at 92 %): the file-system filter: heat strip, multi-select list, Problems quick filter and search |
+| ⑨ Two SVMs on one file system | `svm_dr` (APP01, FILE01) and `svm_sql` (SQL01), each with its own iSCSI LIF on both nodes and its own orchestrator deployment. APP01 has two drills, one past its clone TTL; SQL01's drill is older than one of its volumes; `svm_sql` also has a volume called `app01_data` that no host owns |
+| ⑩ Two SVMs, node/AZ down | The same with node 02 down: each SVM's LIF on it is unreachable and every host runs on its node 01 LIF |
 
 ## Live data sources (all read-only)
 
