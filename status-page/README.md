@@ -120,9 +120,11 @@ python3 -m unittest discover -s tests      # collector: topology, MPIO, clones, 
 
 ## Schema (`GET /api/status`)
 
-`fsxn` is an alias of the first entry of `fileSystems`; `fileSystems`, `volumes[].fsId`, `hosts[].key` and `hosts[].fsIds`
-are new and the rest is unchanged, so a single-file-system deployment gets the same data plus those fields. Several
-file systems, backend discovery and the hosted requirements are described in [../docs/status-page.md](../docs/status-page.md#several-file-systems).
+`fsxn` is an alias of the first entry of `fileSystems`. `fileSystems` has one entry per FSx file system: backends that
+read the same FSx id (one per SVM) are merged into it, its SVMs are listed in `svms`, and capacity and metrics are
+counted once. Every LIF, volume and host names its `svm`; volumes and hosts also name their file system (`fsId`,
+`fsIds`), and hosts have a `key`. Several file systems, backend discovery and the hosted requirements are described in
+[../docs/status-page.md](../docs/status-page.md#several-file-systems).
 
 One orchestrator that serves several file systems (#125: the lab, or `file_systems` in the module) needs no flags: the
 local server reads the Terraform output `backends` and shows each file system, sending its registry name as `backend`
@@ -130,15 +132,16 @@ with every ONTAP read. A `--backend` entry takes the same name as `registry=<nam
 
 ```text
 { generatedAt, source: "live"|"demo", region, errors[],
-  fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown } ],   // one per orchestrator deployment
-  fsxn: { id, name, svm, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
-          lifs[{ip, name, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
+  fileSystems[ fsxn + { backend, health: ok|warn|crit|unknown,     // one per FSx file system
+                        svms[{name, backend, readFailed}] } ],      // one per orchestrator deployment reading it
+  fsxn: { id, name, deployment, lifecycle, azs[2], nodes[{name, az, state, takeover}],
+          lifs[{ip, name, svm, homeNode, node, az, state, home}], capacity{totalGiB, usedGiB, poolUsedGiB|null},  // SSD tier provisioned and used; capacity pool used (no provisioned size)
           throughputCapMBps, metrics{throughput[], iops[], latency[], ssdUsed[], poolUsed[]} },  // ssdUsed / poolUsed: two hours of each tier in GiB
-  volumes[{ fsId, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
+  volumes[{ fsId, svm, name, kind: prod|clone, parent, sizeGiB, usedGiB, tier{ssdGiB, poolGiB, policy}|null, iops, latencyMs, throughputMBps,
             qos, owner, host, createdAt, expiresAt,
             luns[{lun, name, serial, sizeGiB, usedGiB, igroups[], letter, label, fsSizeGiB, fsUsedGiB}] }],
   readiness{ counts{ ready|warn|drift|onboarding|syncing|drilling|untested|failed|failed-over: n } },
-  hosts[{ key: "<backend>/<hostname>", fsIds[], hostname, iqn, state, health: ok|warn|crit, alerts[{level, text, kind, ref, since?, target{view, focus}}], consistencyGroup,
+  hosts[{ key: "<backend>/<hostname>", fsIds[], svm, hostname, iqn, state, health: ok|warn|crit, alerts[{level, text, kind, ref, since?, target{view, focus}}], consistencyGroup,
           productionInstanceId, volumes[], driveLetters{label: letter},
           replication{ sourceServerId, state, lagSeconds, lastSnapshot, direction, stagingAz, replicatingInstanceId },
           instances[{ role: source|drill|recovery, instanceId, name, state, az, ips[], iqn,

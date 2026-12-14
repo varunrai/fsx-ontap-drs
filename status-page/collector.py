@@ -664,7 +664,7 @@ def _fsxn_view(raw, cfg):
         home, cur = (loc.get("home_node") or {}).get("name"), (loc.get("node") or {}).get("name")
         lifs.append({"ip": (l.get("ip") or {}).get("address"), "name": l.get("name"), "homeNode": home,
                      "node": cur, "az": node_az.get(home), "state": l.get("state", "unknown"),
-                     "home": home == cur})
+                     "home": home == cur, "svm": cfg.get("svm")})
     lifs.sort(key=lambda l: (l["homeNode"] or "", l["ip"] or ""))
     # A node is down when all its home LIFs are down (seen in T-18b: each node's LIF went down during
     # its upgrade); observed on a real failover (#130): a LIF never moves to the partner, it goes down on its home node.
@@ -683,7 +683,7 @@ def _fsxn_view(raw, cfg):
         space = v.get("space") or {}
         perf, cap = space.get("performance_tier_footprint"), space.get("capacity_tier_footprint")
         volumes.append({
-            "name": v["name"], "kind": "clone" if is_clone else "prod",
+            "name": v["name"], "svm": cfg.get("svm"), "kind": "clone" if is_clone else "prod",
             # where the volume's data lives: None when ONTAP did not report footprints (never a made-up zero)
             "tier": None if perf is None and cap is None else {
                 "ssdGiB": _gib(perf or 0), "poolGiB": _gib(cap or 0), "policy": (v.get("tiering") or {}).get("policy")},
@@ -910,7 +910,8 @@ def _host_entry(rec, sh):
     health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
 
     return {
-        "hostname": host, "iqn": rec.get("iqn"), "state": state, "health": health, "alerts": alerts,
+        "hostname": host, "svm": sh.cfg.get("svm"), "iqn": rec.get("iqn"), "state": state, "health": health,
+        "alerts": alerts,
         "consistencyGroup": rec.get("consistencyGroup"), "productionInstanceId": prod_id,
         # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
         "volumes": host_vols,
@@ -1059,24 +1060,59 @@ def _post_launch_instance(event):
     return m[1] if m else None
 
 
-def build_fleet(parts, now=None):
-    """Merge per-backend statuses [(backend, status)] into one status with `fileSystems`.
+def _merge_file_system(group):
+    """One file system box from the [(backend, status)] that read the same FSx id: one backend per SVM, in
+    configured order. Capacity and metrics belong to the file system, so they are taken once."""
+    read = [s for _, s in group if not s.get("readFailed")]
+    views = [s.get("fsxn") or {} for _, s in group]
+    base = (read[0] if read else group[0][1]).get("fsxn") or {}
+    fsxn = {k: v for k, v in base.items() if k != "svm"}
+    fsxn["backend"] = _backend_name(group[0][0])
+    fsxn["svms"] = [{"name": (s.get("fsxn") or {}).get("svm"), "backend": _backend_name(b),
+                     "readFailed": bool(s.get("readFailed"))} for b, s in group]
+    nodes = {}
+    for view in views:
+        for n in view.get("nodes") or []:
+            seen = nodes.setdefault(n.get("name"), dict(n))
+            if n.get("state") != "down":  # down only when every SVM's LIFs on it say so
+                seen["state"] = n.get("state")
+            seen["takeover"] = seen.get("takeover") or n.get("takeover")
+    fsxn["nodes"] = [nodes[k] for k in sorted(nodes, key=str)]
+    fsxn["lifs"] = [lif for view in views for lif in view.get("lifs") or []]
+    # CloudWatch figures are the file system's: from the first backend that got them. Without them `usedGiB` is the
+    # sum of one SVM's volumes, so the SVMs are added up.
+    measured = next((s["fsxn"] for s in read if ((s.get("fsxn") or {}).get("metrics") or {}).get("ssdUsed")), None)
+    if measured:
+        fsxn["capacity"], fsxn["metrics"] = measured.get("capacity"), measured["metrics"]
+    elif fsxn.get("capacity"):
+        used = sum(((s.get("fsxn") or {}).get("capacity") or {}).get("usedGiB") or 0 for s in read)
+        fsxn["capacity"] = {**fsxn["capacity"], "usedGiB": round(used, 1)}
+    fsxn["health"] = fs_health(fsxn, not read)
+    if read and len(read) < len(group) and fsxn["health"] == "ok":
+        fsxn["health"] = "warn"
+    return fsxn
 
-    A status may carry `readFailed` (its file system could not be read): that file system is `unknown`.
+
+def build_fleet(parts, now=None):
+    """Merge per-backend statuses [(backend, status)] into one status with `fileSystems`, one per FSx id.
+
+    A status may carry `readFailed` (its file system could not be read): a file system none of whose backends could be
+    read is `unknown`.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     multi = len(parts) > 1
-    file_systems, hosts, volumes, events, errors, counts = [], [], [], [], [], {}
+    hosts, volumes, events, errors, counts = [], [], [], [], {}
+    groups = {}
+    for i, (backend, status) in enumerate(parts):
+        fs_id = (status.get("fsxn") or {}).get("id")
+        groups.setdefault(fs_id or i, []).append((backend, status))  # without an id there is nothing to merge on
+    file_systems = [_merge_file_system(group) for group in groups.values()]
     for backend, status in parts:
-        name = _backend_name(backend)
-        fsxn = dict(status.get("fsxn") or {})
-        fsxn["backend"] = name
-        fsxn["health"] = fs_health(fsxn, bool(status.get("readFailed")))
-        file_systems.append(fsxn)
+        name, fs_id = _backend_name(backend), (status.get("fsxn") or {}).get("id")
         for v in status.get("volumes") or []:
-            volumes.append({**v, "fsId": fsxn.get("id")})
+            volumes.append({**v, "fsId": fs_id})
         for h in status.get("hosts") or []:
-            hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fsxn.get("id")]})
+            hosts.append({**h, "key": f"{name}/{h['hostname']}", "fsIds": [fs_id]})
         # #251: backends share the DRS jobs and their orchestrator's executions; show such an event once
         events.extend(e for e in status.get("events") or [] if e not in events)
     # #325: a run on one file system's production instance is "rejected, production untouched" there, while another file
