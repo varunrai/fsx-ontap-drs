@@ -803,3 +803,28 @@ run "an_unknown_primary_is_refused" {
 
   expect_failures = [aws_lambda_function.orchestrator]
 }
+
+# The AWS managed VPC policy allows logs:CreateLogGroup on "*", so a late log delivery during destroy re-created
+# the function's log group after Terraform had deleted it. Terraform owns the groups; the roles deny creating them.
+run "functions_cannot_create_log_groups" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id  = "sg-0cccccccccccccccc"
+    fsxn_management_ip      = "198.51.100.10"
+    svm_name                = "svm1"
+    ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    enable_status_page      = true
+    status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-ro"
+    fsxn_file_system_id     = "fs-0aaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.lambda.statement : s if s.effect == "Deny" && contains(s.actions, "logs:CreateLogGroup") && contains(s.resources, "*")]) == 1
+    error_message = "the orchestrator role must deny logs:CreateLogGroup"
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.status[0].statement : s if s.effect == "Deny" && contains(s.actions, "logs:CreateLogGroup") && contains(s.resources, "*")]) == 1
+    error_message = "the status page role must deny logs:CreateLogGroup"
+  }
+}
