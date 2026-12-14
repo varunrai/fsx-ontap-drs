@@ -61,6 +61,8 @@ module "backup" {
   force_destroy             = true
   air_gapped                = var.backup_air_gapped
   air_gapped_retention_days = 7
+  alert_failed_jobs         = true # #328: failed backup and copy jobs, on the orchestrator's topic
+  alert_topic_arn           = module.orchestrator.sns_topic_arn
   tags = merge(var.extra_tags, {
     creator = var.creator_tag
     project = "drs-fsxn-iscsi-dr"

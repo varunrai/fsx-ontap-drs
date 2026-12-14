@@ -99,3 +99,42 @@ resource "aws_backup_selection" "protected" {
     }
   }
 }
+
+# #328: failed backup and copy jobs raise an alert (AWS Backup itself only records them). Backup job events name the
+# vault; copy job events name only vault ARNs, so a copy is matched by its source vault.
+resource "aws_cloudwatch_event_rule" "failed_jobs" {
+  count       = var.alert_failed_jobs ? 1 : 0
+  name        = "${var.name_prefix}-backup-failed"
+  description = "AWS Backup: a job of the DRS-FSxN vault failed"
+  tags        = var.tags
+  event_pattern = jsonencode({
+    source = ["aws.backup"]
+    "$or" = [
+      { "detail-type" = ["Backup Job State Change"],
+      detail = { backupVaultName = [aws_backup_vault.this.name], state = ["FAILED", "ABORTED", "EXPIRED"] } },
+      { "detail-type" = ["Copy Job State Change"],
+      detail = { sourceBackupVaultArn = [aws_backup_vault.this.arn], state = ["FAILED"] } },
+    ]
+  })
+}
+
+resource "aws_cloudwatch_event_target" "failed_jobs" {
+  count = var.alert_failed_jobs ? 1 : 0
+  rule  = aws_cloudwatch_event_rule.failed_jobs[0].name
+  arn   = var.alert_topic_arn
+  lifecycle {
+    precondition {
+      condition     = var.alert_topic_arn != ""
+      error_message = "alert_failed_jobs needs alert_topic_arn."
+    }
+  }
+  input_transformer {
+    input_paths = {
+      type     = "$.detail-type"
+      state    = "$.detail.state"
+      resource = "$.detail.resourceArn"
+      reason   = "$.detail.statusMessage"
+    }
+    input_template = "\"DRS-FSxN AWS Backup: <type> <state> for <resource>: <reason>\""
+  }
+}

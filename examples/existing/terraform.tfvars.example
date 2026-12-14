@@ -56,3 +56,8 @@ status_ontap_secret_arn = ""
 # verified_warn_hours  = 48
 # anomaly_growth_pct   = 20   # raise it for hosts that rewrite much of their volume in an hour
 # enable_early_trigger = true
+
+# Optional AWS Backup copy of the protected volumes (#328); failed backup and copy jobs alert on the SNS topic.
+# enable_backup         = true
+# backup_retention_days = 35
+# backup_air_gapped     = true   # recovery points cannot be deleted before backup_air_gapped_retention_days

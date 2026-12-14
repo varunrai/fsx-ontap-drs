@@ -74,3 +74,22 @@ module "orchestrator" {
   status_backup_test_max_age_days = var.status_backup_test_max_age_days
   status_readiness_ttl_seconds    = var.status_readiness_ttl_seconds
 }
+
+# #328: the AWS Backup copy of the protected volumes (optional); failed jobs alert on the orchestrator's topic
+module "backup" {
+  count  = var.enable_backup ? 1 : 0
+  source = "../../modules/backup"
+
+  name_prefix               = var.name_prefix
+  schedule                  = var.backup_schedule
+  retention_days            = var.backup_retention_days
+  air_gapped                = var.backup_air_gapped
+  air_gapped_retention_days = var.backup_air_gapped_retention_days
+  copy_to_vault_arn         = var.backup_copy_to_vault_arn
+  copy_retention_days       = var.backup_copy_retention_days
+  alert_failed_jobs         = true
+  alert_topic_arn           = module.orchestrator.sns_topic_arn
+  tags = merge(var.tags, {
+    project = "drs-fsxn-iscsi-dr"
+  })
+}

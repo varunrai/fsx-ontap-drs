@@ -66,3 +66,19 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "alert_failed_jobs" {
+  description = "Publish failed jobs to alert_topic_arn: a backup job of the module's vault that ends FAILED, ABORTED or EXPIRED, and a copy job out of it that ends FAILED (an EventBridge rule). A separate switch because the topic ARN is often not known until apply (the orchestrator's topic in the same root module)."
+  type        = bool
+  default     = false
+}
+
+variable "alert_topic_arn" {
+  description = "SNS topic for alert_failed_jobs. It must let events.amazonaws.com publish, as the orchestrator's alert topic does."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.alert_topic_arn == "" || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:.+$", var.alert_topic_arn))
+    error_message = "alert_topic_arn must be an SNS topic ARN or empty."
+  }
+}
