@@ -81,3 +81,8 @@ output "backends" {
     }
   }
 }
+
+output "guest_preamble" {
+  description = "PowerShell lines that install the current guest library (src/guest/FsxnDr.ps1) and load it. Prepend them to the runCommand of any other SSM Command document that uses the library (the lab's LabSetup does), so it never runs a stale copy."
+  value       = local.guest_preamble
+}

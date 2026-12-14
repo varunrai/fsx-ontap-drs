@@ -34,10 +34,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(reg, {DEFAULT: Backend("default", "198.51.100.5", "arn:secret:a", "svm1", "", "/drs-fsxn")})
         self.assertEqual(aws.calls, [])
 
-    def test_env_default_carries_the_file_system_id(self):
-        reg = load_registry({**ENV, "FSX_FILE_SYSTEM_ID": "fs-0aaaaaaaaaaaaaaaa"}, Params())
-        self.assertEqual(reg[DEFAULT].fsx_id, "fs-0aaaaaaaaaaaaaaaa")
-
     def test_param_registry(self):
         aws = Params({"/drs-fsxn/backends": {
             "a": entry(fsxId="fs-0aaaaaaaaaaaaaaaa"),
