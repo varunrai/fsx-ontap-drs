@@ -94,6 +94,12 @@ variable "secret_kms_key_arns" {
   default     = []
 }
 
+variable "primary_file_system" {
+  description = "With file_systems and no \"default\" entry: the key whose security group rules keep their addresses (#314)."
+  type        = string
+  default     = ""
+}
+
 variable "ontap_verify_tls" {
   description = "Verify the ONTAP REST TLS certificate. Set false only for the default self-signed certificate."
   type        = bool

@@ -42,7 +42,7 @@ variable "dr_subnet_id" {
 }
 
 variable "recovery_security_group_ids" {
-  description = "Existing production security group(s) applied by the orchestrator to an instance on a confirmed recovery. When create_recovery_iscsi_rules is true (default) the module creates TCP 3260 ingress from each of these groups to the FSxN security group. A deployment that already has such a rule must set create_recovery_iscsi_rules = false (or remove/import the existing rule) to avoid a duplicate-permission error."
+  description = "Existing production security group(s) applied by the orchestrator to an instance on a confirmed recovery. When create_recovery_iscsi_rules is true (default) the module creates TCP 3260 ingress from each of these groups to the FSxN security group. A deployment that already has such a rule must set create_recovery_iscsi_rules = false (or remove/import the existing rule) to avoid a duplicate-permission error. The rules are keyed by position (the IDs may be unknown at plan time): only append to this list. Removing or reordering an entry rewrites the rules after it, and can fail on a duplicate rule (#314)."
   type        = list(string)
 
   validation {
@@ -89,6 +89,12 @@ variable "secret_kms_key_arns" {
 
 variable "ontap_secret_arn" {
   description = "Single form (leave empty with file_systems). ARN of the existing Secrets Manager secret ({\"username\", \"password\"}) the Lambda uses for ONTAP. The module never creates a secret."
+  type        = string
+  default     = ""
+}
+
+variable "primary_file_system" {
+  description = "Registry form (#314): the file_systems key whose security group rules keep the single form's resource addresses (the others are keyed by name). Default: \"default\" when there is such an entry, else the only entry. Required with several entries and no \"default\": set it to the file system that is first by name today, and keep it, so adding a file system never moves its rules."
   type        = string
   default     = ""
 }
