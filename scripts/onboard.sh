@@ -277,11 +277,22 @@ else
   log "tagging $INSTANCE drs-fsxn:host=$HOST_KEY${cur_tag:+ (was $cur_tag)}"
   aws ec2 create-tags --resources "$INSTANCE" --tags "Key=drs-fsxn:host,Value=$HOST_KEY"
 fi
+# #317: the deployment's DiskReport association targets drs-fsxn:deployment=<name_prefix> (the orchestrator Lambda is
+# <name_prefix>-orchestrator), so another deployment's association never runs here.
+DEPLOYMENT="${FN%-orchestrator}"
+cur_dep="$(aws ec2 describe-tags --filters "Name=resource-id,Values=$INSTANCE" "Name=key,Values=drs-fsxn:deployment" \
+  --query 'Tags[0].Value' --output text)"
+[[ "$cur_dep" == "None" ]] && cur_dep=""
+if [[ "$cur_dep" != "$DEPLOYMENT" ]]; then
+  log "tagging $INSTANCE drs-fsxn:deployment=$DEPLOYMENT${cur_dep:+ (was $cur_dep)}"
+  aws ec2 create-tags --resources "$INSTANCE" --tags "Key=drs-fsxn:deployment,Value=$DEPLOYMENT"
+fi
 if $BOOT_LOGIN; then
   # #153: the startup task logs in (without persistence, only on this instance ID) and the saved logins go, so a
   # DRS copy boots with no iSCSI login and needs no reboot while isolated. The live sessions stay up.
   log "boot login: converting $INSTANCE ($BOOT_LOGIN_DOC)"
-  bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1)"
+  # #320: no summary line must reach the die below with its reason, not stop errexit on grep's status first
+  bl="$(run_doc "$INSTANCE" "$BOOT_LOGIN_DOC" '{}' | tr -d '\r' | grep '^{' | tail -1 || true)"
   jq -e --arg i "$INSTANCE" \
     '.instanceId == $i and .persistentLeft == 0 and .taskRegistered == true and .connections > 0' \
     <<<"$bl" >/dev/null 2>&1 || die "boot login conversion did not verify: ${bl:-no summary}"

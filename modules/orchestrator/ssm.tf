@@ -100,9 +100,11 @@ resource "aws_ssm_association" "disk_report" {
   association_name    = "${var.name_prefix}-disk-report"
   schedule_expression = "rate(30 minutes)"
 
+  # #317: only this deployment's hosts. Every drs-fsxn:host instance would include another deployment's, whose role
+  # may write only its own prefix, so that association failed every 30 minutes. onboard.sh sets the tag.
   targets {
-    key    = "tag-key"
-    values = ["drs-fsxn:host"]
+    key    = "tag:drs-fsxn:deployment"
+    values = [var.name_prefix]
   }
 }
 
@@ -241,6 +243,8 @@ resource "aws_ssm_parameter" "backends" {
   count = local.registry_mode ? 1 : 0
   name  = local.backends_param
   type  = "String"
+  # #317: Standard holds 4 KB (about 18 file systems); Intelligent-Tiering moves to Advanced only when it must
+  tier = "Intelligent-Tiering"
   value = jsonencode({
     for k, b in local.backends : k => merge(
       { ontapHost = b.management_ip, secretArn = b.ontap_secret_arn, svm = b.svm_name, paramPrefix = b.param_prefix },

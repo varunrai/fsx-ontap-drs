@@ -390,10 +390,12 @@ def main(argv):
                                                        c.get("targetInstanceTypeRightSizingMethod"))
         out(c)
     elif (svc, op) == ("ec2", "describe-tags"):
-        out(st.get("tag") or "None")
+        # #317: drs-fsxn:deployment is kept apart from drs-fsxn:host ("tag")
+        deploy = any("Values=drs-fsxn:deployment" in x for x in a)
+        out((st.get("deploy_tag") if deploy else st.get("tag")) or "None")
     elif (svc, op) == ("ec2", "create-tags"):
         tags = opt(a, "--tags")
-        st["tag"] = tags.split("Value=", 1)[1]
+        st["deploy_tag" if "Key=drs-fsxn:deployment," in tags else "tag"] = tags.split("Value=", 1)[1]
         out({})
     elif (svc, op) == ("ec2", "describe-instances") and "State.Name" in (q or ""):
         state = st.get("instance_states", {}).get(opt(a, "--instance-ids"), "terminated")

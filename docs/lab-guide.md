@@ -44,7 +44,10 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
   `{ <name> = [hostnames] }`. The default (empty) is one file system with one source. For example
   `additional_source_hostnames = ["APP02"]` and `additional_file_systems = { secondary = ["APP03"] }`: APP01 and APP02
   share the first file system, APP03 has its own. Add more entries for more file systems. Each file system gets its
-  own SVM, ONTAP secret and security group; **one orchestrator serves them all** with a backend registry
+  own SVM, ONTAP secret and security group, named `<name_prefix>-<name>`, so adding a file system never renames or
+  replaces another ([#313](https://github.com/varunrai/fsx-ontap-drs/issues/313)). A lab deployed before that named
+  them by position (`<name_prefix>2`, ...): set `additional_file_system_prefixes = { <name> = "<old prefix>" }` to
+  keep those names, or the next apply replaces those file systems. **One orchestrator serves them all** with a backend registry
   ([#125](https://github.com/varunrai/fsx-ontap-drs/issues/125), [architecture](./architecture.md#several-file-systems-backends-125)).
   The primary file system is registered as `default` (host records under `/<name_prefix>`, `/drs-fsxn` by default),
   every other one under its own name (`/<name_prefix>-<name>`, for example `/drs-fsxn-secondary`); the names

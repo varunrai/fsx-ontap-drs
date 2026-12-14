@@ -107,9 +107,6 @@ class OrchestratorBase:
                              f"expected only {expected_iqn}")
         return sessions
 
-    def _assert_no_unexpected_sessions(self, instance_id, expected_iqn):
-        self._instance_sessions(instance_id, expected_iqn)
-
     def _isolate(self, instance_id, reason):
         """Contain an instance: the isolated security groups on every network interface, then cut its live iSCSI
         sessions (#276), which a security group change alone leaves up (tracked connections are not interrupted).
@@ -195,7 +192,7 @@ class OrchestratorBase:
             "disableDnsRegistration": mode == DRILL,
             # #153: the source logs in from its FsxnBootLogin startup task, so the guest logs in without
             # persistence and, on a recovery, points the task at the new instance.
-            "bootLogin": bool(rec.get("bootLogin")),
+            "bootLogin": rec.get("bootLogin") is True,  # #327: a stored "false" must not turn it on
             # #244: the guest waits at most this long for DRS's post-convert step (an OPTIMAL launch finishes it
             # about 10 minutes after the first boot) before any iSCSI work.
             "postConvertWaitSeconds": POST_CONVERT_WAIT_SECONDS,

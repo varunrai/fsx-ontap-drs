@@ -68,7 +68,7 @@ Deployed by both examples.
 | | `EarlyTrigger` (Automation, [#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) | Started by the Lambda for an isolated DRS launch that entered `running`. Waits for DRS to register the recovery instance and for its SSM agent, then runs `PostLaunchTrigger`. Any failure before that aborts quietly and DRS's post-launch action does the attach. Off with `enable_early_trigger = false`. |
 | | `AttachLuns` (Automation, [template](../modules/orchestrator/ssm/attach-luns.automation.yaml.tftpl)) | The pipeline in section 4. On any failure it re-isolates the instance and fails the launch action. |
 | | `GuestAttach` (Command) | Writes [FsxnDr.ps1](../src/guest/FsxnDr.ps1) to `C:\ProgramData\FsxnDr` and runs the phase it is given: `identity`, `login` or `attach`. |
-| | `DiskReport` and an association every 30 minutes | Targets instances with the `drs-fsxn:host` tag and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
+| | `DiskReport` and an association every 30 minutes | Targets instances tagged `drs-fsxn:deployment=<name_prefix>` and writes drive letters and sizes to `<prefix>/disks/<instance-id>`, for the status page. Read only. |
 | | `SourceBootLogin` (Command) | Run on a production source by `onboard.sh --boot-login`: installs the `FsxnBootLogin` startup task and removes the saved iSCSI logins ([onboarding](./onboarding.md#boot-login)). |
 | | Registry parameter `<prefix>/backends` | Only with `file_systems`: the backend registry the Lambda and the scripts read ([architecture](./architecture.md#several-file-systems-backends-125)). |
 | | [unpack_prepare.py](../modules/orchestrator/ssm/unpack_prepare.py) | The `Unpack` step. Lambda steps are `aws:invokeLambdaFunction`, which returns Prepare's response as one string; this splits it into the mode, hostname and plan, and builds Finalize's payload with `json.dumps`. |
@@ -142,8 +142,8 @@ step reads the current state and writes only what differs.
    - It finds the boot disk (and refuses if it is iSCSI), then runs the installer with `--devices \\?\PhysicalDriveN`.
    - It applies per-server replication settings: staging in the DR subnet, private routing, no public IP.
 3. **Fencing tag and host record.**
-   - It sets `drs-fsxn:host=<HOST>`. The tag is what allows the Lambda to stop this instance as a fence, and it enrols
-     the server in `DiskReport`.
+   - It sets `drs-fsxn:host=<HOST>`, which allows the Lambda to stop this instance as a fence, and
+     `drs-fsxn:deployment=<name_prefix>`, which enrols the server in this deployment's `DiskReport`.
    - With `--boot-login`, the `SourceBootLogin` document installs the startup-task login and removes the saved
      logins first ([onboarding](./onboarding.md#boot-login)); the record then gets `bootLogin: true`.
    - The Lambda's `register_source` action checks against ONTAP that the IQN maps LUNs, then writes

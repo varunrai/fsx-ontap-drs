@@ -206,7 +206,7 @@ class DrillMixin:
     def _require_inconsistent_snapshots_allowed(self, record, volumes):
         """G-09: several volumes without a consistency group fail closed unless the host record sets
         allowInconsistentSnapshots (the clones are then not crash-consistent with each other)."""
-        if not record.get("allowInconsistentSnapshots"):
+        if record.get("allowInconsistentSnapshots") is not True:  # #327: only a JSON true allows it
             raise FailClosed(f"G-09: LUNs span volumes {volumes} but no consistencyGroup is configured")
         self._note("G-09: WARNING independent per-volume snapshots (not crash-consistent)")
 
@@ -484,6 +484,9 @@ class DrillMixin:
                 record = json.loads(value)
             except ValueError:
                 out["expired"].append(host)  # an unreadable record cannot show a held restore point
+                continue
+            if not isinstance(record, dict):  # #327: valid JSON but no object: as unreadable, and the walk goes on
+                out["expired"].append(host)
                 continue
             if isinstance(record, dict) and not self._own_record(record):
                 continue  # #125: another backend's host (backends may share a prefix)

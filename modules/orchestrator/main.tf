@@ -73,5 +73,13 @@ locals {
     "primary_file_system \"${var.primary_file_system}\" is not a file_systems key" : "",
     length(distinct(local.rule_sg_ids)) != length(local.rule_sg_ids) ?
     "file_systems: two entries manage rules on the same security_group_id; set manage_security_group_rules = false on all but one" : "",
+    # #317: an entry without rules gets none of its own, so its security group must get them from another entry
+    anytrue([for b in values(local.backends) : !b.manage_sg_rules && !contains(local.rule_sg_ids, b.security_group_id)]) ?
+    "file_systems: an entry with manage_security_group_rules = false must share its security_group_id with an entry that keeps true; otherwise nothing adds its rules (443 from the Lambda, iSCSI from drills)" : "",
+    # #317: the unauthenticated status page must never hold the orchestrator's admin credentials
+    var.enable_status_page && length(setintersection(
+      toset(compact(concat([for b in values(local.backends) : b.status_ontap_secret_arn], var.status_discovery_secret_arns))),
+    toset([for b in values(local.backends) : b.ontap_secret_arn]))) > 0 ?
+    "the status page's ONTAP secret (status_ontap_secret_arn or status_discovery_secret_arns) must be a read-only user's, not the orchestrator's ontap_secret_arn" : "",
   ])
 }

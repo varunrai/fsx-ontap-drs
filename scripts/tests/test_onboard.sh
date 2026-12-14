@@ -33,7 +33,7 @@ FRESH='{"deploy":"MULTI_AZ_1","cmds":[],"agent":false,"record":null,
   "lt_version":1,"actions":[],
   "repl":{"stagingAreaSubnetId":"subnet-0cccccccccccccccc","dataPlaneRouting":"PUBLIC_IP","createPublicIP":true,"autoReplicateNewDisks":true},
   "cg_vols":[]}'
-ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01",
+ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01","deploy_tag":"drs-fsxn",
   "record":{"hostname":"APP01","iqn":"iqn.1991-05.com.microsoft:app01","instanceId":"i-0123456789abcdef0","volumes":{"DATA":"D"}},
   "launch_cfg":{"copyPrivateIp":false,"copyTags":true,"launchDisposition":"STARTED","targetInstanceTypeRightSizingMethod":"NONE","postLaunchEnabled":true},
   "lt_data":{"InstanceType":"t3.large","NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-0aaaaaaaaaaaaaaaa","Groups":["sg-0bbbbbbbbbbbbbbbb"],"AssociatePublicIpAddress":false}],
@@ -88,6 +88,11 @@ reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
 if [[ $RC -eq 0 ]] && no_mutations && grep -q 'fsx describe-file-systems' "$LOG"; then ok "onboarded state: rerun exits 0, no mutating calls"
 else bad "onboarded state (rc=$RC): $(grep -E "$MUTATING" "$LOG" | cut -c1-80 | tr '\n' ';')"; fi
 [[ "$(jq -r .lt_version "$STATE")" == 2 ]] && ok "onboarded state: no new launch template version" || bad "launch template version changed"
+
+# #317: the DiskReport association targets drs-fsxn:deployment; onboarding sets it, a rerun leaves it alone
+reset "$FRESH"; run onboard.sh "${ARGS[@]}"
+grep -q '^ec2 create-tags .*Key=drs-fsxn:deployment,Value=drs-fsxn' "$LOG" && ok "onboarding tags drs-fsxn:deployment" \
+  || bad "no drs-fsxn:deployment tag (rc=$RC)"
 
 # (d) preflight fail aborts before any mutating call
 reset "${FRESH/MULTI_AZ_1/SINGLE_AZ_1}"; run onboard.sh "${ARGS[@]}"

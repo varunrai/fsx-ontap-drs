@@ -13,9 +13,11 @@ reviewed strictly (see "Safety controls" below).
 ## Run the tests
 
 The scripts need bash >= 4.4 (macOS ships 3.2; `scripts/common.sh` stops with a clear message on older versions),
-`jq` and LF line endings. On Windows, work in WSL with a clone made there (or `git clone -c core.autocrlf=false`):
-with `core.autocrlf=true` the shell scripts are checked out with CRLF and bash fails on them. Git Bash is not
-supported ([onboarding](docs/onboarding.md#operator-machine)).
+`jq` and LF line endings. `.gitattributes` checks every text file out with LF on any OS, also with
+`core.autocrlf=true` ([#322](https://github.com/varunrai/fsx-ontap-drs/issues/322)), so a Windows clone can be run from
+WSL. A clone made before that change keeps its CRLF files until they are checked out again:
+`git rm --cached -r . -q && git reset --hard`. Git Bash is not supported
+([onboarding](docs/onboarding.md#operator-machine)).
 
 CI (`.github/workflows/ci.yml`) runs the equivalent of these on every pull request. Run them from the repository root.
 

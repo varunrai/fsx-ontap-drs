@@ -110,6 +110,17 @@ variable "additional_file_systems" {
   }
 }
 
+variable "additional_file_system_prefixes" {
+  description = "Only for a lab deployed before #313, which named its additional file systems' resources by position (<name_prefix>2, <name_prefix>3, ... in the sorted names): { <name> = \"<old prefix>\" } keeps those names, so the upgrade replaces nothing. Without it each file system is named <name_prefix>-<name>. Leave empty for a new lab."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.additional_file_system_prefixes : can(regex("^[a-z][a-z0-9-]{0,30}$", v))])
+    error_message = "additional_file_system_prefixes values must be lowercase resource-name prefixes such as \"drs-fsxn2\"."
+  }
+}
+
 variable "additional_svms" {
   description = "More SVMs on the primary file system, each with its own lab sources: { <name> = [hostnames] }, e.g. { test = [\"APP05\"] } (#238). Each SVM (ONTAP name svm_<name>) is its own entry in the orchestrator's backend registry under <name> (/<name_prefix>-<name>), on the same file system as \"default\": it shares the file system's admin secret and security group (the security group rules stay with \"default\"). Hostnames must not repeat any other lab source. Empty (default): one SVM per file system."
   type        = map(list(string))

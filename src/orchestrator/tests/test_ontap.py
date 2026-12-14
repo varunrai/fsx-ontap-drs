@@ -92,6 +92,16 @@ class ConnectionRetryTests(unittest.TestCase):
         self.assertEqual(t.sleeps, [])
 
 
+class FenceRequestTests(unittest.TestCase):
+    def test_the_fence_removes_the_initiator_even_while_luns_are_mapped(self):  # #328: allow_delete_while_mapped
+        c = OntapClient("example.com", "u", "p")
+        seen = []
+        c._request_once = lambda method, path, params=None, body=None: seen.append((method, path, params)) or {}
+        c.remove_igroup_initiator("ig-uuid", "iqn.1991-05.com.microsoft:app01")
+        self.assertEqual(seen, [("DELETE", "/protocols/san/igroups/ig-uuid/initiators/iqn.1991-05.com.microsoft%3Aapp01",
+                                 {"allow_delete_while_mapped": "true"})])
+
+
 class PaginationTests(unittest.TestCase):
     """#280: ONTAP returns a partial page with _links.next past max_records or when return_timeout runs out."""
     NEXT = {"next": {"href": "/api/protocols/san/iscsi/sessions?start.tsih=7&max_records=1000"}}

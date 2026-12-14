@@ -567,6 +567,19 @@ class SelectionTests(unittest.TestCase):
         ontap.add_snapshot("app01_data", "drsfsxn_hourly.earlier", "2026-11-14T00:00:00Z", lock=LOCK_UNTIL)
         self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], "drsfsxn_hourly.earlier")
 
+    def test_register_source_refuses_settings_of_the_wrong_type(self):  # #327
+        orch, _, _ = build(drill=True)
+        for bad in ({"bootLogin": "false"}, {"allowInconsistentSnapshots": "false"}, {"allowFenceStop": 1},
+                    {"sessionsPerTarget": True}, {"sessionsPerTarget": "2"}, {"sessionsPerTarget": 0},
+                    {"services": "MSSQLSERVER"}, {"volumes": ["D"]}):
+            with self.assertRaisesRegex(ValueError, "setting", msg=str(bad)):
+                orch.register_source("app01", SRC, settings=bad)
+        orch.register_source("app01", SRC, settings={"bootLogin": True, "sessionsPerTarget": 4, "services": []})
+
+    def test_a_stored_string_flag_does_not_turn_boot_login_on(self):  # #327
+        orch, _, aws = build(drill=True, rec_extra={"bootLogin": "false"})
+        self.assertIs(plan_of(orch.prepare(DR))["bootLogin"], False)
+
     def test_register_source_rejects_unknown_selection(self):
         orch, _, _ = build(drill=True)
         with self.assertRaisesRegex(ValueError, "snapshotSelection"):
@@ -1200,6 +1213,22 @@ class DrillTests(unittest.TestCase):
         with self.assertRaisesRegex(FailClosed, "could not read who started Automation exec-gone"):
             orch.prepare(DR, execution_id="exec-gone")
         self.assertEqual(ontap.calls, [])
+
+    def test_a_drill_igroup_with_another_initiator_fails_closed(self):  # #328: _ensure_drill_igroup
+        orch, ontap, _ = build(drill=True)
+        ontap.create_igroup("svm1", logic.drill_tag(DR), [logic.drill_iqn(DR), "iqn.1991-05.com.microsoft:app01"])
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "unexpected initiators"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "map_lun"])  # checked before any LUN is mapped
+
+    def test_the_drill_iqn_in_another_igroup_fails_closed(self):  # #328: _ensure_drill_igroup
+        orch, ontap, _ = build(drill=True)
+        ontap.create_igroup("svm1", "ig_other", [logic.drill_iqn(DR)])
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "present in non-drill igroups"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "map_lun"])
 
     def test_unregistered_host_fails_closed(self):
         orch, _, aws = build(drill=True)
@@ -1885,9 +1914,12 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
 
     def test_recovery_marks_nothing(self):
-        orch, ontap, aws = build(drill=True)
+        # #328: with drill clones in place, so a finalize that marked from them would be caught
+        orch, ontap, aws = self._drill()
+        self.assertTrue([v for v in ontap.vols if v.startswith(logic.drill_tag(DR))])
         orch.finalize(DR, "recovery", "APP01")
         self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertFalse([c for c in ontap.calls if c[0] == "set_snapshot_expiry"])
 
     def test_latest_selection_marks_nothing(self):
         orch, ontap, aws = self._drill(rec_extra={"snapshotSelection": "latest"})
@@ -1981,6 +2013,13 @@ class RestorePointSweepTests(unittest.TestCase):
         report = orch.sweep()
         self.assertEqual(report["restorePoints"], {"missing": ["NEW"], "expiring": ["SOON"], "expired": ["GONE"]})
         self.assertIn("restorePoints", json.loads(aws.notifications[-1][1]))
+
+    def test_a_record_that_is_not_an_object_does_not_stop_the_walk(self):  # #327
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        aws.params["/drs-fsxn/host/AAA"] = "[1, 2]"
+        self._hosts(aws, ZZZ=self._mark(-1))
+        self.assertEqual(orch.sweep()["restorePoints"]["expired"], ["AAA", "ZZZ"])
 
     def test_unreadable_lock_until_counts_as_expired(self):
         orch, _, aws = build(drill=True)
@@ -2348,6 +2387,26 @@ class TeardownTests(unittest.TestCase):
         self.assertEqual(ontap.recovery_queue, [])
         self.assertEqual(ontap.snaps[ontap.vols["app01_data"]["uuid"]], [])
 
+    def test_sweep_keeps_the_snapshot_of_an_instance_still_running(self):  # #328: the instance-state check
+        orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        for v in [n for n in list(ontap.vols) if n.startswith(tag)]:  # clones gone, the instance still running
+            del ontap.vols[v]
+        aws.states[DR] = "running"
+        self.assertEqual(orch.sweep()["orphanSnapshots"], [])
+        self.assertTrue([s for s in ontap.snaps[ontap.vols["app01_data"]["uuid"]] if s["name"] == tag])
+
+    def test_teardown_stops_on_a_clone_lun_mapped_to_a_foreign_igroup(self):  # #328
+        orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        clone_lun = next(p for p in ontap.luns_ if p.startswith(f"/vol/{tag}"))
+        ontap.map_lun("svm1", clone_lun, "ig_app01", 9)
+        with self.assertRaisesRegex(SafetyError, "foreign igroup"):
+            orch.teardown(DR)
+        self.assertIn(f"{tag}_app01_data", ontap.vols)  # nothing was deleted
+
     def test_sweep_keeps_snapshot_of_running_drill_and_foreign_snapshots(self):
         orch, ontap, aws = build(drill=True)
         orch.prepare(DR)
@@ -2655,6 +2714,18 @@ class AnomalyTests(unittest.TestCase):
         self.assertNotIn("anomaly", rec_of(aws))
         sample = json.loads(aws.params["/drs-fsxn/ladder/app01_data"])
         self.assertEqual(sample, {"used": 90 * self.GIB, "at": logic.iso_utc(orch._now())})
+
+    def test_a_hit_stays_pending_while_a_host_lookup_failed(self):  # #327
+        # APP02 shares the volume but its LUN lookup fails this hour: the hit must reach it on a later run
+        orch, ontap, aws = self._orch(used=10)
+        aws.params["/drs-fsxn/host/APP02"] = json.dumps({"hostname": "APP02", "iqn": "iqn.1991-05.com.microsoft:app02"})
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        out = orch.ladder_check()
+        self.assertEqual([a["host"] for a in out["anomalies"]], ["APP01"])
+        self.assertIn("APP02", json.dumps(out["errors"]))
+        self.assertIn("pending", json.loads(aws.params["/drs-fsxn/ladder/app01_data"]))
 
     def test_ladder_check_sets_anomaly_freezes_and_alerts(self):
         orch, ontap, aws = self._orch(rec_extra=self._verified(), used=10)

@@ -12,6 +12,10 @@ expect() { # name expected_rc content
   if [ "$rc" -eq "$2" ]; then echo "PASS $1"; else echo "FAIL $1 (rc=$rc, want $2)"; fail=1; fi
 }
 expect "12-digit number"        1 "account $ACCT"
+# #320: a scan that fails is not a clean scan
+bash "$GATE" "$T/does-not-exist" >/dev/null 2>"$T/err"; rc=$?
+if [ "$rc" -eq 2 ] && grep -q "scan failed" "$T/err"; then echo "PASS a path that does not exist fails (rc 2)"
+else echo "FAIL a path that does not exist (rc=$rc, want 2)"; fail=1; fi
 expect "instance id"            1 "i-$H"
 expect "email"                  1 "user@gm""ail.com"
 expect "volume id"              1 "vol-$H"
