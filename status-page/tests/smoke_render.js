@@ -208,6 +208,22 @@ for (const f of ["demo.js", "summary.js", "drives.js", "diagram.js", "app.js"]) 
     if (strip !== `${drill.luns.length} OF 4 DATA DISKS`)
       failures.push(`disk strip: SQL01's drill with ${drill.luns.length} of 4 drives shows ${JSON.stringify(strip)}`);
   } catch (e) { failures.push(`disk strip: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // a failed-over host's card says so once: the readiness pill would only repeat the DR state pill (the readiness view,
+  // which has no DR state pill, keeps it)
+  try {
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const base = JSON.stringify(last);
+    for (const state of ["recovered", "failback"]) {
+      fixed = () => { const d = JSON.parse(base); d.hosts.forEach((h) => { h.state = state; h.readiness = { state: "failed-over", checks: [] }; }); return d; };
+      await tick();
+      const cards = store["#host-list"].innerHTML;
+      if (!cards.includes(`chip st-${state}`)) failures.push(`host card (${state}): the DR state pill is missing`);
+      if (cards.includes("rd-failed-over")) failures.push(`host card (${state}): a second "failed over" pill repeats the DR state`);
+    }
+    fixed = null;
+  } catch (e) { failures.push(`host card pills: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();

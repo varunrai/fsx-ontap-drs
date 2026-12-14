@@ -607,7 +607,7 @@
     return `<div class="host ${hk(h) === ui.selected ? "sel" : ""} ${h.health === "warn" || h.health === "crit" ? `h-${h.health}` : ""}" data-host="${esc(hk(h))}">
         <span class="hdot ${h.health}"></span>
         <div class="name">${esc(h.hostname)}${spans > 1 ? ` <span class="spans">spans ${spans} FS</span>` : ""}</div>
-        <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${readinessBadge(h)}
+        <span class="chip st-${h.state}">${STATE_LABEL[h.state] || h.state}</span>${h.readiness?.state === "failed-over" ? "" : readinessBadge(h)}
         <div class="row"><span>MPIO</span><b>${m.exp ? `${m.up}/${m.exp}` : "—"}</b></div>
         <div class="row"><span>Replication</span><b>${esc(h.replication?.state?.toLowerCase().replace(/_/g, " ") || "none")} · ${fmtLag(h.replication?.lagSeconds)}</b></div>
         <div class="row"><span>Volumes</span><b>${h.volumes.length}${drills ? ` · ${drills} drill` : ""}</b></div>
