@@ -73,6 +73,4 @@ def load_registry(env, aws):
         return parse_registry(data, default_prefix)
     single = {"ontapHost": env.get("ONTAP_HOST", ""), "secretArn": env.get("ONTAP_SECRET_ARN", ""),
               "svm": env.get("SVM_NAME", "")}
-    if env.get("FSX_FILE_SYSTEM_ID"):
-        single["fsxId"] = env["FSX_FILE_SYSTEM_ID"]
     return parse_registry({DEFAULT: single}, default_prefix)
