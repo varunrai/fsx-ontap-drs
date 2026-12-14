@@ -43,7 +43,13 @@ class RestorePointsMixin:
 
     def _host_volumes(self, record):
         """Sorted names of the volumes that hold the host's production LUNs."""
-        return sorted({logic.lun_volume(lun) for lun in self._prod_luns(record["iqn"])})
+        memo = getattr(self, "_volumes_memo", None)  # set only while ladder_check runs
+        if memo is not None and record["iqn"] in memo:
+            return memo[record["iqn"]]
+        volumes = sorted({logic.lun_volume(lun) for lun in self._prod_luns(record["iqn"])})
+        if memo is not None:
+            memo[record["iqn"]] = volumes
+        return volumes
 
     # ------------------------------------------------------------------ ladder setup (operator, onboard.sh)
     @staticmethod
@@ -352,6 +358,15 @@ class RestorePointsMixin:
     GAP_HOURS = 2
 
     def ladder_check(self):
+        """#180, hourly: see _ladder_check_run. #328: each host's volumes are read from ONTAP once per run (the run
+        changes no LUN maps), not again for every verified-point candidate the freeze looks at."""
+        self._volumes_memo = {}
+        try:
+            return self._ladder_check_run()
+        finally:
+            self._volumes_memo = None
+
+    def _ladder_check_run(self):
         """#180, hourly: look for a sudden growth of snapshot space on every protected volume.
 
         Fast growth means blocks are being rewritten, as ransomware does. Each volume's snapshot space is compared

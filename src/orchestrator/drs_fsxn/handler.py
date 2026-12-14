@@ -49,15 +49,43 @@ from .workflows import Config
 
 LAB_ACTIONS = frozenset({"lab_setup", "lab_cleanup", "lab_release_ladder"})
 
+# #328: kept while the Lambda container stays warm. The boto3 clients, and each ONTAP secret for at most
+# SECRET_TTL_SECONDS; an ONTAP 401 (a rotated password) drops the secrets so the next event reads them again. The
+# backend registry and the host records are still read on every event.
+SECRET_TTL_SECONDS = 300
+_CACHE = {"aws": None, "secrets": {}}
+
+
+def _reset():
+    """Forget the warm-container cache (tests, and after an ONTAP 401)."""
+    _CACHE["aws"] = None
+    _CACHE["secrets"].clear()
+
+
+def _aws():
+    if _CACHE["aws"] is None:
+        _CACHE["aws"] = AwsAdapter()
+    return _CACHE["aws"]
+
+
+def _secret(aws, arn):
+    now = time.time()
+    hit = _CACHE["secrets"].get(arn)
+    if hit and now - hit[0] < SECRET_TTL_SECONDS:
+        return hit[1]
+    secret = aws.secret_json(arn)
+    _CACHE["secrets"][arn] = (now, secret)
+    return secret
+
 
 def _build():
     """The Router over the backend registry. A backend's secret is read, and its ONTAP client built, on first use."""
     cfg = Config.from_env()
-    aws = AwsAdapter()
+    aws = _aws()
     verify_tls = os.environ.get("ONTAP_VERIFY_TLS", "false").lower() == "true"
 
     def make_ontap(backend):
-        secret = aws.secret_json(backend.secret_arn)
+        secret = _secret(aws, backend.secret_arn)
         return OntapClient(backend.ontap_host, secret["username"], secret["password"], verify_tls=verify_tls)
 
     return Router(cfg, load_registry(os.environ, aws), aws, make_ontap)
@@ -157,5 +185,15 @@ def lambda_handler(event, context):
             _require_lab_actions(action)
         return handler(event)
     except (FailClosed, SafetyError) as e:
+        _forget_secrets_on_auth_error(e)
         orch.aws.notify(orch.cfg.sns_topic, f"DRS-FSxN {action} FAILED CLOSED", f"{e}\n\n{traceback.format_exc()}")
         raise
+    except Exception as e:
+        _forget_secrets_on_auth_error(e)
+        raise
+
+
+def _forget_secrets_on_auth_error(error):
+    """An ONTAP 401 anywhere in the failure: the cached password may have been rotated; read it again next time."""
+    if "HTTP 401" in str(error) or "HTTP 401" in str(error.__cause__ or ""):
+        _CACHE["secrets"].clear()

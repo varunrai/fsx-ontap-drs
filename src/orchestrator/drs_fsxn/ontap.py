@@ -17,16 +17,19 @@ Lab findings referenced below (docs/validation/evidence.md):
 """
 
 import base64
+import http.client
 import json
 import ssl
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 
 class OntapError(Exception):
     """ONTAP answered with an HTTP error, or a job failed or timed out."""
+
+
+class _StaleConnection(Exception):
+    """A kept-alive connection the endpoint had closed; the GET is sent once more on a new one."""
 
 
 class OntapConnectionError(OntapError):
@@ -44,7 +47,7 @@ MAX_PAGES = 50                  # #280: a collection read follows _links.next at
 class OntapClient:
     def __init__(self, host, username, password, verify_tls=False, timeout=30, connect_wait=150,
                  sleep=time.sleep, clock=time.time):
-        self.base = f"https://{host}/api"
+        self.host = host
         token = base64.b64encode(f"{username}:{password}".encode()).decode()
         self.headers = {
             "Authorization": f"Basic {token}",
@@ -62,6 +65,8 @@ class OntapClient:
         # #290: after a GET used up its whole wait, the endpoint counts as down for another connect_wait seconds:
         # later requests fail at once instead of each waiting again (one dead file system starved the others).
         self._down_until = None
+        # #328: GETs share one kept-alive TLS connection (a status-page refresh or ladder_check makes dozens).
+        self._conn = None
 
     # ------------------------------------------------------------------ http
     def _request(self, method, path, params=None, body=None):
@@ -85,21 +90,54 @@ class OntapClient:
 
     def _request_once(self, method, path, params=None, body=None):
         """One HTTP request. Returns the JSON answer ({} when empty); OntapError for an HTTP error,
-        OntapConnectionError when the endpoint cannot be reached."""
-        url = self.base + path
-        if params:
-            url += "?" + urllib.parse.urlencode(params)
+        OntapConnectionError when the endpoint cannot be reached.
+
+        #328: a GET reuses the client's kept-alive connection and, when the endpoint had closed it, sends once more on a
+        new one. Any other method gets a fresh connection and is never sent twice: a write the endpoint may already
+        have applied must not be repeated."""
+        target = "/api" + path + ("?" + urllib.parse.urlencode(params) if params else "")
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method, headers=self.headers)
+        if method != "GET":
+            return self._exchange(self._connect(), method, path, target, data, keep=False)
+        reused = self._conn is not None
+        if not reused:
+            self._conn = self._connect()
         try:
-            with urllib.request.urlopen(request, context=self.ctx, timeout=self.timeout) as response:
-                raw = response.read()
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
-            raise OntapError(f"{method} {path} -> HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            raise OntapConnectionError(f"{method} {path} -> {getattr(e, 'reason', e)}") from e
+            return self._exchange(self._conn, method, path, target, data, keep=True)
+        except _StaleConnection:
+            if not reused:
+                raise OntapConnectionError(f"{method} {path} -> connection closed by the endpoint") from None
+            self._conn = self._connect()
+            return self._exchange(self._conn, method, path, target, data, keep=True)
+
+    def _connect(self):
+        return http.client.HTTPSConnection(self.host, context=self.ctx, timeout=self.timeout)
+
+    def _exchange(self, conn, method, path, target, data, keep):
+        """Send on conn and read the whole answer. _StaleConnection: the endpoint had closed a kept-alive connection
+        before answering (only raised for keep=True)."""
+        try:
+            conn.request(method, target, body=data, headers=self.headers)
+            response = conn.getresponse()
+            raw = response.read()
+        except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
+            self._drop(conn)
+            if keep:
+                raise _StaleConnection() from e
+            raise OntapConnectionError(f"{method} {path} -> {e}") from e
+        except (OSError, http.client.HTTPException) as e:  # refused, unreachable, timed out, TLS or protocol error
+            self._drop(conn)
+            raise OntapConnectionError(f"{method} {path} -> {e}") from e
+        if not keep or response.will_close:
+            self._drop(conn)
+        if response.status >= 400:
+            raise OntapError(f"{method} {path} -> HTTP {response.status}: {raw.decode(errors='replace')}")
+        return json.loads(raw) if raw else {}
+
+    def _drop(self, conn):
+        conn.close()
+        if conn is self._conn:
+            self._conn = None
 
     def _wait_job(self, response, timeout=JOB_TIMEOUT_SECONDS):
         """When ONTAP answered with a job, wait until it succeeds (OntapError if it fails or times out).
@@ -365,8 +403,10 @@ class OntapClient:
                                                   "lunId": lun_map.get("logical_unit_number")}
         if not mapped:
             return []
-        # Filtered here, not in the query: serial numbers may contain ONTAP query operators (* | ! etc.).
-        return [{**lun, **mapped[lun["name"]]} for lun in self.luns(svm) if lun["name"] in mapped]
+        # #328: only the mapped LUNs, by path, not every LUN of the SVM. A LUN path holds no ONTAP query operator
+        # (* | ! etc. are not allowed in volume and LUN names); the result is still checked against `mapped`.
+        found = self.luns(svm, name="|".join(sorted(mapped)))
+        return [{**lun, **mapped[lun["name"]]} for lun in found if lun["name"] in mapped]
 
     def set_lun_online(self, lun_uuid):
         self.patch(f"/storage/luns/{lun_uuid}", {"enabled": True})
