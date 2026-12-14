@@ -189,6 +189,10 @@ class BackendTests(unittest.TestCase):
         res, _ = self._preflight(False, "svm_other")
         self.assertEqual(res["svm"], "svm_other")
 
+    def setUp(self):
+        handler._reset()
+        self.addCleanup(handler._reset)
+
     def test_build_without_registry(self):
         env = {"ONTAP_HOST": "198.51.100.5", "ONTAP_SECRET_ARN": "arn:secret:a", "SVM_NAME": "svm1",
                "PARAM_PREFIX": "/drs-fsxn"}
@@ -217,6 +221,35 @@ class BackendTests(unittest.TestCase):
             adapter.return_value.get_json_param.return_value = None
             with self.assertRaisesRegex(ValueError, "/drs-fsxn/backends"):
                 handler._build()
+
+    ENV = {"ONTAP_HOST": "198.51.100.5", "ONTAP_SECRET_ARN": "arn:secret:a", "SVM_NAME": "svm1"}
+
+    def test_a_warm_container_reuses_the_clients_and_the_secret(self):  # #328
+        clock = [1000.0]
+        with mock.patch.dict(os.environ, self.ENV, clear=True), mock.patch.object(handler, "AwsAdapter") as adapter, \
+                mock.patch.object(handler, "OntapClient"), mock.patch.object(handler.time, "time", lambda: clock[0]):
+            adapter.return_value.secret_json.return_value = {"username": "u", "password": "p"}
+            handler._build().backend()
+            handler._build().backend()
+            self.assertEqual(adapter.call_count, 1)  # one set of boto3 clients
+            self.assertEqual(adapter.return_value.secret_json.call_count, 1)
+            clock[0] += handler.SECRET_TTL_SECONDS
+            handler._build().backend()
+            self.assertEqual(adapter.return_value.secret_json.call_count, 2)  # read again after the TTL
+
+    def test_an_ontap_401_drops_the_cached_secrets(self):
+        from drs_fsxn.ontap import OntapError
+        handler._CACHE["secrets"]["arn:secret:a"] = (handler.time.time(), {"username": "u", "password": "old"})
+        orch = mock.Mock()
+        orch.ladder_check.side_effect = OntapError("GET /cluster -> HTTP 401: unauthorized")
+        with mock.patch.object(handler, "_build", return_value=orch), self.assertRaises(OntapError):
+            handler.lambda_handler({"action": "ladder_check"}, None)
+        self.assertEqual(handler._CACHE["secrets"], {})
+        handler._CACHE["secrets"]["arn:secret:a"] = (handler.time.time(), {"username": "u", "password": "p"})
+        orch.ladder_check.side_effect = OntapError("GET /cluster -> HTTP 500: busy")
+        with mock.patch.object(handler, "_build", return_value=orch), self.assertRaises(OntapError):
+            handler.lambda_handler({"action": "ladder_check"}, None)
+        self.assertIn("arn:secret:a", handler._CACHE["secrets"])  # any other error keeps it
 
 
 if __name__ == "__main__":

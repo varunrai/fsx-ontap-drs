@@ -305,8 +305,9 @@ class FakeOntap:
     # san
     def luns(self, svm, **f):
         out = list(self.luns_.values())
-        if "name" in f:
-            out = [l for l in out if l["name"] == f["name"]]
+        if "name" in f:  # ONTAP query: "a|b" matches either name
+            names = set(f["name"].split("|"))
+            out = [l for l in out if l["name"] in names]
         if "location.volume.name" in f:
             out = [l for l in out if l["location"]["volume"]["name"] == f["location.volume.name"]]
         return out

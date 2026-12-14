@@ -2986,6 +2986,23 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(rec["lastVerifiedGood"], newer)  # its lockUntil is not moved: its lock was not extended
         self.assertTrue(any("drsfsxn_hourly.newer" in n and "not older than the anomaly" in n for n in orch.log))
 
+    def test_a_run_reads_each_hosts_luns_once(self):
+        # #328: the freeze looked the host's LUNs up again for every verified-point candidate (every LUN of the SVM)
+        gone = [{"snapshot": f"drsfsxn_hourly.gone{i}", "createTime": "1970-01-10T00:00:00Z"} for i in range(3)]
+        older = {"snapshot": LOCKED, "createTime": "1970-01-11T00:00:00Z", "lockUntil": LOCK_UNTIL}
+        orch, ontap, aws = self._orch(rec_extra={"lastVerifiedGood": gone[0], "verifiedHistory": gone + [older]})
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        reads, real = [], ontap.luns
+        ontap.luns = lambda svm, **f: reads.append(f) or real(svm, **f)
+        orch.ladder_check()
+        self.assertTrue(rec_of(aws)["anomaly"]["frozen"])  # it got through every candidate to the older point
+        self.assertEqual(len(reads), 1)
+        mapped = {lun["name"] for lun in ontap.luns_for_iqn("svm1", rec_of(aws)["iqn"])}
+        self.assertEqual(set(reads[0]["name"].split("|")), mapped)  # the host's LUNs by path, not the whole SVM
+        self.assertIsNone(orch._volumes_memo)  # nothing is kept past the run
+
     def test_a_pending_hit_recorded_in_a_short_rerun_does_not_come_back_after_a_clear(self):
         # #222: the rerun recorded the pending hit but kept the older sample with it, so it came back once
         orch, ontap, aws = self._orch(used=10)
@@ -3085,32 +3102,44 @@ class AnomalyTests(unittest.TestCase):
 class OntapConnectWaitTests(unittest.TestCase):
     """L-33: GETs ride out the management endpoint moving during an FSxN failover; writes never retry."""
 
-    def _client(self, failures):
-        import urllib.error
+    def _client(self, failures, answers=None):
+        """failures: requests that time out first. answers: what each later request gets: an int status, or an
+        exception raised when the request is sent (default 200 with an empty record list)."""
         from unittest import mock
         from drs_fsxn.ontap import OntapClient
         t = [0.0]
         c = OntapClient("mgmt", "u", "p", sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
-        calls = []
+        calls, conns, answers = [], [], list(answers or [])
 
         class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
+            def __init__(self, status):
+                self.status, self.will_close = status, False
 
             def read(self):
-                return b'{"records": []}'
+                return b'{"records": []}' if self.status < 400 else b'{"error": {"message": "nope"}}'
 
-        def urlopen(req, **kw):
-            calls.append(req.get_method())
-            if len(calls) <= failures:
-                t[0] += 30  # connect timeout
-                raise urllib.error.URLError("timed out")
-            return Resp()
+        class Conn:
+            def __init__(self, host, **kw):
+                self.closed = False
+                conns.append(self)
 
-        return c, calls, mock.patch("urllib.request.urlopen", urlopen)
+            def request(self, method, target, body=None, headers=None):
+                calls.append(method)
+                if len(calls) <= failures:
+                    t[0] += 30  # connect timeout
+                    raise TimeoutError("timed out")
+                self.answer = answers.pop(0) if answers else 200
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+
+            def getresponse(self):
+                return Resp(self.answer)
+
+            def close(self):
+                self.closed = True
+
+        c.conns = conns
+        return c, calls, mock.patch("http.client.HTTPSConnection", Conn)
 
     def test_get_waits_for_endpoint(self):
         c, calls, patch = self._client(failures=2)
@@ -3131,6 +3160,36 @@ class OntapConnectWaitTests(unittest.TestCase):
         with patch, self.assertRaises(OntapError):
             c.delete("/storage/volumes/x")
         self.assertEqual(calls, ["DELETE"])
+
+    def test_gets_share_one_kept_alive_connection(self):  # #328
+        c, calls, patch = self._client(failures=0)
+        with patch:
+            c.get("/cluster")
+            c.get("/storage/volumes")
+        self.assertEqual((calls, len(c.conns)), (["GET", "GET"], 1))
+
+    def test_a_closed_kept_alive_connection_is_replaced_once(self):
+        import http.client
+        c, calls, patch = self._client(failures=0, answers=[200, http.client.RemoteDisconnected("closed"), 200])
+        with patch:
+            c.get("/cluster")
+            self.assertEqual(c.get("/cluster"), {"records": []})
+        self.assertEqual((calls, len(c.conns), c.conns[0].closed), (["GET"] * 3, 2, True))
+
+    def test_a_write_is_never_sent_twice_even_on_a_closed_connection(self):
+        import http.client
+        from drs_fsxn.ontap import OntapConnectionError
+        c, calls, patch = self._client(failures=0, answers=[http.client.RemoteDisconnected("closed")])
+        with patch, self.assertRaises(OntapConnectionError):
+            c.delete("/storage/volumes/x")
+        self.assertEqual(calls, ["DELETE"])
+
+    def test_an_http_error_carries_the_answer(self):
+        from drs_fsxn.ontap import OntapConnectionError, OntapError
+        c, _, patch = self._client(failures=0, answers=[404])
+        with patch, self.assertRaisesRegex(OntapError, "HTTP 404.*nope") as cm:
+            c.get("/storage/volumes/x")
+        self.assertNotIsInstance(cm.exception, OntapConnectionError)  # not retried as an unreachable endpoint
 
 
 class BackendOwnershipTests(unittest.TestCase):
