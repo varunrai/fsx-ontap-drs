@@ -15,6 +15,11 @@
 #     i-0bbbbbbbbbbbbbbbb). One differing character makes it a hit.
 #   - anything under .git/, .terraform/ or .superpowers/ (git-ignored scratch)
 set -u
+# #320: mapfile -d needs bash >= 4.4; an older bash (macOS ships 3.2) must fail, never pass without scanning.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+  echo "check-no-ids: bash >= 4.4 is required (this is $BASH_VERSION)" >&2
+  exit 2
+fi
 if [ $# -eq 0 ]; then
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     cd "$(git rev-parse --show-toplevel)" || exit 2
@@ -35,9 +40,17 @@ PATTERN+='|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'               # e-mai
 TOKEN='[0-9]{12}|(i|vol|fs|sg|subnet|vpc|snap|eni|rtb|lt|s)-[0-9a-f]+|arn:aws[^ ]*'
 TOKEN+='|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 
-hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform \
-         --exclude-dir=.superpowers "$PATTERN" "$@" 2>/dev/null \
-  | while IFS= read -r line; do
+# #320: grep's own failure (a path that does not exist, an unreadable file) is status 2; it must fail the gate, so the
+# matches go through a file and the status is kept, instead of being lost in a pipe.
+_raw="$(mktemp)"; _err="$(mktemp)"; trap 'rm -f "$_raw" "$_err"' EXIT
+grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir=.terraform \
+  --exclude-dir=.superpowers "$PATTERN" "$@" >"$_raw" 2>"$_err"
+if [ $? -eq 2 ]; then
+  echo "check-no-ids: the scan failed, nothing was checked: $(head -c 300 "$_err")" >&2
+  exit 2
+fi
+
+hits=$(while IFS= read -r line; do
       m="${line#*:}"; m="${m#*:}"          # strip file:line:
       tok=$(printf '%s' "$m" | grep -oE "$TOKEN" | head -n1)
       [ -z "$tok" ] && tok="$m"
@@ -49,7 +62,7 @@ hits=$(grep -rInoE --binary-files=without-match --exclude-dir=.git --exclude-dir
           if [ -n "$hex" ] && ! printf '%s' "$hex" | grep -qE '[^'"${hex:0:1}"']'; then continue; fi ;;
       esac
       printf '%s:%s\n' "${line%%:*}:$(printf '%s' "${line#*:}" | cut -d: -f1)" "$tok"
-    done)
+    done <"$_raw")
 
 if [ -n "$hits" ]; then printf '%s\n' "$hits"; exit 1; fi
 exit 0

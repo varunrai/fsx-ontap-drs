@@ -32,11 +32,15 @@ fi
 DOC="$(tf_out lab_setup_document)"
 
 log "waiting for $SRC in SSM and for the rename to $HOST (user data reboots once)"
+renamed=false
 for i in $(seq 1 30); do
   wait_ssm_online "$SRC"
-  [[ "$(run_ps "$SRC" '$env:COMPUTERNAME' | tr -d '\r\n ')" == "$HOST" ]] && break
+  [[ "$(run_ps "$SRC" '$env:COMPUTERNAME' | tr -d '\r\n ')" == "$HOST" ]] && { renamed=true; break; }
   sleep 30
 done
+# #320: carrying on would run the MPIO reboots on a server that has the wrong hostname
+$renamed || die "$SRC was not renamed to $HOST after 30 checks (about 15 minutes); check its user data"
+
 
 # mpio_state: none (MPIO not installed), installed (not claiming iSCSI yet) or claimed
 mpio_state() {
