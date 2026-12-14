@@ -96,3 +96,18 @@ output "backends" {
 output "lock_max_hours" {
   value = module.orchestrator.lock_max_hours
 }
+
+output "backup_vault_name" {
+  description = "Standard AWS Backup vault (null without enable_backup); scripts/backup-restore-test.sh reads it."
+  value       = var.enable_backup ? module.backup[0].vault_name : null
+}
+
+output "backup_restore_role_arn" {
+  description = "IAM role for AWS Backup restores (null without enable_backup); scripts/backup-restore-test.sh reads it."
+  value       = var.enable_backup ? module.backup[0].restore_role_arn : null
+}
+
+output "backup_failed_jobs_rule" {
+  description = "EventBridge rule that sends failed backup and copy jobs to the alert topic (null without enable_backup)."
+  value       = var.enable_backup ? module.backup[0].failed_jobs_rule_name : null
+}

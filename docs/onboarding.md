@@ -323,7 +323,8 @@ possible at onboarding with `--settings '{"allowFenceStop":true}'`), and see the
 ### Backup copy (AWS Backup)
 
 The locked snapshots live on the file system they protect. For the loss of a volume or the file system, deploy
-`modules/backup` next to the orchestrator (in `examples/existing` or your own root module). It backs up every FSx
+`modules/backup` next to the orchestrator: `enable_backup = true` in `examples/existing` (with `backup_*` inputs for
+the settings below), or the module in your own root module. It backs up every FSx
 volume tagged `drs-fsxn:protect=true` (onboarding sets the tag) to a vault, and optionally copies each recovery
 point to a logically air-gapped vault and to a vault you name in another account or Region.
 
@@ -338,7 +339,12 @@ module "backup" {
 
 - The defaults: a backup every 6 hours (`schedule`, AWS Backup cron in UTC) kept 7 days (`retention_days`);
   `air_gapped_retention_days` (at least 7), `copy_to_vault_arn` and `copy_retention_days` (35) for the copies. The
-  module's outputs are `vault_name`, `vault_arn`, `air_gapped_vault_arn`, `plan_id` and `restore_role_arn`.
+  module's outputs are `vault_name`, `vault_arn`, `air_gapped_vault_arn`, `plan_id`, `restore_role_arn` and
+  `failed_jobs_rule_name`.
+- Failed jobs alert: with `alert_failed_jobs = true` and `alert_topic_arn` (the orchestrator's `sns_topic_arn` in both
+  examples), a backup
+  job of the vault that ends `FAILED`, `ABORTED` or `EXPIRED`, and a copy job out of it that ends `FAILED`, are
+  published to that topic. The orchestrator's topic lets EventBridge rules of the account publish.
 - Never set `force_destroy` outside a test environment: a destroy would take the recovery points with it.
 - An air-gapped vault cannot be deleted before its recovery points reach their minimum retention, and it bills
   until then.
@@ -349,8 +355,8 @@ module "backup" {
 - Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --vault <vault_name>
   --role-arn <restore_role_arn> --yes` restores the newest recovery point to a scratch volume, compares the LUNs and
   deletes it (only the scratch volume of that run, by its exact name). The script reads `--vault` and `--role-arn`
-  from the Terraform outputs `backup_vault_name` and `backup_restore_role_arn` when they exist; `examples/lab` has
-  them, `examples/existing` does not, so pass them (or add those outputs to your root). Run it monthly: the status
+  from the Terraform outputs `backup_vault_name` and `backup_restore_role_arn` when they exist; both examples have
+  them (`examples/existing` with `enable_backup`). In your own root module, pass them or add those outputs. Run it monthly: the status
   page warns after 30 days. With several file systems on one orchestrator
   it reads the LUNs and records the result through the volume's own file system (the registry entry with its FSx
   id). A real restore is in the [lab guide](lab-guide.md#restore-from-the-aws-backup-copy).

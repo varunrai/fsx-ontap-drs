@@ -242,3 +242,46 @@ variable "status_readiness_ttl_seconds" {
   type        = number
   default     = 300
 }
+
+# #328: the AWS Backup copy (modules/backup), off by default
+variable "enable_backup" {
+  description = "Deploy modules/backup: an AWS Backup plan for every FSx volume onboard.sh tags drs-fsxn:protect=true. Failed backup and copy jobs alert through the orchestrator's SNS topic."
+  type        = bool
+  default     = false
+}
+
+variable "backup_schedule" {
+  description = "When AWS Backup copies the protected volumes (AWS Backup cron, UTC)."
+  type        = string
+  default     = "cron(0 */6 * * ? *)"
+}
+
+variable "backup_retention_days" {
+  description = "How long recovery points stay in the standard vault."
+  type        = number
+  default     = 7
+}
+
+variable "backup_air_gapped" {
+  description = "Also copy every recovery point into a logically air-gapped vault (it cannot be deleted, and bills, until its minimum retention has passed)."
+  type        = bool
+  default     = false
+}
+
+variable "backup_air_gapped_retention_days" {
+  description = "Minimum retention of the air-gapped vault, in days (at least 7)."
+  type        = number
+  default     = 7
+}
+
+variable "backup_copy_to_vault_arn" {
+  description = "Optional vault ARN in another account or Region that every recovery point is also copied to."
+  type        = string
+  default     = ""
+}
+
+variable "backup_copy_retention_days" {
+  description = "How long copies in backup_copy_to_vault_arn are kept."
+  type        = number
+  default     = 35
+}
