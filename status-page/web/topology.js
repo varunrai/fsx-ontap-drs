@@ -132,12 +132,24 @@
   // what a host's table lists: its production volumes and its own clones
   const claims = (d, h) => hostVolumes(d, h).filter((v) => v.kind !== "clone" || v.host === h.hostname);
 
+  // the parent keys of everything a host's tables list
+  const claimedKeys = (d, h) => new Set(parentsOf(d, claims(d, h)).map((p) => p.key));
+  const tableKey = (d, h, fsId) => (fsIdsOf(h, d).length > 1 ? `${hostKey(h)}|${fsId}` : hostKey(h));
+
+  // Where a volume (by the key of its production volume) is compared: the selected host's table if it is theirs, else the
+  // first host's that claims it, else the SVM's "Other volumes".
+  function locate(d, key, selected) {
+    const [fsId, svm] = key.split("|"), hosts = d.hosts || [], mine = (h) => claimedKeys(d, h).has(key);
+    const sel = hosts.find((h) => hostKey(h) === selected) || hosts.find((h) => h.hostname === selected);
+    const h = sel && mine(sel) ? sel : hosts.find(mine);
+    return { hostKey: h ? hostKey(h) : null, fsId, svm, table: h ? tableKey(d, h, fsId) : `other|${fsId}|${svm}` };
+  }
+
   function hostTable(d, h, fsId, selected, opts) {
     const own = (h.instances || []).filter((i) => i.role !== "drill");  // a drill maps clones, not the production LUNs
     const mapped = (name) => new Set(own.flatMap((i) => i.luns || []).filter((l) => l.volume === name).map((l) => l.lun));
     const numbers = new Map(drills(d, h, opts.now).map((x) => [x.id, x.n]));  // one numbering per host, over all its file systems
-    const key = fsIdsOf(h, d).length > 1 ? `${hostKey(h)}|${fsId}` : hostKey(h);
-    const t = tableOf(d, key, claims(d, h).filter((v) => volFs(v, d) === fsId), h.instances, numbers, opts, mapped);
+    const t = tableOf(d, tableKey(d, h, fsId), claims(d, h).filter((v) => volFs(v, d) === fsId), h.instances, numbers, opts, mapped);
     const prod = (h.instances || []).find((i) => i.production);
     return { ...t, open: selected || t.pastTtl, hostname: h.hostname, volumeCount: t.rows.length,
       production: prod ? { instanceId: prod.instanceId, role: prod.role } : null };
@@ -199,5 +211,5 @@
     return { empty: !clones.length, start, end, nowPct: pct(now), rows: rows.map((r) => ({ kind: r.kind, label: r.label, drills: r.marks.map(mark) })) };
   }
 
-  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints, shown, panel, timeline };
+  return { fileSystemsOf, fsIdsOf, volFs, volKey, sameSvm, svmsOf, short, hostVolumes, drills, drillsFrom, lanes, endpoints, shown, panel, timeline, parents: parentsOf, claimedKeys, locate };
 });

@@ -159,5 +159,15 @@ class TimelineModelTest(unittest.TestCase):
         self.assertEqual([c["n"] for c in got["groups"][0]["hosts"][0]["columns"]], [1, 4, 5])
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class LocateTest(unittest.TestCase):
+    def test_the_selected_hosts_table_else_the_first_that_claims_it_else_other(self):
+        d = payload([vol("data"), vol("b"), vol("free")], [host(), host("B01", volumes=("b", "data"))])
+        at_ = lambda name, selected: run("T.locate(d,'%s|svm1|%s','%s')" % (FS, name, selected), d)
+        self.assertEqual(at_("data", "B01")["table"], "B01")
+        self.assertEqual(at_("b", "APP01"), {"hostKey": "B01", "fsId": FS, "svm": "svm1", "table": "B01"})
+        self.assertEqual(at_("free", "APP01"), {"hostKey": None, "fsId": FS, "svm": "svm1", "table": "other|%s|svm1" % FS})
+
+
 if __name__ == "__main__":
     unittest.main()

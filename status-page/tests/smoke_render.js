@@ -100,6 +100,8 @@ const { ctx, store, el, urls, rootProps, tick } = page;
     clickNote(noteOf("lag").id);
     if (!scrolled || scrolled.behavior !== "auto") failures.push(`deep link: scrolled ${JSON.stringify(scrolled)} under reduced motion, expected auto`);
     delete ctx.matchMedia;
+    clickNote(noteOf("clones").id);  // clones are compared in the drills panel
+    if (!pulsed("#drills")) failures.push("deep link (clones): the drills panel was not pulsed");
     // #137: the bell opened from the keyboard (a click with detail 0) moves focus into the panel; a mouse click does not
     let focused = 0;
     el("x").focus = () => { focused++; };

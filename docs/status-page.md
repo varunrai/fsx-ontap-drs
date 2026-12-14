@@ -28,14 +28,19 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   the iSCSI paths per MPIO session (source blue, drill pink, recovery orange, each with its own line pattern; a down
   path is red), the FSxN HA pair, production volumes with their drill
   FlexClones and QoS, DRS replication, and a fenced source greyed out.
+- **SVM lanes:** each file system box holds one lane per SVM, drawn across the two nodes, with that SVM's iSCSI
+  endpoint on each node and its volumes. The selected host's SVM is first and open; every other SVM is a one-line lane
+  that opens on click (or Enter). A lane names its problems: an endpoint down or away from home, clones past their TTL,
+  a host that needs attention, or an SVM that could not be read. A volume cloned more than once is one stacked tank with
+  a ×N badge; hovering it lists every clone with its drill, host, age, TTL, ONTAP used and QoS.
 - **Tiering:** each file system has a Storage tiers card. The SSD tier is a bar against its provisioned size with the 85%
   critical line marked (amber from 70%, the same lines as the file system health). The capacity pool has no provisioned
   size, so it is a number, its share of the data and a two-hour trend that grows as data cools out of the SSD tier; it
   raises no alert, and nothing is drawn when CloudWatch reports no pool figure. Hovering either row gives exact
   figures. With several file systems, a total sits above the list (SSD used of provisioned, the pool, and a chip for the
   file systems over 85% that selects them), and each group header and the filter's hover text name SSD and pool. Per
-  volume, a popup beside the volume shows how much is on SSD and how much is in the capacity pool, with its tiering policy
-  (SSD only, Snapshots → pool, Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume row once part
+  volume, a popup beside the volume's tank shows how much is on SSD and how much is in the capacity pool, with its tiering policy
+  (SSD only, Snapshots → pool, Auto → pool, All → pool), and a thin SSD | pool bar appears under a volume's line in the side panel once part
   of it has tiered out. The volume figures come from ONTAP's volume space footprints, read through the same read-only
   batch as everything else. In the diagram, each volume tank shows the part of the volume that has cooled into the
   capacity pool as a pale layer sinking to the bottom, and each file system box has a tier base under it: the SSD tier
@@ -48,7 +53,17 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
   written), and how old the guest report is (amber after an hour: it refreshes every 30 minutes). On a drill or
   recovery instance, a drive that did not come back shows as a dashed gap and the count reads "20 of 22 drives".
 - **The post-launch pipeline** step by step, an **FSxN panel** (SSD capacity, the capacity pool with the share of data
-  that has tiered out, throughput, IOPS, latency, endpoints, clones with TTL) and an **event feed** of DRS jobs and post-launch runs from the last 24 hours.
+  that has tiered out, throughput, IOPS, latency, the iSCSI endpoints as an SVM by node table, and one line per volume
+  with its used bar, its number of clones and "past TTL"; clicking a line opens the volume in the panel below) and an
+  **event feed** of DRS jobs and post-launch runs from the last 24 hours.
+- **Volumes and drills** (under the diagram), for the selected host or for every host on its file system:
+  - A timeline of when each drill cloned each volume and when that clone's TTL ends. A clone past its TTL is drawn red
+    up to now and says "past TTL, still there".
+  - A table per host: production beside each drill's clones, volume by volume and LUN by LUN. A volume added after a
+    drill reads "not cloned". Up to three drills have a column; with more, the two newest and every past-TTL one do.
+    A long LUN list is a strip of drive tiles until expanded.
+  - Selecting a drill marks it in the timeline and the table (Esc clears it). Volumes and clones that no listed host
+    claims are under **Other volumes**.
 - **Several file systems:** one orchestrator serving several file systems, or one deployment per file system, shown together and grouped ([below](#several-file-systems)).
 - **Onboarding & readiness** (second tab, `#readiness`): live `onboard.sh` progress and a standing check that every
   onboarded host is still set up the way onboarding left it ([below](#onboarding-and-readiness)).
@@ -74,6 +89,8 @@ all of them at once:
   limit below), the demo scenario ⑦ shows it.
 - **Diagram:** one FSxN box per file system the selected host uses, with that host's volumes; the other hosts'
   volumes on the same file system are summarised as a count, not drawn.
+- **Several SVMs on one file system** (one deployment per SVM, or one registry entry per SVM) are one box with one lane
+  per SVM; its capacity and metrics are counted once, and their hosts share one host group.
 - **Storage panel:** one panel per file system, open for the selected host's file systems and collapsed to a one-line
   summary (capacity, IOPS, latency, volumes, warning) for the others.
 - **Readiness tab:** the matrix is grouped by file system. Hosts are addressed by `<backend>/<hostname>`, so two

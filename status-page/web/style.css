@@ -298,22 +298,21 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .eptable tr.sel th { color: var(--text); font-weight: 700; }
 .eptable td.down { color: var(--red); }
 .list { margin-top: 10px; }
-.list .r { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding: 5px 0; border-bottom: 1px dashed #1b2a45; font-size: 12px; }
-.list .r > span { white-space: nowrap; }
-.list .r .nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.list .r:last-child { border-bottom: 0; }
+.list h4 { margin: 8px 0 2px; font: 600 12px var(--mono); color: var(--dim); }
+/* one volume per line: name and clones, the used bar, then the tier split */
+.vline { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; width: 100%; padding: 6px 4px; text-align: left; font: 12px var(--mono); color: var(--text); background: none; border: 0; border-bottom: 1px dashed #1b2a45; cursor: pointer; }
+.vline:hover { background: #22d3ee0d; }
+.vline:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.vline .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vline .bar { display: block; }
+.vline .more { color: var(--drill); } .vline .past { color: var(--red); }
 .bar { height: 4px; background: #1b2a45; border-radius: 3px; overflow: hidden; margin-top: 3px; grid-column: span 2; }
 .bar > span { display: block; height: 100%; background: var(--blue); transition: width .8s; }
-.bar.ttl > span { background: linear-gradient(90deg, var(--drill), var(--amber)); }
-.bar.ttl.expired > span { background: var(--red); }
 .kind { font: 600 12px var(--mono); padding: 0 5px; border-radius: 4px; margin-left: 4px; }
 .kind.prod { color: var(--blue); border: 1px solid #60a5fa66; } .kind.clone { color: var(--drill); border: 1px solid #d65db166; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; }
 .dot.up { background: var(--green); box-shadow: 0 0 6px var(--green); } .dot.down { background: var(--red); }
 
-.list .r[data-tip] { cursor: pointer; }
-.list .r[data-tip]:hover { background: #22d3ee08; }
-.lchips { grid-column: span 2; display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
 .lchip { font: 12px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid #2a4372; color: var(--text);
   background: linear-gradient(90deg, var(--lc) var(--p), transparent var(--p)); }
 .lchip.ok { --lc: #34d39933; } .lchip.warn { --lc: #fbbf2440; } .lchip.crit { --lc: #f8717150; }
@@ -362,10 +361,11 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .htable > summary { padding: 7px 10px; font-size: 13px; cursor: pointer; }
 .htable > summary b { font-family: var(--mono); }
 .dscroll { overflow-x: auto; }
-.dtab { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+.dtab { width: 100%; border-collapse: separate; border-spacing: 0;  /* so a sticky cell keeps its own borders */
+  font: 12px var(--mono); }
 .dtab th, .dtab td { text-align: left; vertical-align: top; padding: 5px 10px; min-width: 150px; font-weight: 400; border-top: 1px solid var(--line); }
 /* the production column stays put while the drill columns scroll sideways under it */
-.dtab th:first-child { position: sticky; left: 0; z-index: 1; min-width: 230px; background: var(--panel2); border-right: 1px solid var(--line); }
+.dtab th:first-child { position: sticky; left: 0; z-index: 1; min-width: 230px; background: var(--panel2); border-right: 2px solid var(--line); }
 .dtab .sub { display: block; }
 .dtab .vr > * { border-top-color: #2a4372; }
 .dtab .vr b { color: var(--text); font-weight: 700; }
@@ -378,7 +378,7 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .dtab th.dr.sel { background: #22d3ee14; box-shadow: inset 0 2px 0 var(--cyan); }
 /* the timeline: a label column and a time track in percent, one line per drill so no two overlap */
 .tl { margin-bottom: 10px; font: 12px var(--mono); }
-.tl-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px; align-items: center; }
+.tl-row { display: grid; grid-template-columns: min(170px, 30%) minmax(0, 1fr); gap: 10px; align-items: center; }
 .tl-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-row.k-svm .tl-l { font-weight: 700; margin-top: 4px; }
 .tl-row.k-volume .tl-l { padding-left: 12px; color: var(--dim); }
@@ -398,6 +398,11 @@ svg .lunbadge.prod { stroke: var(--blue); } svg .lunbadge.clone { stroke: var(--
 .tl-n, .tl-note { position: absolute; top: 0; line-height: 16px; padding: 0 4px; white-space: nowrap; background: var(--panel); border-radius: 3px; }
 .tl-note { color: var(--red); }
 .tl-key { margin-top: 4px; }
+
+@media (max-width: 600px) {  /* room for a drill column beside the fixed production column */
+  .dtab th, .dtab td { min-width: 130px; }
+  .dtab th:first-child { min-width: 170px; }
+}
 
 /* ------------------------------------------------ pipeline */
 .pipe { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0; margin-top: 4px; }

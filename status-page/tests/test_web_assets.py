@@ -207,7 +207,7 @@ class TierViewTest(unittest.TestCase):
     def test_sizes_and_lun_order_come_from_the_tested_helpers(self):
         js = read("app.js")
         self.assertIn("Drives.fmtGiB(v)", js)
-        self.assertGreaterEqual(js.count("Drives.byLunName(x.name, y.name)"), 2)  # the volume popup and the volume row chips
+        self.assertGreaterEqual((js + read("panel.js")).count("Drives.byLunName(x.name, y.name)"), 2)  # the volume popup and the drills table
 
     def test_volume_rows_say_how_much_is_in_the_pool(self):
         self.assertIn("tierRow(v)", read("app.js"))

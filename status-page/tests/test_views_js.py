@@ -176,6 +176,37 @@ class EndpointTableTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
+class SidePanelTest(unittest.TestCase):
+    def test_one_line_per_production_volume(self):
+        panel = html(APP, "#storage")
+        self.assertEqual(panel.count('class="vline"'), 8)
+        self.assertIn("+2 clones", panel)
+        self.assertIn("past TTL", panel)
+        self.assertNotIn("lchip", panel)
+
+    def test_choosing_another_hosts_volume_opens_it_in_the_panel(self):
+        panel = html(APP, "#drills", "p.click('#storage','open-vol','%s|svm_sql|sql01_data');await p.tick();" % FS)
+        self.assertRegex(panel, r'data-scope="all" aria-pressed="true"')
+        self.assertRegex(panel, r'<details class="htable" data-host="SQL01" open')
+
+    def test_a_same_named_volume_of_another_svm_is_dimmed(self):
+        panel = html(APP, "#storage")
+        self.assertIn('data-open-vol="%s|svm_sql|app01_data" style="opacity:.55"' % FS, panel)
+        self.assertIn('data-open-vol="%s|svm_dr|app01_data" style=""' % FS, panel)
+
+    def test_a_poll_keeps_the_keyboard_on_a_volume_line(self):
+        got = page(APP, """const s=p.el('#storage');let focused=null;s.contains=()=>true;s.querySelector=(q)=>({focus:()=>{focused=q}});
+            p.ctx.document.activeElement={dataset:{focus:'vol:%s|svm_dr|app01_data'}};await p.tick();
+            console.log(JSON.stringify([focused,p.html('#storage')]));""" % FS)
+        self.assertEqual(got[0], '[data-focus="vol:%s|svm_dr|app01_data"]' % FS)
+        self.assertIn('data-focus="vol:%s|svm_dr|app01_data"' % FS, got[1])
+
+    def test_a_clone_whose_volume_is_gone_keeps_its_line(self):
+        panel = html(APP, "#storage", "p.patch(d=>{d.volumes=d.volumes.filter(v=>!(v.name==='sql01_log'&&v.kind!=='clone'));return d});await p.tick();")
+        self.assertIn('data-open-vol="%s|svm_sql|sql01_log"' % FS, panel)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
 class DrillPanelTest(unittest.TestCase):
     def test_opens_on_the_selected_host(self):
         panel = html(APP, "#drills")
@@ -237,6 +268,9 @@ class TimelineViewTest(unittest.TestCase):
             await p.tick();console.log(JSON.stringify([p.html('#drills'),p.html('#arch'),p.html('#storage')]));""")
         for part in got:
             self.assertNotIn("NaN", part)
+
+    def test_the_past_ttl_note_cannot_run_past_its_track(self):
+        self.assertRegex(html(APP, "#drills"), r'class="tl-note" style="left:min\([\d.]+%, calc\(100% - \d+ch\)\)"')  # a narrow page cut it off
 
     def test_timeline_rows_are_not_host_cards(self):
         got = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();")

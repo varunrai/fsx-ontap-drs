@@ -36,7 +36,8 @@
     function mark(x, row, nowPct, t, now) {
       const at = (p) => `${p.toFixed(2)}%`, sel = ui.drillSel === x.id;
       const to = x.toPct == null ? "" : `${x.pastTtl ? "" : `<i class="left" style="left:${at(nowPct)};width:${at(Math.max(0, x.toPct - nowPct))}"></i>`}<i class="end" style="left:${at(x.toPct)}"></i>`;
-      const late = x.pastTtl ? `<span class="tl-note" style="${nowPct > 70 ? `right:${at(100 - nowPct)}` : `left:${at(nowPct)}`}">past TTL, still there</span>` : "";
+      // the note starts at now, but moves left rather than run past the track
+      const late = x.pastTtl ? `<span class="tl-note" style="left:min(${at(nowPct)}, calc(100% - 23ch))">past TTL, still there</span>` : "";
       const clone = t.get(`${x.id}|${row.label}`);
       const made = clone?.createdAt ? `cloned ${dur((now - Date.parse(clone.createdAt)) / 1000)} ago` : "clone time not recorded";
       const left = clone?.expiresAt ? (Date.parse(clone.expiresAt) - now) / 1000 : null;
@@ -65,7 +66,7 @@
     // a volume's row, then its LUNs; a long LUN list is a strip of tiles until the reader expands it
     function volumeRows(t, row) {
       const v = row.volume, key = `${t.key}|${row.key}`, older = t.older ? "<td></td>" : "";
-      const luns = [...row.luns].sort((a, b) => Drives.byLunName(a.name, b.name));
+      const luns = [...row.luns].sort((x, y) => Drives.byLunName(x.name, y.name));
       const long = luns.length > Drives.TABLE_MAX, open = !long || ui.volOpen.has(key);
       let out = `<tr class="vr" data-vol="${esc(row.key)}"><th scope="row"><b>${esc(row.name)}</b>${sub(v ? `used ${gib(v.usedGiB)} of ${gib(v.sizeGiB)} · ${v.iops ?? "—"} iops · ${v.latencyMs ?? "—"} ms` : "not listed")}</th>${
         row.cells.map((c) => `<td>${c ? `ONTAP used ${gib(c.usedGiB)}` : NONE}</td>`).join("")}${older}</tr>`;
@@ -102,7 +103,7 @@
         .flatMap((t) => t.drills.flatMap((x) => Object.entries(x.clones).map(([name, c]) => [`${x.id}|${name}`, c]))));
       const fss = Topology.fileSystemsOf(d), severalFs = new Set(groups.map((g) => g.fsId)).size > 1;
       const fsName = (id) => { const f = fss.find((x) => x.id === id) || {}; return f.name || f.backend || id; };
-      const scope = (id, label) => `<button type="button" data-scope="${id}" data-focus="scope:${id}" aria-pressed="${ui.scope === id}">${label}</button>`;
+      const scope = (id, label) => `<button type="button" data-scope="${id}" aria-pressed="${ui.scope === id}" data-focus="scope:${id}">${label}</button>`;
       return `<h3>Volumes and drills</h3><div class="dscope" role="group" aria-label="Which hosts are listed">${scope("host", host ? `${esc(host.hostname)} only` : "Selected host")}${scope("all", "All on this file system")}</div>${groups.length ? timeline(d, opts, clones) : ""}${
         groups.map((g) => `${groups.length > 1 ? `<h4>SVM ${esc(g.svm)}${severalFs ? ` · ${esc(fsName(g.fsId))}` : ""}</h4>` : ""}${
           g.readFailed ? `<p class="unread">SVM ${esc(g.svm)} could not be read</p>` : ""}${
