@@ -4,14 +4,15 @@ What was tested, what it found and what closed it. The solution was validated in
 a real recovery including a network partition with the old source still running, failback, iSCSI path loss and FSxN
 HA failover), again after the refactor (2026-11, the live runs listed in section 5), for the locked restore points
 and the AWS Backup copy (2026-12, section 6), for several file systems and SVMs on one orchestrator (2026-12,
-section 7) and for DRS's OPTIMAL launch mode and the run 10 follow-ups (2026-12, section 8). Each finding's row
+section 7), for DRS's OPTIMAL launch mode and the run 10 follow-ups (2026-12, section 8) and for the 2026-12 review fixes
+live and the fixes they led to (2026-12, section 9). Each finding's row
 says whether it was fixed (with a regression test), documented or left open, and the gaps' last column links the
 issues that remain. What a run did not cover is listed at the end of its section. Open work is in [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues). The detail behind
 each safety control is in [safety-model.md](../safety-model.md) and [architecture.md](../architecture.md).
 
 `G-` (gap), `T-` (test), `B-` (bug), `L-` (lab finding), `F-` (post-refactor finding), `R-` and `R-F` (restore-point
-tests and findings, section 6), `M-` and `M-F` (several file systems, section 7) and `N-` (OPTIMAL launches,
-section 8) are stable names. They appear in code comments and in the other docs and are **lab-internal references,
+tests and findings, section 6), `M-` and `M-F` (several file systems, section 7), `N-` (OPTIMAL launches,
+section 8) and `O-` (the review fixes live, section 9) are stable names. They appear in code comments and in the other docs and are **lab-internal references,
 not tickets**. Paths below are as
 they were at the time (`lambda/`, `terraform/`, `guest/` are now `src/orchestrator/`, `examples/lab/` and
 `src/guest/`). Account and instance ids are placeholders.
@@ -331,3 +332,50 @@ Two findings were fixed and deployed during the run. The lab was up 5 h 44 min (
 | <a id="n-f5"></a>N-F5 | Enabling the hosted page with a second SVM needs an `additional_status_ontap` entry for it; one cluster-scoped read-only user serves both | As designed (validation message names it) |
 
 Not covered: the air-gapped vault copy and the #200 takeover live.
+
+## 9. The 2026-12 review fixes live, and the fixes they led to (2026-12)
+
+Lab run 12 checked the fixes of the 2026-12 code review (PRs #293 to #345, issues #274 to #327) on a live lab, and
+the open items of [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205). The run used ap-southeast-1, FSx for
+ONTAP 9.19.1P4D3 and two 128 MBps file systems on one orchestrator:
+- `default` (`svm_drs` on the first file system): APP01, the ladder host (`5min:12:1`, `lock_max_hours = 1`), OPTIMAL;
+- `secondary` (`svm_drs` on a second file system): APP03, the ladder, OPTIMAL.
+
+`enable_backup` and the hosted status page were on (a read-only `fsxadmin-readonly` user per file system). Five
+findings were fixed, merged and deployed into the running lab, and the tests were run again (O-G). The lab was
+deployed at 01:51Z; this section covers it until 12:02Z.
+
+| Test | Covered | Result |
+|------|---------|--------|
+| <a id="o-a1"></a>O-A1 | Fresh deploy with `lab-up.sh --yes --onboard-all` | Pass: 101 resources, the file systems in 14 and 15 min, both hosts onboarded 37 min after the start. The second file system's resources are named `drs-fsxn-secondary*` ([#313](https://github.com/varunrai/fsx-ontap-drs/issues/313)); preflight read the IQN from the host ([#279](https://github.com/varunrai/fsx-ontap-drs/issues/279)) |
+| <a id="o-a2"></a>O-A2 | Terraform and IAM after the deploy | Pass: a second plan had no changes ([#314](https://github.com/varunrai/fsx-ontap-drs/issues/314)). The DiskReport association targets `tag:drs-fsxn:deployment`, and the disk reports reached the status page ([#317](https://github.com/varunrai/fsx-ontap-drs/issues/317)). The recovery role is denied every backend's host records, and the Lambda has `RECOVERY_ROLE_NAME` and `ssm:GetAutomationExecution` ([#316](https://github.com/varunrai/fsx-ontap-drs/issues/316)) |
+| <a id="o-b1"></a>O-B1 | ONTAP paging ([#280](https://github.com/varunrai/fsx-ontap-drs/issues/280)) | Pass: `ontap_get` on the iSCSI sessions with `max_records: 1` returned all 4 on each file system |
+| <a id="o-b2"></a>O-B2 | Lambda errors in the scripts ([#281](https://github.com/varunrai/fsx-ontap-drs/issues/281)) | Pass: an unknown action makes `invoke_lambda` exit 1 with the Lambda's message |
+| <a id="o-b3"></a>O-B3 | Setting types ([#327](https://github.com/varunrai/fsx-ontap-drs/issues/327)) | Pass: `sessionsPerTarget` 9, `"2"` and `true`, `bootLogin: "true"` and `allowFenceStop: 1` were refused; the host record was unchanged, byte for byte |
+| <a id="o-b4"></a>O-B4 | Preflight with another host's IQN ([#279](https://github.com/varunrai/fsx-ontap-drs/issues/279)) | Pass: `host_iqn` FAIL, naming the IQN the host reports |
+| <a id="o-b5"></a>O-B5 | One unreachable file system ([#290](https://github.com/varunrai/fsx-ontap-drs/issues/290), [#286](https://github.com/varunrai/fsx-ontap-drs/issues/286), [#325](https://github.com/varunrai/fsx-ontap-drs/issues/325)) | Pass: with the Lambda's 443 rule on `secondary` removed, `ladder_check` took 172 s (one 150 s wait, then "not retried yet") and checked `default`. The status page showed APP03 as `warn` ("could not read ONTAP"), not healthy, and cleared 23 s after the rule was back |
+| <a id="o-b6"></a>O-B6 | A second igroup mapping a host LUN ([#278](https://github.com/varunrai/fsx-ontap-drs/issues/278)) | Pass: with `ig_foreign_lab` mapping APP03's `lun0`, the restore was refused, naming the foreign initiator; without it, the dry run gave a plan |
+| <a id="o-b7"></a>O-B7 | Restore under an anomaly ([#274](https://github.com/varunrai/fsx-ontap-drs/issues/274)) | Pass, five cases: the default refused when no verified point is older than `since`; a newer named snapshot refused; an older one planned; `--allow-after-anomaly` planned; with `since` moved later, the default took `lastVerifiedGood`. `clear_anomaly` kept the reason in `anomalyHistory` |
+| <a id="o-b8"></a>O-B8 | `lastVerifiedGood` drill after an anomaly ([#275](https://github.com/varunrai/fsx-ontap-drs/issues/275)) | Pass: prepare failed closed before cloning ("was not taken before the anomaly"); the drill was contained (no sessions) and no clone was made |
+| <a id="o-c1"></a>O-C1 | OPTIMAL drill of APP01 | The attach passed: post-convert waited 280 s across its restart, the drill IQN had 4 sessions, D: and E: were healthy, and `lastVerifiedGood` was recorded. DRS reported its post-launch action FAILED ([O-F2](#o-f2)) |
+| <a id="o-c2"></a>O-C2 | Who may start the attach ([#316](https://github.com/varunrai/fsx-ontap-drs/issues/316)) | Pass: `ExecutedBy` for an instance-profile session is `arn:aws:sts::<account>:assumed-role/<prefix>-recovery/<instance-id>`, and every launch logged "started by the instance itself". From the drill instance, the host records of both backends were denied. AttachLuns for the production instance was refused ("may attach only itself"), and AttachLuns for itself with `AllowFenceStop=true` was refused ("break-glass parameter"); nothing was changed |
+| <a id="o-c3"></a>O-C3 | Containment of a logged-in drill ([#276](https://github.com/varunrai/fsx-ontap-drs/issues/276)) | Pass: the refused run's failure path ran `finalize` (`Failed`): "4 iSCSI session(s) shut down"; ONTAP showed only the production IQN, and the guest had 0 connections and could not reach 3260 |
+| <a id="o-c4"></a>O-C4 | The #276 premise and the stop permission | Settled. After the drill's interface was moved into the isolated group by hand, 150 write-through writes to D: over 150 s all succeeded (6 to 8 ms), ONTAP kept the drill IQN's 4 sessions, and only new connections to 3260 failed. `finalize` then shut the sessions down, and the next write failed ("The device is not connected"). The IAM simulator allows `ec2:StopInstances` on the drill (tagged `drs-fsxn:host`) through `Ec2FenceStop`, and denies it without the tag |
+| <a id="o-c5"></a>O-C5 | Real OPTIMAL recovery of APP03 (`allowFenceStop`) | Pass: the source was stopped and its 4 sessions shut down, and the IQN was rotated. 4 sessions from the new IQN; D: and E: had the production markers written just before. `drs-test.sh terminate` of the recovery instance without `CONFIRM=yes` was refused ([#321](https://github.com/varunrai/fsx-ontap-drs/issues/321)) |
+| <a id="o-c6"></a>O-C6 | A drill of APP03 after its recovery ([#318](https://github.com/varunrai/fsx-ontap-drs/issues/318)) | The drill was accepted through the record's `previousInstanceId` and attached, but DRS terminated the recovered server when it launched the drill ([O-F4](#o-f4)) |
+| <a id="o-d1"></a>O-D1 | Status page | Pass: the hosted JSON had no instance, file system, `svm-`, `fsvol-`, `snap-`, `eni-`, `vpc-` or `ami-` ID, account number, ARN, IQN or real IP address ([#324](https://github.com/varunrai/fsx-ontap-drs/issues/324)). The local server returned 403 for a foreign, missing or wrong-port `Host` ([#323](https://github.com/varunrai/fsx-ontap-drs/issues/323)). A malformed disk report dropped only that host's drives ([#287](https://github.com/varunrai/fsx-ontap-drs/issues/287)) |
+| <a id="o-e1"></a>O-E1 | AWS Backup restore (#205, from #222) | Pass: `backup-restore-test.sh` restored APP01's newest recovery point to the exact scratch name asked for, compared the LUNs and deleted it (501 s). The restore metadata is an object whose `OntapConfiguration` is a JSON string; `aws:backup:request-id` differs on every call |
+| <a id="o-e2"></a>O-E2 | Failed backup job alert ([#360](https://github.com/varunrai/fsx-ontap-drs/pull/360)) | Pass: a backup job started with a role that denies `fsx:CreateBackup` ended FAILED; the rule matched it once, invoked SNS once with no failed invocation, and the alert topic published 1 message |
+| <a id="o-g"></a>O-G | The tests again, after the fixes were deployed | Pass. The hosted page rebuilt in one apply ([O-F1](#o-f1)). Each launch got one EarlyTrigger although EC2 still sent `running` twice ([O-F3](#o-f3)). Drills recorded `lastDrill`, and APP01's last-drill check went from crit to pass ([O-F2](#o-f2)). `drs-test.sh` refused a drill and an unconfirmed second recovery of the recovered host ([O-F4](#o-f4)). A third recovery of APP03 passed every step ([O-F5](#o-f5)). The quick checks (O-B1 to O-B4, O-D1) passed again. Later, with [#354](https://github.com/varunrai/fsx-ontap-drs/pull/354) to [#356](https://github.com/varunrai/fsx-ontap-drs/pull/356) and [#361](https://github.com/varunrai/fsx-ontap-drs/pull/361) deployed: paging, batched reads and `ladder_check` over the kept-alive connection; preflight in 52 s instead of about 100 s; the split modules and `diagram.js` served |
+
+| ID | Finding | Status |
+|----|---------|--------|
+| <a id="o-f1"></a>O-F1 | The first apply with the hosted page failed with Lambda 409 "concurrent update". AWS provider 6.75 adds the two Function URL permissions itself when it creates the URL, at the same time as the module's own two | Fixed ([#346](https://github.com/varunrai/fsx-ontap-drs/pull/346)): the permissions wait for the URL |
+| <a id="o-f2"></a>O-F2 | On all four OPTIMAL launches DRS's "FSxN attach LUNs" action ended FAILED although the attach passed. DRS's run of the trigger only waits for the attach, and post-convert's restart ended that wait. `drs-test.sh` exited 1 and the status page showed the last drill as crit. Visible since #282 made the script check the action | Fixed ([#348](https://github.com/varunrai/fsx-ontap-drs/pull/348)): `finalize` records `lastDrill`; the status page and `drs-test.sh` judge by the attach. The DRS console can still show the action as failed |
+| <a id="o-f3"></a>O-F3 | EC2 sent `running` twice for each launch, 1 to 2 min apart, and `early_trigger` started two EarlyTrigger Automations. The second failed writing the guest library the first had open | Fixed ([#347](https://github.com/varunrai/fsx-ontap-drs/pull/347)): a client token per instance; SSM returns the first run |
+| <a id="o-f4"></a>O-F4 | DRS keeps one launched instance per source server: a drill started after a real recovery made DRS terminate the recovered server (`TerminateInstances` by `drs.amazonaws.com` 2 s after `start-recovery`), before any orchestrator step | Fixed ([#349](https://github.com/varunrai/fsx-ontap-drs/pull/349)): `drs-test.sh drill` refuses while a recovery instance is live, and `recovery` needs `CONFIRM_REPLACE=yes`. The DRS console has no such check; docs say to fail back first |
+| <a id="o-f5"></a>O-F5 | A second recovery of APP03 failed closed in `open_network` after the fence: its rotation moved the replicated source out of `instanceId` and `previousInstanceId`, and the #318 check ([#332](https://github.com/varunrai/fsx-ontap-drs/pull/332)) then refused it and contained the new server | Fixed ([#350](https://github.com/varunrai/fsx-ontap-drs/pull/350)): a recovery records `sourceInstanceId`. A record already damaged this way needs it set once by hand (done in the lab) |
+
+Not covered: #290 step 2 (a drill during a Multi-AZ failover), the #200 takeover live, the air-gapped vault copy (a
+vault was created and deleted while still empty: AWS's minimum retention is 7 days) and keyboard handling on the
+status page's host cards. The lab was not torn down in this run, so `lab-down.sh` (#319, #285) is still to be run.
