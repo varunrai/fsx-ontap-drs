@@ -889,6 +889,34 @@ class DrillTests(unittest.TestCase):
         self.assertEqual(ontap.vols[cname]["snapshot_policy"], {"name": "none"})
         self.assertFalse(ontap.vols[cname]["snapshot_locking_enabled"])
 
+    def test_a_drill_retry_keeps_the_snapshot_its_clones_came_from(self):
+        # #328: a newer locked snapshot taken between the attempts must not be named in the plan of the reused clones
+        orch, ontap, _ = build(drill=True)
+        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], LOCKED)
+        ontap.add_snapshot("app01_data", "drsfsxn_hourly.2026-11-14_0200", "2026-11-14T02:00:00Z", lock=LOCK_UNTIL)
+        ontap.calls.clear()
+        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], LOCKED)
+        self.assertNotIn("create_flexclone", [c[0] for c in ontap.calls])
+
+    MULTI = {"snapshotSelection": "latest", "allowInconsistentSnapshots": True}  # #196: no ladder on two volumes
+
+    def test_a_retry_clones_a_missing_volume_from_the_same_snapshot(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"), rec_extra=self.MULTI, locked=False)
+        tag = logic.drill_tag(DR)
+        for v in ("app01_data", "app01_log"):
+            ontap.add_snapshot(v, tag, "2026-11-14T01:00:00Z")
+        ontap.create_flexclone("svm1", f"{tag}_app01_data", "app01_data", tag, "")  # the first attempt died here
+        self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], tag)
+        self.assertIn(("create_flexclone", f"{tag}_app01_log", "app01_log", tag), ontap.calls)
+
+    def test_clones_from_different_snapshots_fail_closed(self):
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log"), rec_extra=self.MULTI, locked=False)
+        tag = logic.drill_tag(DR)
+        ontap.create_flexclone("svm1", f"{tag}_app01_data", "app01_data", tag, "")
+        ontap.create_flexclone("svm1", f"{tag}_app01_log", "app01_log", "something_else", "")
+        with self.assertRaisesRegex(FailClosed, "no common snapshot"):
+            orch.prepare(DR)
+
     def test_drill_clone_whose_policy_patch_fails_is_removed(self):
         # PR #203 review: a failed policy step must not leave a new clone that keeps taking locked snapshots.
         orch, ontap, _ = build(drill=True)

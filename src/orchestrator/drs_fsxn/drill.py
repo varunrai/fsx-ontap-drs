@@ -49,7 +49,7 @@ class DrillMixin:
             qos = self.ontap.ensure_qos_policy(svm, self.cfg.qos_policy, self.cfg.qos_max_iops,
                                                self.cfg.qos_max_mbps)
         volumes = sorted({logic.lun_volume(lun) for lun in luns})
-        snapshot = self._drill_snapshot(ctx, volumes, selection)
+        snapshot = self._retry_snapshot(svm, tag) or self._drill_snapshot(ctx, volumes, selection)
         # The comment marks each clone as ours and carries the expiry the sweep reports on.
         comment = logic.drill_comment(instance_id, ctx["job_id"], ctx["host"], self.cfg.drill_ttl_hours,
                                       self.clock())
@@ -91,6 +91,24 @@ class DrillMixin:
 
         self.aws.tag_instance(instance_id, {"drs-fsxn:mode": "drill", "drs-fsxn:host": ctx["host"]})
         return self._plan(ctx, DRILL, drill_iqn, disks, {"snapshot": snapshot, "clones": sorted(clones.values())})
+
+    def _retry_snapshot(self, svm, tag):
+        """A retry (clones of this drill exist): the snapshot they were made from, or None on a first attempt.
+
+        The plan and any clone still missing must name the snapshot the drill started from. Selecting again could
+        pick a newer one (the ladder takes a locked snapshot every few minutes), and the plan would name a snapshot
+        the reused clones did not come from. Fails closed when the clones name no common snapshot.
+        """
+        clones = self.ontap.volumes(svm, f"{tag}_*", fields=self.CLONE_FIELDS)
+        if not clones:
+            return None
+        parents = {logic.dig(clone, "clone", "parent_snapshot", "name") for clone in clones}
+        if len(parents) != 1 or None in parents:
+            raise FailClosed(f"the existing clones of drill {tag} name no common snapshot "
+                             f"({sorted(str(p) for p in parents)}); tear the drill down and launch it again")
+        name = parents.pop()
+        self._note(f"retry: the clones of {tag} came from {name}; the drill keeps it")
+        return name
 
     def _ensure_drill_igroup(self, tag, drill_iqn):
         """Create the drill igroup with only the drill IQN, or check the one that exists.
