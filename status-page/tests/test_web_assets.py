@@ -280,8 +280,8 @@ class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
         for name in ("style.css", "demo.js", "summary.js", "drives.js", "diagram.js", "app.js"):
-            self.assertIn(f"{name}?v=30", html)
-        self.assertNotIn("?v=29", html)
+            self.assertIn(f"{name}?v=31", html)
+        self.assertNotIn("?v=30", html)
         self.assertLess(html.index("diagram.js"), html.index("app.js"))  # #328: app.js sets the diagram up
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
