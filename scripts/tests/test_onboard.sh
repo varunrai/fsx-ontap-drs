@@ -178,6 +178,21 @@ reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"FAILED"}] | .attac
 EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
 [[ $RC -ne 0 ]] && grep -q 'FSxN attach LUNs: FAILED ; attach Automation e-attach: Failed' "$T/out" \
   && ok "DRS action and attach both failed: rc $RC, names the Automation" || bad "attach failed too (rc=$RC)"
+# lab run 12: DRS terminates the instance of a real recovery when it launches another drill or recovery for the server
+reset "$(jq -c '.live_recovery="i-0cccccccccccccccc"' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'i-0cccccccccccccccc runs production now' "$T/out" && ! grep -q 'start-recovery' "$LOG" \
+  && ok "drill of a recovered host: refused before DRS is called" || bad "drill of a recovered host (rc=$RC)"
+reset "$(jq -c '.live_recovery="i-0cccccccccccccccc"' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV CONFIRM=yes" run drs-test.sh recovery
+[[ $RC -ne 0 ]] && grep -q 'Set CONFIRM_REPLACE=yes' "$T/out" && ! grep -q 'start-recovery' "$LOG" \
+  && ok "second recovery: refused without CONFIRM_REPLACE" || bad "second recovery unconfirmed (rc=$RC)"
+reset "$(jq -c '.live_recovery="i-0cccccccccccccccc"' <<<"$ONBOARDED")"
+EXTRA_ENV="$DRS_ENV CONFIRM=yes CONFIRM_REPLACE=yes" run drs-test.sh recovery
+[[ $RC -eq 0 ]] && grep -q 'start-recovery --no-is-drill' "$LOG" && grep -q 'will terminate i-0cccccccccccccccc' "$T/out" \
+  && ok "second recovery with CONFIRM_REPLACE=yes: started, says what DRS terminates" || bad "second recovery confirmed (rc=$RC)"
+reset "$(jq -c '.errors={"drs describe-recovery-instances":"ThrottlingException"}' <<<"$ONBOARDED")"
+EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && ! grep -q 'start-recovery' "$LOG" && ok "recovery-instance check unreadable: nothing started" \
+  || bad "unreadable recovery-instance check (rc=$RC)"
 reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"IN_PROGRESS"}]' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
 [[ $RC -ne 0 ]] && grep -q 'did not finish in time' "$T/out" && ok "post-launch that never finishes: rc $RC" \
   || bad "post-launch never finishes (rc=$RC)"
@@ -339,6 +354,7 @@ reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
 
 ONBOARD_ALLOWED_OPS='drs describe-job-log-items
 drs describe-jobs
+drs describe-recovery-instances
 drs describe-replication-configuration-templates
 drs describe-source-servers
 drs get-launch-configuration

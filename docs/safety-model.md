@@ -52,6 +52,12 @@ replicates only the boot disk and does not adopt disks attached later: `autoRepl
   server replicates an instance that is neither the record's `instanceId` nor its `previousInstanceId` fails closed
   before anything changes. A host whose server was rebuilt is registered again with `onboard.sh`. The scripts that
   look up a source server by hostname refuse to pick one of several and narrow them by the instance ID.
+- **A drill or a second recovery of a recovered host.** DRS keeps one launched instance per source server and
+  terminates it when it launches the next drill or recovery for that server. After a real recovery that instance
+  runs production: in lab run 12 a drill started after a recovery made DRS terminate the recovered server, before
+  any orchestrator step ran. `drs-test.sh drill` refuses while the server has a live instance of a real recovery,
+  and `drs-test.sh recovery` needs `CONFIRM_REPLACE=yes` to replace it; the status page shows no drill check until
+  failback. The DRS console and API have no such check: fail back before the next drill.
 - **Several volumes without an ONTAP consistency group:** a drill does not start ([G-09](validation/evidence.md#g-09)), and `register_source`
   rejects the host. The host-record setting `allowInconsistentSnapshots` turns this off; it makes the clones
   crash-inconsistent across volumes, so do not set it unless you accept that.
