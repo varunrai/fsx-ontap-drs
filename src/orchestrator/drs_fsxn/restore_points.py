@@ -379,7 +379,8 @@ class RestorePointsMixin:
         now = self._now()
         report = {"checked": 0, "anomalies": [], "drift": [], "driftCleared": [], "assumedBaselines": [],
                   "gaps": [], "errors": []}
-        hosts = self._ladder_hosts(report)
+        lookup_failed = set()
+        hosts = self._ladder_hosts(report, lookup_failed)
         samples, hits = self._ladder_samples(hosts, now, report)
 
         # Record the anomalies, host by host.
@@ -393,6 +394,11 @@ class RestorePointsMixin:
             except Exception as e:  # noqa: BLE001
                 unrecorded.update(volume for _, _, volume in host_hits)
                 self._ladder_error(report, host, e)
+
+        # #327: a host whose lookup failed may share a volume with a hit; its volumes are unknown, so every hit stays
+        # pending and is raised again next run (a host that already has the anomaly keeps it, the failed one gets it).
+        if lookup_failed:
+            unrecorded.update(v for v in samples if v in hits)
 
         # Store the new samples. A hit that reached no host record goes along as `pending` for the next run.
         for volume, sample in samples.items():
@@ -500,8 +506,9 @@ class RestorePointsMixin:
                     f"policy copy it cannot hold within lock_max_hours ({self.cfg.lock_max_hours:g} h); then {rerun}")
         return f"check who changed the ladder, then {rerun}"
 
-    def _ladder_hosts(self, report):
-        """{host: (host record, its volumes)} for every host with locked restore points."""
+    def _ladder_hosts(self, report, lookup_failed=None):
+        """{host: (host record, its volumes)} for every host with locked restore points. Hosts whose record or LUNs
+        could not be read go into lookup_failed (#327)."""
         hosts = {}
         prefix = self.cfg.host_param("").rstrip("/")  # the SSM path every host record lives under
         for param_name in sorted(self.aws.list_params(prefix)):
@@ -519,6 +526,8 @@ class RestorePointsMixin:
                     self._note(f"#202 ladder_check: {host} is on snapshotSelection=latest; its ladder drift dropped")
             except Exception as e:  # noqa: BLE001
                 self._ladder_error(report, host, e)
+                if lookup_failed is not None:
+                    lookup_failed.add(host)
         return hosts
 
     def _ladder_samples(self, hosts, now, report):

@@ -567,6 +567,19 @@ class SelectionTests(unittest.TestCase):
         ontap.add_snapshot("app01_data", "drsfsxn_hourly.earlier", "2026-11-14T00:00:00Z", lock=LOCK_UNTIL)
         self.assertEqual(plan_of(orch.prepare(DR))["snapshot"], "drsfsxn_hourly.earlier")
 
+    def test_register_source_refuses_settings_of_the_wrong_type(self):  # #327
+        orch, _, _ = build(drill=True)
+        for bad in ({"bootLogin": "false"}, {"allowInconsistentSnapshots": "false"}, {"allowFenceStop": 1},
+                    {"sessionsPerTarget": True}, {"sessionsPerTarget": "2"}, {"sessionsPerTarget": 0},
+                    {"services": "MSSQLSERVER"}, {"volumes": ["D"]}):
+            with self.assertRaisesRegex(ValueError, "setting", msg=str(bad)):
+                orch.register_source("app01", SRC, settings=bad)
+        orch.register_source("app01", SRC, settings={"bootLogin": True, "sessionsPerTarget": 4, "services": []})
+
+    def test_a_stored_string_flag_does_not_turn_boot_login_on(self):  # #327
+        orch, _, aws = build(drill=True, rec_extra={"bootLogin": "false"})
+        self.assertIs(plan_of(orch.prepare(DR))["bootLogin"], False)
+
     def test_register_source_rejects_unknown_selection(self):
         orch, _, _ = build(drill=True)
         with self.assertRaisesRegex(ValueError, "snapshotSelection"):
@@ -1982,6 +1995,13 @@ class RestorePointSweepTests(unittest.TestCase):
         self.assertEqual(report["restorePoints"], {"missing": ["NEW"], "expiring": ["SOON"], "expired": ["GONE"]})
         self.assertIn("restorePoints", json.loads(aws.notifications[-1][1]))
 
+    def test_a_record_that_is_not_an_object_does_not_stop_the_walk(self):  # #327
+        orch, _, aws = build(drill=True)
+        aws.params.clear()
+        aws.params["/drs-fsxn/host/AAA"] = "[1, 2]"
+        self._hosts(aws, ZZZ=self._mark(-1))
+        self.assertEqual(orch.sweep()["restorePoints"]["expired"], ["AAA", "ZZZ"])
+
     def test_unreadable_lock_until_counts_as_expired(self):
         orch, _, aws = build(drill=True)
         aws.params.clear()
@@ -2655,6 +2675,18 @@ class AnomalyTests(unittest.TestCase):
         self.assertNotIn("anomaly", rec_of(aws))
         sample = json.loads(aws.params["/drs-fsxn/ladder/app01_data"])
         self.assertEqual(sample, {"used": 90 * self.GIB, "at": logic.iso_utc(orch._now())})
+
+    def test_a_hit_stays_pending_while_a_host_lookup_failed(self):  # #327
+        # APP02 shares the volume but its LUN lookup fails this hour: the hit must reach it on a later run
+        orch, ontap, aws = self._orch(used=10)
+        aws.params["/drs-fsxn/host/APP02"] = json.dumps({"hostname": "APP02", "iqn": "iqn.1991-05.com.microsoft:app02"})
+        orch.ladder_check()
+        orch.sleep(3600)
+        self._space(ontap, 100, 40)
+        out = orch.ladder_check()
+        self.assertEqual([a["host"] for a in out["anomalies"]], ["APP01"])
+        self.assertIn("APP02", json.dumps(out["errors"]))
+        self.assertIn("pending", json.loads(aws.params["/drs-fsxn/ladder/app01_data"]))
 
     def test_ladder_check_sets_anomaly_freezes_and_alerts(self):
         orch, ontap, aws = self._orch(rec_extra=self._verified(), used=10)

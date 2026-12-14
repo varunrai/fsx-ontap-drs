@@ -13,6 +13,22 @@ class OnboardingMixin:
     # #252: settings onboarding derives from ONTAP, which a re-onboarding may remove; operator settings only merge.
     DROPPABLE_SETTINGS = {"consistencyGroup"}
 
+    # #327: the type each setting must have. A string "false" for a flag would read as true wherever a check uses truthiness.
+    SETTING_TYPES = {"allowInconsistentSnapshots": bool, "allowFenceStop": bool, "bootLogin": bool,
+                     "sessionsPerTarget": int, "consistencyGroup": str, "snapshotSelection": str,
+                     "services": list, "volumes": dict}
+
+    @classmethod
+    def _check_setting_types(cls, settings):
+        for key, value in settings.items():
+            want = cls.SETTING_TYPES.get(key)
+            # bool is an int in Python: a flag must be a real bool, a count must not be one
+            wrong = want is not None and (not isinstance(value, want) or (want is int and isinstance(value, bool)))
+            if wrong:
+                raise ValueError(f"setting {key} must be a JSON {want.__name__}, not {value!r}")
+        if "sessionsPerTarget" in settings and not 1 <= settings["sessionsPerTarget"] <= 8:
+            raise ValueError(f"setting sessionsPerTarget must be between 1 and 8, not {settings['sessionsPerTarget']}")
+
     def register_source(self, hostname, instance_id, iqn=None, settings=None, drop=None):
         """Create/update the host record. Validates that the IQN really maps production LUNs.
 
@@ -28,6 +44,7 @@ class OnboardingMixin:
                              f"{sorted(set(drop) - self.DROPPABLE_SETTINGS)}")
         if set(drop) & set(settings or {}):
             raise ValueError(f"{sorted(set(drop) & set(settings or {}))} both set and dropped")
+        self._check_setting_types(settings or {})
         sel = (settings or {}).get("snapshotSelection")
         if sel is not None and sel not in logic.SELECTIONS:
             raise ValueError(f"snapshotSelection must be one of {list(logic.SELECTIONS)}, not {sel!r}")
@@ -42,7 +59,7 @@ class OnboardingMixin:
         vols = sorted({logic.lun_volume(lun) for lun in luns})
         merged = {k: v for k, v in {**rec, **(settings or {}), "hostname": host, "iqn": iqn,
                                     "instanceId": instance_id}.items() if k not in drop}
-        if len(vols) > 1 and not merged.get("consistencyGroup") and not merged.get("allowInconsistentSnapshots"):
+        if len(vols) > 1 and not merged.get("consistencyGroup") and merged.get("allowInconsistentSnapshots") is not True:
             raise ValueError(f"LUNs span {vols}: set consistencyGroup (G-09)")
         if len(vols) > 1 and merged.get("snapshotSelection") != "latest":
             raise ValueError(f"LUNs span {vols}: {logic.ONE_VOLUME}")
