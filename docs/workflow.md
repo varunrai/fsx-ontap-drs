@@ -384,8 +384,8 @@ PowerShell 5.1 on the guests, which differs from PowerShell 7 (a lone object has
 ### Module inputs
 
 `modules/orchestrator` ([variables.tf](../modules/orchestrator/variables.tf), which has the full descriptions).
-The last column says whether `examples/existing` passes the input through; the others keep the default there unless
-you add them to its module block ([onboarding](./onboarding.md#1-deploy-the-orchestrator-module)).
+The last column says whether `examples/existing` passes the input through. It passes every input but
+`enable_lab_actions`, which is for `examples/lab` only.
 
 | Input | Default | What it sets | `examples/existing` |
 |---|---|---|---|
@@ -396,22 +396,22 @@ you add them to its module block ([onboarding](./onboarding.md#1-deploy-the-orch
 | `recovery_security_group_ids` | required | Production security groups a recovered instance gets | yes |
 | `create_recovery_iscsi_rules` | `true` | TCP 3260 from each recovery group to the FSxN security group | yes |
 | `fsxn_security_group_id`, `fsxn_management_ip`, `svm_name`, `ontap_secret_arn` | `""` | The single form: one file system | yes |
-| `file_systems` | `{}` | The registry form: several file systems ([architecture](./architecture.md#terraform-file_systems-phase-2)) | yes, without `manage_security_group_rules` |
+| `file_systems` | `{}` | The registry form: several file systems ([architecture](./architecture.md#terraform-file_systems-phase-2)) | yes |
 | `fsxn_file_system_id` | `""` | The file system id, for the status page (`fsx_file_system_id` in the example) | yes |
 | `ontap_verify_tls` | `true` | Verify the ONTAP certificate | yes |
 | `enable_lab_actions` | `false` | The lab-only Lambda actions; `examples/lab` only | no |
 | `drill_ttl_hours` | `72` | Drill clones older than this raise an alert in the daily sweep | yes |
 | `drill_qos_max_iops`, `drill_qos_max_mbps` | `5000`, `50` | QoS ceiling on drill clones ([G-08](validation/evidence.md#g-08)) | yes |
-| `lock_max_hours` | `840` | Longest lock the orchestrator sets or accepts in a ladder | no |
-| `verified_lock_hours` | `840` | How long a passed drill keeps its restore point locked | no |
-| `verified_warn_hours` | `48` | The sweep warns when the verified lock ends within this | no |
-| `anomaly_growth_pct` | `20` | Snapshot-space growth per hour, in % of the volume, that sets an anomaly | no |
-| `enable_early_trigger` | `true` | Start the attach from the EC2 `running` event ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) | no |
+| `lock_max_hours` | `840` | Longest lock the orchestrator sets or accepts in a ladder | yes |
+| `verified_lock_hours` | `840` | How long a passed drill keeps its restore point locked | yes |
+| `verified_warn_hours` | `48` | The sweep warns when the verified lock ends within this | yes |
+| `anomaly_growth_pct` | `20` | Snapshot-space growth per hour, in % of the volume, that sets an anomaly | yes |
+| `enable_early_trigger` | `true` | Start the attach from the EC2 `running` event ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) | yes |
 | `alert_email` | `""` | E-mail subscription to the SNS topic | yes |
 | `enable_status_page`, `status_ontap_secret_arn`, `status_ontap_host` | `false`, `""`, `""` | The hosted status page ([status-page.md](./status-page.md#turn-it-on)) | yes |
-| `status_discovery_name_prefix`, `status_discovery_secret_arns` | `drs-fsxn`, `[]` | Other deployments the hosted page shows | no |
-| `status_cache_seconds`, `status_page_concurrency` | `30`, `5` | The hosted page's cache and reserved concurrency | no |
-| `status_drill_max_age_days`, `status_progress_stale_hours`, `status_ladder_stale_hours`, `status_backup_test_max_age_days`, `status_readiness_ttl_seconds` | `30`, `2`, `2`, `30`, `300` | The hosted page's readiness limits | no |
+| `status_discovery_name_prefix`, `status_discovery_secret_arns` | `drs-fsxn`, `[]` | Other deployments the hosted page shows | yes |
+| `status_cache_seconds`, `status_page_concurrency` | `30`, `5` | The hosted page's cache and reserved concurrency | yes |
+| `status_drill_max_age_days`, `status_progress_stale_hours`, `status_ladder_stale_hours`, `status_backup_test_max_age_days`, `status_readiness_ttl_seconds` | `30`, `2`, `2`, `30`, `300` | The hosted page's readiness limits | yes |
 
 `modules/backup` ([variables.tf](../modules/backup/variables.tf)): `name_prefix` (required), `schedule`
 (`cron(0 */6 * * ? *)`), `retention_days` (7), `force_destroy` (false), `air_gapped` (false),

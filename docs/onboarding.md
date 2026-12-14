@@ -138,12 +138,12 @@ the four file-system values, [below](#several-file-systems-on-one-orchestrator))
 (default 72), `drill_qos_max_iops`, `drill_qos_max_mbps`, `alert_email`, `tags`, and the hosted status page's
 `enable_status_page`, `status_ontap_secret_arn` and `status_ontap_host`.
 
-`examples/existing` passes only these to the module. The module's other inputs keep their defaults:
-`lock_max_hours` (840), `verified_lock_hours` (840), `verified_warn_hours` (48), `anomaly_growth_pct` (20),
-`enable_early_trigger` (true), `status_discovery_*` and the status page's thresholds and cache. To change one, add
-it to the module block in [examples/existing/main.tf](../examples/existing/main.tf) or call the module from your own
-root; setting it in `terraform.tfvars` alone only makes Terraform warn about an undeclared variable. Every input is
-listed in [workflow.md](./workflow.md#module-inputs).
+`examples/existing` also passes the module's tuning inputs through, with the module's defaults
+([#312](https://github.com/varunrai/fsx-ontap-drs/issues/312)): `lock_max_hours` (840), `verified_lock_hours`
+(840), `verified_warn_hours` (48), `anomaly_growth_pct` (20), `enable_early_trigger` (true), `status_discovery_*`
+and the status page's thresholds and cache. Set them in `terraform.tfvars`. In a dev or test account keep
+`lock_max_hours` small: a locked snapshot blocks deleting its volume until it expires. Every input is listed in
+[workflow.md](./workflow.md#module-inputs).
 
 - `create_recovery_iscsi_rules` (default `true`): the module adds an FSxN security group ingress rule for TCP 3260
   from each group in `recovery_security_group_ids`, so a recovered instance can reach its LUNs. Set it to `false`
@@ -274,8 +274,7 @@ kept 7 days); the schedules are ONTAP's own `5min`, `8hour`, `hourly`, `daily` a
 - **Anomaly threshold.** Every hour the Lambda compares each volume's snapshot space with an hour earlier. Growth of
   `anomaly_growth_pct` (default 20) percent of the volume per hour freezes the host's verified restore point and
   sends an alert. A workload that rewrites much of its volume in an hour (bulk loads, index rebuilds,
-  defragmentation) can trip it: watch the first weeks and raise the value if needed (a module input that
-  `examples/existing` does not pass through, see [step 1](#1-deploy-the-orchestrator-module)). To clear an anomaly
+  defragmentation) can trip it: watch the first weeks and raise the value if needed (`anomaly_growth_pct` in `terraform.tfvars`). To clear an anomaly
   after checking the host:
   `aws lambda invoke --function-name <orchestrator> --cli-binary-format raw-in-base64-out --payload
   '{"action":"clear_anomaly","hostname":"APP01","confirmHostname":"APP01","reason":"bulk load, checked"}' out.json`.
@@ -427,10 +426,7 @@ real recovery is needed in that window, finish step 4 for that server first.
 
    A record that names no backend belongs to the only backend on its prefix, so no record is rewritten
    ([architecture](architecture.md#several-file-systems-backends-125)). Two entries for two SVMs of one file system
-   share its security group: set `manage_security_group_rules = false` on all but one. `examples/existing` does not
-   declare that attribute in its `file_systems` variable yet, and Terraform drops attributes a type does not declare,
-   so the module would get `true` and the plan fails on the duplicate rule: add
-   `manage_security_group_rules = optional(bool, true)` to the variable's type first, or use your own root. Keep the retired copy's
+   share its security group: set `manage_security_group_rules = false` on all but one. Keep the retired copy's
    `status_ontap_secret_arn` on its entry if its hosted status page had one. Do not apply yet.
 2. **Destroy each retired copy** (`terraform destroy` in its own root, or remove its module block and apply). It
    removes the retired Lambda, its SSM documents, its isolated, drill-iSCSI and Lambda security groups, and the
