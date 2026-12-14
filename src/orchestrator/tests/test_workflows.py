@@ -1762,6 +1762,17 @@ class EarlyTriggerTests(unittest.TestCase):
         self.assertEqual(ontap.calls, [])          # nothing on ONTAP
         self.assertEqual((aws.sgs, aws.tags, aws.stopped), ({}, {}, []))  # nothing on the instance
 
+    def test_a_second_running_event_starts_no_second_automation(self):
+        # lab run 12: EC2 sent `running` twice per DRS launch; the second Automation raced the first on the guest
+        orch, _, aws = self._orch()
+        first, second = orch.early_trigger(DR), orch.early_trigger(DR)
+        self.assertEqual(first["executionId"], second["executionId"])
+        self.assertEqual(len(aws.automations), 1)
+        other, _, other_aws = self._orch()
+        other_aws.instances["i-0dddddddddddddddd"] = {**other_aws.instances[DR], "InstanceId": "i-0dddddddddddddddd"}
+        other.early_trigger(DR), other.early_trigger("i-0dddddddddddddddd")
+        self.assertEqual(len(other_aws.automations), 2)  # another instance gets its own run
+
     def test_copied_host_tag_is_enough(self):
         orch, _, aws = self._orch(tags=(("drs-fsxn:host", "APP01"),))
         self.assertTrue(orch.early_trigger(DR)["started"])

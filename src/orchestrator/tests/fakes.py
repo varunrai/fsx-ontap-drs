@@ -460,6 +460,13 @@ class FakeAws:
             raise RuntimeError(f"AutomationExecutionNotFound: {execution_id}")
         return self.executed_by[execution_id]
 
-    def start_automation(self, document, parameters):
+    def start_automation(self, document, parameters, client_token=None):
+        # like SSM: a repeat with the same client token (and parameters) returns the first execution
+        tokens = self.__dict__.setdefault("automation_tokens", {})
+        if client_token and client_token in tokens:
+            return tokens[client_token]
         self.automations.append((document, parameters))
-        return f"exec-{len(self.automations)}"
+        execution = f"exec-{len(self.automations)}"
+        if client_token:
+            tokens[client_token] = execution
+        return execution

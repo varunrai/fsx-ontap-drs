@@ -73,6 +73,21 @@ class AutomationStarterTests(unittest.TestCase):  # #316
         aws.ssm = Ssm()
         self.assertEqual(aws.automation_started_by("e-1"), "arn:aws:sts::123456789012:assumed-role/r/i-0123456789abcdef0")
 
+    def test_start_passes_the_client_token_only_when_given(self):
+        calls = []
+
+        class Ssm:
+            def start_automation_execution(self, **kwargs):
+                calls.append(kwargs)
+                return {"AutomationExecutionId": "e-1"}
+        aws, _ = adapter()
+        aws.ssm = Ssm()
+        token = "6f1c2a40-1111-5222-8333-123456789abc"
+        self.assertEqual(aws.start_automation("doc", {"InstanceId": ["i-0123456789abcdef0"]}, client_token=token), "e-1")
+        aws.start_automation("doc", {"InstanceId": ["i-0123456789abcdef0"]})
+        self.assertEqual(calls[0]["ClientToken"], token)
+        self.assertNotIn("ClientToken", calls[1])
+
 
 class RecoveryInstanceTests(unittest.TestCase):
     def test_not_found_waits_between_attempts_but_not_after_the_last(self):

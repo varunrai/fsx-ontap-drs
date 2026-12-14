@@ -59,7 +59,9 @@ copy outside the file system; both are described under [Locked restore points (t
 The **Command** document `<prefix>-PostLaunchTrigger` runs on the launched instance. DRS starts it about 6 minutes
 after the instance is reachable ([L-39](validation/evidence.md#l-39)), so the module starts it earlier: when EC2 reports
 an isolated DRS launch as `running`, the Lambda starts the `<prefix>-EarlyTrigger` Automation, which runs the trigger as
-soon as the instance's SSM agent is online ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)). The trigger
+soon as the instance's SSM agent is online ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)). EC2 can
+report one launch as `running` twice; the Lambda starts the Automation with a client token derived from the instance
+id, so the second event gets the first run back instead of a second run. The trigger
 is once per instance: the first run owns the attach, and DRS's later run only waits for that attach and returns its
 result. (The DRS `DYNAMIC` parameter for the instance id is rejected at run time, so the trigger reads its own id from
 IMDS, [L-11](validation/evidence.md#l-11).) The trigger:
