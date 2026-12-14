@@ -58,7 +58,8 @@ Usage: $0 [--yes] [--dry-run] [--region <region>] [--purge-orphan-snapshots] [--
                also delete DRS-tagged EBS volumes in state "available" (not attached), under the same guard
                (no DRS source servers, no recovery instances, needs a region); never done without this flag
   --wait-locks wait for unexpired snapshot locks on the lab volumes to run out (each at most lock_max_hours), then
-               tear down; without it a running lock stops the script (exit 3) before anything is deleted
+               tear down; without it a running lock stops the script (exit 3) before anything is deleted. It stops
+               instead when the ladder could not be detached, and after twice lock_max_hours in all
   --ignore-lock-check
                go on when the lock check itself fails (terraform destroy then fails on a locked volume)
 Without --yes the plan is printed and the script exits 2. Terraform outputs come from TF_DIR (default examples/lab).
@@ -286,6 +287,7 @@ LOCK_TS_JQ='def epoch:
        end);'
 # STEP0_CHANGED: what release_ladder already changed, so a stop after it does not claim that nothing was (#222).
 STEP0_CHANGED=()
+RELEASE_FAILED=()  # #319: file systems whose ladder could not be detached (skipped with --ignore-lock-check)
 lock_stop() {
   if ((${#STEP0_CHANGED[@]})); then
     echo "lab-down: $*; already done: $(IFS=';'; echo "${STEP0_CHANGED[*]}" | sed 's/;/; /g'); nothing else was" \
@@ -390,7 +392,7 @@ release_ladder() {
       ok "0) lab_release_ladder on $lf: snapshot ladder detached (no new locked snapshots)"
       STEP0_CHANGED+=("snapshot ladder detached by $lf")
     else
-      $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $lf failed; --ignore-lock-check"; continue; }
+      $IGNORE_LOCKS && { skipped "0) lab_release_ladder on $lf failed; --ignore-lock-check"; RELEASE_FAILED+=("$lf"); continue; }
       lock_stop "lab_release_ladder on $lf failed ($(tr '\n' ' ' <<<"$err" | cut -c1-300));" \
         "the ladder would keep locking new snapshots. Pass --ignore-lock-check to go on anyway"
     fi
@@ -413,6 +415,18 @@ if $CAN_AWS && [[ -n "$FN" ]]; then
     $WAIT_LOCKS || lock_stop "a lab snapshot is locked until $until_txt" \
       "(a locked snapshot blocks deleting its volume); rerun ${LOCK_MARGIN}s after that," \
       "or pass --wait-locks (it stops the lab's snapshot ladder first)"
+    # #319: a ladder that is still attached keeps taking locked snapshots, each within the cap, so the wait would never
+    # end. And no wait lasts beyond twice lock_max_hours: one lock, plus one extension by a drill that passes during
+    # the wait (#268), each end within lock_max_hours of the check that sees it.
+    if ((${#RELEASE_FAILED[@]})); then
+      lock_stop "a lab snapshot is locked until $until_txt and the ladder on ${RELEASE_FAILED[*]} could not be" \
+        "detached, so it keeps locking new snapshots and --wait-locks would never end; fix lab_release_ladder first"
+    fi
+    WAIT_DEADLINE="${WAIT_DEADLINE:-$(( $(date -u +%s) + 2 * CAP_H * 3600 + LOCK_MARGIN ))}"
+    if (( $(date -u +%s) > WAIT_DEADLINE )); then
+      lock_stop "still waiting for snapshot locks after twice lock_max_hours ($CAP_H h); a lock keeps being renewed" \
+        "(a drill or the ladder); check the lab's snapshot policies"
+    fi
     return 0
   }
   lock_check
