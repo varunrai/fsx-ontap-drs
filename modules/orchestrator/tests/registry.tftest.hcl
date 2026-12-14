@@ -589,3 +589,64 @@ run "first_file_system_keeps_its_rules" {
 
   expect_failures = [aws_lambda_function.orchestrator]
 }
+
+# #315: secrets on a customer managed KMS key. Only Secrets Manager may use the key for the roles.
+run "customer_managed_secret_keys" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id  = "sg-0cccccccccccccccc"
+    fsxn_management_ip      = "198.51.100.10"
+    svm_name                = "svm1"
+    ontap_secret_arn        = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    fsxn_file_system_id     = "fs-0aaaaaaaaaaaaaaaa"
+    enable_status_page      = true
+    status_ontap_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-ro"
+    secret_kms_key_arns     = ["arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"]
+  }
+
+  assert {
+    condition     = toset(one([for s in data.aws_iam_policy_document.lambda.statement : s.resources if s.sid == "OntapSecretKey"])) == toset(["arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
+    error_message = "the orchestrator role gets kms:Decrypt on the listed key"
+  }
+  assert {
+    condition = toset(one([for s in data.aws_iam_policy_document.lambda.statement :
+      [for c in s.condition : "${c.test} ${c.variable} ${join(",", tolist(c.values))}"] if s.sid == "OntapSecretKey"
+    ])) == toset(["StringEquals kms:ViaService secretsmanager.us-east-1.amazonaws.com"])
+    error_message = "the orchestrator role may use the key only through Secrets Manager"
+  }
+  assert {
+    condition     = toset(one([for s in data.aws_iam_policy_document.status[0].statement : s.resources if s.sid == "StatusOntapSecretKey"])) == toset(["arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
+    error_message = "the status page role gets kms:Decrypt on the listed key"
+  }
+}
+
+run "no_secret_keys_no_kms_grant" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id = "sg-0cccccccccccccccc"
+    fsxn_management_ip     = "198.51.100.10"
+    svm_name               = "svm1"
+    ontap_secret_arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+  }
+
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.lambda.statement : s if s.sid == "OntapSecretKey"]) == 0
+    error_message = "without secret_kms_key_arns there is no kms:Decrypt"
+  }
+}
+
+run "a_key_alias_is_refused" {
+  command = plan
+
+  variables {
+    fsxn_security_group_id = "sg-0cccccccccccccccc"
+    fsxn_management_ip     = "198.51.100.10"
+    svm_name               = "svm1"
+    ontap_secret_arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+    secret_kms_key_arns    = ["alias/ontap-secrets"]
+  }
+
+  expect_failures = [var.secret_kms_key_arns]
+}

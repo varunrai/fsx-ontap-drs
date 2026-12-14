@@ -89,8 +89,9 @@ fit and you should not continue.
 - **Multi-AZ**, in the same Region as the DR target (`preflight` fails on anything else).
 - An **ONTAP consistency group** if the host has several volumes (`preflight` fails without one).
 - A Secrets Manager secret with the ONTAP credentials as JSON with the keys `username` and `password`. The
-  module only reads it; it never creates one. If the secret is encrypted with a customer managed KMS key, grant the
-  orchestrator role `kms:Decrypt` on that key yourself: the module does not, the apply still succeeds, and the first
+  module only reads it; it never creates one. If the secret is encrypted with a customer managed KMS key, list the
+  key's ARN in `secret_kms_key_arns`: the module then grants `kms:Decrypt` on it, only through Secrets Manager
+  ([#315](https://github.com/varunrai/fsx-ontap-drs/issues/315)). Without it the apply still succeeds and the first
   drill or recovery fails on the secret read. The password must stay current: the FSx admin password can be changed
   outside Terraform, and the orchestrator then gets HTTP 401 from ONTAP.
 - **A route from the Lambda to the ONTAP management endpoint.** On Multi-AZ FSxN the management endpoint is a

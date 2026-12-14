@@ -77,6 +77,9 @@ ALLOWED = {"drs:DescribeSourceServers", "drs:DescribeRecoveryInstances", "drs:De
            "ssm:GetParametersByPath", "ssm:DescribeAutomationExecutions", "ssm:GetAutomationExecution",
            "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSubnets", "fsx:DescribeFileSystems",
            "cloudwatch:GetMetricData", "secretsmanager:GetSecretValue",
+           # #315: decrypt a read-only ONTAP secret on a customer managed key (only with secret_kms_key_arns set, and
+           # only through Secrets Manager: kms:ViaService); it changes nothing
+           "kms:Decrypt",
            # readiness checks (status page Onboarding & readiness view)
            "drs:GetLaunchConfiguration", "drs:GetReplicationConfiguration", "drs:ListLaunchActions", "ec2:DescribeLaunchTemplateVersions",
            # several file systems: orchestrator deployments are discovered by tag

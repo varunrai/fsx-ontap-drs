@@ -83,6 +83,20 @@ data "aws_iam_policy_document" "status" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = concat(local.status_ontap_secret_arns, var.status_discovery_secret_arns)
   }
+  dynamic "statement" {
+    # #315: the read-only secrets may be on a customer managed key too
+    for_each = length(var.secret_kms_key_arns) > 0 ? [1] : []
+    content {
+      sid       = "StatusOntapSecretKey"
+      actions   = ["kms:Decrypt"]
+      resources = var.secret_kms_key_arns
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["secretsmanager.${local.region}.amazonaws.com"]
+      }
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "status" {

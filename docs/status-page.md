@@ -323,8 +323,8 @@ terraform output status_page_url        # null while the page is off
   `secretsmanager`, `drs`, `ssm` and `ec2`.
 - Reserved concurrency comes out of the account's concurrency quota. If the account's limit is low and rejects the
   reservation, lower `status_page_concurrency` or raise the quota.
-- If the secret is encrypted with a customer-managed KMS key, the status role needs `kms:Decrypt` on it. The module
-  does not grant it.
+- If the secret is encrypted with a customer-managed KMS key, list the key in the module input
+  `secret_kms_key_arns`: the status role then gets `kms:Decrypt` on it through Secrets Manager.
 
 ### Create the read-only ONTAP user and secret
 
