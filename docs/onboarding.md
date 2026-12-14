@@ -28,8 +28,7 @@ file system, VPC and subnets. For a throw-away environment in a fresh account us
 CLI v2, `jq`, `uuidgen` (`configure-drs.sh`), Python 3 and Terraform >= 1.5, with AWS credentials for the target
 account. The scripts reach the server through SSM Run Command. Use Linux, macOS with a newer bash, or WSL on Windows;
 Git Bash is not supported (it has no `uuidgen`, and it rewrites `/drs-fsxn/...` arguments into Windows paths). The
-shell scripts need LF line endings: a Windows clone with `core.autocrlf=true` checks them out with CRLF and bash
-fails on them, so clone inside WSL or with `git clone -c core.autocrlf=false`.
+shell scripts need LF line endings; the repository's `.gitattributes` checks them out that way on every OS.
 
 ## Before you onboard
 

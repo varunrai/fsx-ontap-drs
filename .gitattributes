@@ -1,0 +1,13 @@
+# #322: LF in the working tree on every OS. Bash fails on CRLF scripts, and CRLF in the packaged files (SSM
+# documents, the Lambda zips) changes their hashes, so Terraform would redeploy them after a switch of operator OS.
+# The repository already stores every text file with LF; this keeps Windows checkouts (core.autocrlf=true) the same.
+* text=auto eol=lf
+
+# Binary files: never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
