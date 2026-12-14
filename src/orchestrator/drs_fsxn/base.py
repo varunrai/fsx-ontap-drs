@@ -107,9 +107,6 @@ class OrchestratorBase:
                              f"expected only {expected_iqn}")
         return sessions
 
-    def _assert_no_unexpected_sessions(self, instance_id, expected_iqn):
-        self._instance_sessions(instance_id, expected_iqn)
-
     def _isolate(self, instance_id, reason):
         """Contain an instance: the isolated security groups on every network interface, then cut its live iSCSI
         sessions (#276), which a security group change alone leaves up (tracked connections are not interrupted).

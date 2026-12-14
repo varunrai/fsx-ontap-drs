@@ -176,7 +176,7 @@ class LaunchMixin:
                 cut = self._isolate(instance_id, f"failed recovery, host unknown ({type(e).__name__}: {e})")
                 return f"isolated (host unknown); {cut}"
             try:
-                self._assert_no_unexpected_sessions(instance_id, expected)
+                self._instance_sessions(instance_id, expected)
             except FailClosed as e:
                 return f"isolated (unexpected sessions); {self._isolate(instance_id, str(e))}"
             except Exception as e:  # noqa: BLE001 - fail closed
@@ -203,7 +203,7 @@ class LaunchMixin:
         elif mode in (DRILL, RECOVERY):
             # Any session with an unexpected IQN re-isolates the instance (G-01).
             try:
-                self._assert_no_unexpected_sessions(instance_id, self._expected_iqn(mode, hostname, instance_id))
+                self._instance_sessions(instance_id, self._expected_iqn(mode, hostname, instance_id))
             except FailClosed as e:
                 cut = self._isolate(instance_id, str(e))
                 status, detail = "Contained", f"{e}; instance re-isolated; {cut}"

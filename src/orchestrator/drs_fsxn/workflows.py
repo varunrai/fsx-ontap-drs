@@ -57,7 +57,7 @@ class Orchestrator(DrillMixin, RecoveryMixin, LaunchMixin, OnboardingMixin, Rest
             return {"mode": NOOP, "reason": reason, "hostname": "", "planB64": "", "notes": self.log}
         host, rec, hints = self._host_of(ri)
         expected_iqn = self._expected_iqn(mode, host, instance_id)
-        self._assert_no_unexpected_sessions(instance_id, expected_iqn)
+        self._instance_sessions(instance_id, expected_iqn)
 
         targets = self.ontap.iscsi_lifs(self.cfg.svm)
         if not targets:

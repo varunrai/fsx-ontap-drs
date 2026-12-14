@@ -56,7 +56,6 @@ resource "aws_lambda_function" "orchestrator" {
       DRILL_SECURITY_GROUP_IDS    = join(",", [aws_security_group.isolated.id, aws_security_group.drill_iscsi.id])
       RECOVERY_SECURITY_GROUP_IDS = join(",", var.recovery_security_group_ids)
       SNS_TOPIC_ARN               = aws_sns_topic.alerts.arn
-      FENCE_WAIT_SECONDS          = "0" # #152: the forced initiator removal is the fence; no wait for old sessions
       ENABLE_LAB_ACTIONS          = tostring(var.enable_lab_actions)
       # same name as aws_ssm_document.early_trigger (referencing it would be a cycle); empty turns #150 off
       EARLY_TRIGGER_DOCUMENT = var.enable_early_trigger ? "${var.name_prefix}-EarlyTrigger" : ""

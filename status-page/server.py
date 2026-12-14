@@ -194,6 +194,14 @@ def make_handler(cache):
             self.send_header("Cache-Control", "no-store")
             super().end_headers()
 
+        def handle(self):
+            # #328: a reset can also arrive while the request is read (seen on Windows); _json only guards the write
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+                sys.stderr.write("%s - client went away before the response\n" % self.log_date_time_string())
+
         def _host_ok(self):
             """#323: answer only requests addressed to this server by name. A DNS-rebinding page points its own name
             at 127.0.0.1 and reads the full, unredacted topology unless the Host header is checked."""

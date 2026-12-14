@@ -1214,6 +1214,22 @@ class DrillTests(unittest.TestCase):
             orch.prepare(DR, execution_id="exec-gone")
         self.assertEqual(ontap.calls, [])
 
+    def test_a_drill_igroup_with_another_initiator_fails_closed(self):  # #328: _ensure_drill_igroup
+        orch, ontap, _ = build(drill=True)
+        ontap.create_igroup("svm1", logic.drill_tag(DR), [logic.drill_iqn(DR), "iqn.1991-05.com.microsoft:app01"])
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "unexpected initiators"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "map_lun"])  # checked before any LUN is mapped
+
+    def test_the_drill_iqn_in_another_igroup_fails_closed(self):  # #328: _ensure_drill_igroup
+        orch, ontap, _ = build(drill=True)
+        ontap.create_igroup("svm1", "ig_other", [logic.drill_iqn(DR)])
+        ontap.calls.clear()
+        with self.assertRaisesRegex(FailClosed, "present in non-drill igroups"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] == "map_lun"])
+
     def test_unregistered_host_fails_closed(self):
         orch, _, aws = build(drill=True)
         del aws.params[HOST_PARAM]
@@ -1898,9 +1914,12 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(self._lock(ontap)["snaplock_expiry_time"], LOCK_UNTIL)
 
     def test_recovery_marks_nothing(self):
-        orch, ontap, aws = build(drill=True)
+        # #328: with drill clones in place, so a finalize that marked from them would be caught
+        orch, ontap, aws = self._drill()
+        self.assertTrue([v for v in ontap.vols if v.startswith(logic.drill_tag(DR))])
         orch.finalize(DR, "recovery", "APP01")
         self.assertNotIn("lastVerifiedGood", rec_of(aws))
+        self.assertFalse([c for c in ontap.calls if c[0] == "set_snapshot_expiry"])
 
     def test_latest_selection_marks_nothing(self):
         orch, ontap, aws = self._drill(rec_extra={"snapshotSelection": "latest"})
@@ -2367,6 +2386,26 @@ class TeardownTests(unittest.TestCase):
         self.assertEqual(report["orphanSnapshots"], [f"recovery-queue:{tag}_*", f"snapshot:app01_data@{tag}"])
         self.assertEqual(ontap.recovery_queue, [])
         self.assertEqual(ontap.snaps[ontap.vols["app01_data"]["uuid"]], [])
+
+    def test_sweep_keeps_the_snapshot_of_an_instance_still_running(self):  # #328: the instance-state check
+        orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        for v in [n for n in list(ontap.vols) if n.startswith(tag)]:  # clones gone, the instance still running
+            del ontap.vols[v]
+        aws.states[DR] = "running"
+        self.assertEqual(orch.sweep()["orphanSnapshots"], [])
+        self.assertTrue([s for s in ontap.snaps[ontap.vols["app01_data"]["uuid"]] if s["name"] == tag])
+
+    def test_teardown_stops_on_a_clone_lun_mapped_to_a_foreign_igroup(self):  # #328
+        orch, ontap, aws = build(drill=True, locked=False, rec_extra={"snapshotSelection": "latest"})
+        orch.prepare(DR)
+        tag = logic.drill_tag(DR)
+        clone_lun = next(p for p in ontap.luns_ if p.startswith(f"/vol/{tag}"))
+        ontap.map_lun("svm1", clone_lun, "ig_app01", 9)
+        with self.assertRaisesRegex(SafetyError, "foreign igroup"):
+            orch.teardown(DR)
+        self.assertIn(f"{tag}_app01_data", ontap.vols)  # nothing was deleted
 
     def test_sweep_keeps_snapshot_of_running_drill_and_foreign_snapshots(self):
         orch, ontap, aws = build(drill=True)
