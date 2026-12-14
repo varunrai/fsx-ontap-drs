@@ -151,6 +151,63 @@ for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
     (ctx._l.resize || []).forEach((fn) => fn({}));
     if (rootProps["--hdr-h"] !== "131px") failures.push(`header height: a resize left --hdr-h at ${JSON.stringify(rootProps["--hdr-h"])}`);
   } catch (e) { failures.push(`header height: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  // #328: behaviour these checks read from the rendered page (they were substring checks of app.js)
+  const toView = (h) => { ctx.location.hash = h; (ctx._l.hashchange || []).forEach((fn) => fn({})); };
+  try {
+    // the readiness view: a healthy fleet says so; problems list their hosts and open the full matrix, and the reader's
+    // open/closed choice survives the next poll
+    toView("#readiness");
+    ctx.Demo.set("fleet");
+    fixed = null;
+    await tick();
+    const att = store["#rd-attention"].innerHTML, items = ctx.Summary.attention((last.hosts || []).filter((h) => h.readiness));
+    if (!items.length) failures.push("readiness: the fleet scenario has nothing that needs attention");
+    for (const it of items) if (!att.includes(`data-rd-host="${it.key}"`)) failures.push(`readiness: ${it.key} is not listed under attention`);
+    if (store["#rd-all"].open !== true) failures.push("readiness: the matrix does not start open while something needs attention");
+    const toggle = (open) => (store["#rd-all"]._l.toggle || []).forEach((fn) => fn({ target: { open } }));
+    toggle(true);  // a browser fires toggle for the page's own open, too
+    store["#rd-all"].open = false;
+    toggle(false);  // the reader closes it
+    await tick();
+    if (store["#rd-all"].open !== false) failures.push("readiness: the reader's closed matrix reopened on the next poll");
+    const base = JSON.stringify(last);
+    fixed = () => { const d = JSON.parse(base); d.hosts.forEach((h) => { h.readiness = { state: "ready", checks: [] }; }); return d; };
+    await tick();
+    const n = JSON.parse(base).hosts.length;
+    if (!store["#rd-attention"].innerHTML.includes(`No failed or warning checks across ${n} host`))
+      failures.push(`readiness: a healthy fleet does not say so (${JSON.stringify(store["#rd-attention"].innerHTML.slice(0, 120))})`);
+    fixed = null;
+    toView("");
+  } catch (e) { failures.push(`readiness view: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); toView(""); }
+  try {
+    // the file-system filter appears only with several file systems
+    ctx.Demo.set("steady");
+    await tick();
+    if (store["#fs-filter"].hidden !== true) failures.push("filter: shown with one file system");
+    ctx.Demo.set("fleet");
+    await tick();
+    const nfs = (last.fileSystems || []).length, f = store["#fs-filter"];
+    if (nfs < 2 || f.hidden !== false) failures.push(`filter: hidden with ${nfs} file systems`);
+    // every sparkline of the storage panel is an image with a text alternative that names what it shows
+    const sparks = (store["#storage"].innerHTML.match(/<svg[^>]*data-spark="[^"]*"[^>]*>/g) || []);
+    if (!sparks.length) failures.push("sparklines: none rendered in the storage panel");
+    for (const s of sparks) if (!/role="img"/.test(s) || !/aria-label="[^"]{8,}"/.test(s)) failures.push(`sparklines: no text alternative in ${s.slice(0, 80)}`);
+  } catch (e) { failures.push(`filter and sparklines: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
+  try {
+    // a drill instance missing one of its drives says how many it has of how many it should have: the incident's SQL01
+    // drill has 3 of its 4; its bell entry selects SQL01, as a host-card click would
+    ctx.Demo.set("incident");
+    fixed = null;
+    await tick();
+    const drill = ((last.hosts || []).find((h) => h.hostname === "SQL01").instances || []).find((i) => i.role === "drill");
+    const note = ctx.Summary.notifications(last, []).items.flatMap((i) => (i.type === "group" ? i.members : [i]))
+      .find((x) => x.kind === "mpio" && x.ref === drill.instanceId);
+    store["#bell-panel"]._l.click.forEach((fn) => fn({ target: { closest: () => ({ dataset: { nid: note.id }, getAttribute: () => null }) } }));
+    await tick();
+    const strip = (store["#arch"].innerHTML.match(/\d+ OF \d+ DATA DISKS/) || [""])[0];
+    if (strip !== `${drill.luns.length} OF 4 DATA DISKS`)
+      failures.push(`disk strip: SQL01's drill with ${drill.luns.length} of 4 drives shows ${JSON.stringify(strip)}`);
+  } catch (e) { failures.push(`disk strip: ${e.stack.split("\n").slice(0, 3).join(" | ")}`); }
   if (failures.length) { console.log(failures.join("\n")); process.exit(1); }
   console.log(`rendered ${ctx.Demo.scenarios.length} scenarios`);
 })();

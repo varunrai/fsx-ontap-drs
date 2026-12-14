@@ -112,18 +112,9 @@ class BellPanelTest(unittest.TestCase):
         self.assertIn('"--hdr-h"', js)
         self.assertIn('addEventListener("resize"', js)
 
-    def test_deep_links_share_the_host_card_click_path(self):
-        """#137: a deep link updates ?host= and reopens the host's file-system panels exactly like a host-card click,
-        through one function, keeping the tab in the URL; the spot pulse has keyframes no later rule can replace."""
-        js, css = read("app.js"), read("style.css")
-        open_alert = js[js.index("function openAlert"):js.index("$(\"#bell\")?.addEventListener")]
-        self.assertIn("selectHost(entry.key", open_alert)
-        cards = js[js.index('querySelectorAll(".host").forEach'):js.index("function selectHost")]
-        self.assertIn("selectHost(el.dataset.host", cards)
-        body = js[js.index("function selectHost"):js.index("// ----", js.index("function selectHost"))]
-        for needle in ("ui.fsCollapsed.delete(id)", "delete ui.fsOpen[id]", 'p.set("host"', "${location.hash}"):
-            self.assertIn(needle, body)
-        self.assertIn('data-check="${esc(c.id)}"', js)
+    def test_the_spot_pulse_has_keyframes_no_later_rule_replaces(self):
+        """#137: deep links pulse the spot they open (their behaviour is checked in smoke_render.js)."""
+        css = read("style.css")
         self.assertRegex(css, r"\.pulse\s*\{[^}]*animation\s*:\s*spotpulse")
         self.assertEqual(len(re.findall(r"@keyframes spotpulse\b", css)), 1)
 
@@ -137,11 +128,6 @@ class DrivePanelTest(unittest.TestCase):
             self.assertIn(needle, js)
         for sel in (".dt.miss.missing", ".dt.miss.pending", ".dp-over", ".seg", ".fresh.warn", "#tip.live"):
             self.assertIn(sel, css)
-
-    def test_the_card_strip_counts_attached_against_expected(self):
-        js = read("app.js")
-        self.assertIn("DATA DISKS", js[js.index("function diskStrip"):js.index("function card(")])
-        self.assertIn("OF ${dm.expected}", js)
 
     def test_prod_volumes_are_found_through_the_host_record_not_an_owner_field(self):
         """Prod volumes carry no `host` (only clones do), so the expected drives come from host.volumes."""
@@ -273,17 +259,15 @@ class ReadinessAttentionTest(unittest.TestCase):
         view = html[html.index('<main id="view-readiness"'):]
         self.assertLess(view.index('id="rd-attention"'), view.index('id="rd-matrix"'))  # problems first, matrix after
         self.assertRegex(view, r'<details[^>]*id="rd-all"')
-        self.assertIn("Summary.attention", js)
-        self.assertIn("rdAllOpen", js)  # the reader's open/closed choice survives the 10 s refresh
-
-    def test_nothing_wrong_says_so(self):
-        self.assertIn("No failed or warning checks", read("app.js"))
+        # what the view shows (attention items, the matrix kept open or closed, "No failed or warning checks") is
+        # checked on the rendered page in smoke_render.js (#328)
 
 
 class ChartHoverTest(unittest.TestCase):
-    def test_sparklines_have_a_text_alternative_and_hover_values(self):
-        js, css = read("app.js"), read("style.css")
-        for needle in ("Summary.describeSeries", 'role="img"', "mousemove", "mouseleave", "ui.hov", "class=\"xh\""):
+    def test_sparklines_have_hover_values(self):
+        """The text alternative of every sparkline is checked on the rendered page (smoke_render.js, #328)."""
+        js = read("app.js")
+        for needle in ("mousemove", "mouseleave", "ui.hov", "class=\"xh\""):
             self.assertIn(needle, js)
 
 
@@ -301,12 +285,6 @@ class SeveralFileSystemsTest(unittest.TestCase):
         self.assertNotIn("fs-filter", html[html.index("<header>"):html.index("</header>")])
         self.assertRegex(html, r'id="fs-filter"[^>]*\bhidden\b')
         self.assertRegex(css, r"\.fsf\[hidden\]\s*\{[^}]*display\s*:\s*none")
-
-    def test_app_uses_the_multi_file_system_payload(self):
-        js = read("app.js")
-        for needle in ("fileSystems", "fsIds", "hostsByFs", "renderFsFilter", 'p.set("fs"', 'params.get("fs")',
-                       "hk(h)", "volFs("):
-            self.assertIn(needle, js)
 
     def test_tabs_are_a_bar_under_the_header(self):
         html, css, js = read("index.html"), read("style.css"), read("app.js")
