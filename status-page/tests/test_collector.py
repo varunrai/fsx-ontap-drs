@@ -431,6 +431,17 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(collector.iso_duration_seconds("PT4S"), 4)
         self.assertEqual(collector.iso_duration_seconds("P1DT1H2M3.5S"), 90123.5)
         self.assertIsNone(collector.iso_duration_seconds("bogus"))
+        self.assertIsNone(collector.iso_duration_seconds("PT"))  # nothing in it is not zero
+        for text in ("PT4S", "P1DT1H2M3.5S", "P0D", "bogus", None):  # #328: one parser for both modules
+            self.assertEqual(collector.iso_duration_seconds(text), collector.readiness_mod.duration_seconds(text), text)
+
+    def test_iso_time(self):
+        self.assertEqual(collector._iso("2026-12-14T08:00:00+08:00"), "2026-12-14T00:00:00+00:00")
+        self.assertEqual(collector._iso("2026-12-14T00:00:00Z"), "2026-12-14T00:00:00+00:00")
+        self.assertEqual(collector._iso("2026-12-14T00:00:00"), "2026-12-14T00:00:00+00:00")  # no offset: UTC
+        self.assertEqual(collector._iso(0), "1970-01-01T00:00:00+00:00")
+        self.assertEqual(collector._iso("not a time"), "not a time")  # unreadable text is passed through
+        self.assertIsNone(collector._iso(""))
 
     def test_network_classification(self):
         g = lambda *ids: [{"GroupId": i, "GroupName": i} for i in ids]  # noqa: E731
