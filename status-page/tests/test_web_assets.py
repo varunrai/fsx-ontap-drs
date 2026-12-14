@@ -15,11 +15,16 @@ def read(name):
         return f.read()
 
 
+def APP_JS():
+    """The page renderer: app.js and the diagram it sets up (web/diagram.js, #328)."""
+    return read("app.js") + read("diagram.js")
+
+
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class ScriptsParseTest(unittest.TestCase):
     def test_every_script_is_valid_javascript(self):
         """A duplicate declaration or a stray brace stops the whole page; no browser is needed to catch it."""
-        for name in ("app.js", "demo.js", "summary.js", "drives.js"):
+        for name in ("app.js", "demo.js", "summary.js", "drives.js", "diagram.js"):
             out = subprocess.run(["node", "--check", os.path.join(WEB, name)], capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, f"{name}: {out.stderr}")
 
@@ -121,7 +126,7 @@ class BellPanelTest(unittest.TestCase):
 
 class DrivePanelTest(unittest.TestCase):
     def test_the_panel_uses_the_drive_model_and_has_its_controls(self):
-        html, js, css = read("index.html"), read("app.js"), read("style.css")
+        html, js, css = read("index.html"), APP_JS(), read("style.css")
         self.assertLess(html.index("drives.js"), html.index("app.js"))
         for needle in ("Drives.model", "expectedDrives", 'aria-pressed="${mode === k}"', "data-pick", 'aria-label="Close drive panel"',
                        "ArrowDown", "tip.anchor", "tip.html !== full", "dpReads"):
@@ -131,7 +136,7 @@ class DrivePanelTest(unittest.TestCase):
 
     def test_prod_volumes_are_found_through_the_host_record_not_an_owner_field(self):
         """Prod volumes carry no `host` (only clones do), so the expected drives come from host.volumes."""
-        js = read("app.js")
+        js = APP_JS()
         body = js[js.index("function expectedDrives"):js.index("const driveModel")]
         self.assertIn("host.volumes", body)
         self.assertNotIn("v.host ===", body)
@@ -184,7 +189,7 @@ class TierViewTest(unittest.TestCase):
         self.assertIn("f.capacity?.poolUsedGiB ?? null", js)  # the filter redraws when a pool figure changes
 
     def test_diagram_shows_the_pool_layer_in_tanks_and_a_tier_base_under_each_file_system(self):
-        js, css = read("app.js"), read("style.css")
+        js, css = APP_JS(), read("style.css")
         self.assertIn("Drives.poolLayer(v)", js)
         self.assertIn("poolFrac = 0", js)
         body = js[js.index("function tierBase"):js.index("function tank(")]
@@ -274,9 +279,10 @@ class ChartHoverTest(unittest.TestCase):
 class SeveralFileSystemsTest(unittest.TestCase):
     def test_assets_versioned_together(self):
         html = read("index.html")
-        for name in ("style.css", "demo.js", "summary.js", "drives.js", "app.js"):
-            self.assertIn(f"{name}?v=29", html)
-        self.assertNotIn("?v=27", html)
+        for name in ("style.css", "demo.js", "summary.js", "drives.js", "diagram.js", "app.js"):
+            self.assertIn(f"{name}?v=30", html)
+        self.assertNotIn("?v=29", html)
+        self.assertLess(html.index("diagram.js"), html.index("app.js"))  # #328: app.js sets the diagram up
 
     def test_filter_is_in_the_dr_status_view_and_starts_hidden(self):
         html, css = read("index.html"), read("style.css")
@@ -335,7 +341,8 @@ class DemoParityTest(unittest.TestCase):
         """#137: the collector raises the post-launch alert for a Failed or TimedOut workflow; the demo mirrors it."""
         with open(os.path.join(WEB, "..", "collector.py"), encoding="utf-8") as f:
             py = f.read()
-        self.assertIn('get("status") in ("Failed", "TimedOut"):\n                alerts.append(_alert("crit", f"{i[\'instanceId\']}: post-launch failed', py)
+        self.assertRegex(py, r'get\("status"\) in \("Failed", "TimedOut"\):\n\s+alerts\.append\(_alert\("crit", '
+                             r'f"\{i\[\'instanceId\'\]\}: post-launch failed')
         line = next(l for l in read("demo.js").splitlines() if '"postlaunch"' in l)
         self.assertIn('["Failed", "TimedOut"].includes(i.workflow?.status)', line)
 

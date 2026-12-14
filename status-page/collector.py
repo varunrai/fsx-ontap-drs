@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import types
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 
@@ -620,10 +621,32 @@ UNREAD_SOURCES = {
 
 
 def build_status(raw, cfg, now=None):
+    """The status payload of one file system: FSxN, its volumes, the hosts and the event feed. #328: each section is
+    one of the functions below."""
     now = now or dt.datetime.now(dt.timezone.utc)
     errors = list(raw.get("errors") or [])
-    sg_ids = cfg.get("securityGroups") or {}
+    volumes, fsxn = _fsxn_view(raw, cfg)
+    luns_for_iqn, reports = _ontap_maps(raw, volumes, errors)
+    instance_view = _instance_viewer(raw, cfg, fsxn["lifs"], reports, luns_for_iqn)
+    automations = raw.get("automations") or []
+    latest_wf = {}
+    for ex in automations:  # newest first
+        iid = ((ex.get("Parameters") or {}).get("InstanceId") or [None])[0]
+        if iid and iid not in latest_wf:
+            latest_wf[iid] = ex
+    hosts = _hosts(raw, cfg, now, volumes, luns_for_iqn, instance_view, latest_wf)
+    events = _events(raw, hosts, automations, now)
+    counts = {}
+    for h in hosts:
+        counts[h["readiness"]["state"]] = counts.get(h["readiness"]["state"], 0) + 1
 
+    return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
+            "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
+            "readiness": {"counts": counts}}
+
+
+def _fsxn_view(raw, cfg):
+    """(volumes, fsxn): the file system box (AZs, nodes, LIFs, capacity, metrics) and its volumes."""
     # ---- FSxN
     fs = raw.get("fileSystem") or {}
     subnet_az = {s["SubnetId"]: s["AvailabilityZone"] for s in raw.get("subnets") or []}
@@ -693,7 +716,12 @@ def build_status(raw, cfg, now=None):
                     # two hours of each tier, for the trend: a growing pool means data is cooling out of the SSD tier
                     "ssdUsed": [_gib(x) for x in m.get("used", [])], "poolUsed": [_gib(x) for x in m.get("pool", [])]},
     }
+    return volumes, fsxn
 
+
+def _ontap_maps(raw, volumes, errors):
+    """(luns_for_iqn, reports): the LUNs an IQN reaches, with drive letters from the guest disk reports. Adds each
+    volume's LUNs to `volumes`, and an unreadable disk report to `errors`."""
     # ---- ONTAP mapping helpers
     sessions = raw.get("sessions") or []
     igroups = raw.get("igroups") or []
@@ -740,7 +768,13 @@ def build_status(raw, cfg, now=None):
                              **latest_fs.get(info.get("serial"), {})}
                             for path, info in lun_info.items() if path.startswith(f"/vol/{v['name']}/")),
                            key=lambda l: l["lun"])
+    return luns_for_iqn, reports
 
+
+def _instance_viewer(raw, cfg, lifs, reports, luns_for_iqn):
+    """instance_view(iid, role, host record, production): one EC2 instance as the page shows it."""
+    sg_ids = cfg.get("securityGroups") or {}
+    sessions = raw.get("sessions") or []
     ec2 = {i["InstanceId"]: i for i in raw.get("instances") or []}
     ebs_by_instance = {}
     for vol in raw.get("ebs") or []:
@@ -784,14 +818,11 @@ def build_status(raw, cfg, now=None):
             "luns": luns if state in LIVE_STATES else [],
             "diskReportAt": report_at,
         }
+    return instance_view
 
-    automations = raw.get("automations") or []
-    latest_wf = {}
-    for ex in automations:  # newest first
-        iid = ((ex.get("Parameters") or {}).get("InstanceId") or [None])[0]
-        if iid and iid not in latest_wf:
-            latest_wf[iid] = ex
 
+def _hosts(raw, cfg, now, volumes, luns_for_iqn, instance_view, latest_wf):
+    """Every host record, as the page shows it (_host_entry)."""
     # ---- hosts
     # onboard.sh progress records (<prefix>/onboarding/<HOST>); a host that only has one is mid-onboarding
     records, stubs, progress = _host_records(raw.get("hostParams"), raw.get("onboardingParams"))
@@ -808,145 +839,169 @@ def build_status(raw, cfg, now=None):
     # #286: a read that failed leaves its key None (the ONTAP batch leaves its keys out). What it decides is then
     # unknown, never a confident ok, protected or unprotected.
     unread = {name for name, keys in UNREAD_SOURCES.items() if any(raw.get(k) is None for k in keys)}
-    hosts = []
-    for rec in sorted(records, key=lambda r: r.get("hostname", "")):
-        host = rec.get("hostname", "?")
-        prod_id = rec.get("instanceId")
-        ss = _server_for(rec, servers)
-        my_ris = [r for r in ris if ss and r.get("sourceServerID") == ss.get("sourceServerID")]
-        my_ris += [r for r in ris if r.get("ec2InstanceID") == prod_id and r not in my_ris]
-        members = {}
-        src_id = _source_instance_id(ss) if ss else None
-        if src_id:
-            members[src_id] = "source"
-        for r in my_ris:
-            if r.get("ec2InstanceID"):
-                members[r["ec2InstanceID"]] = "drill" if r.get("isDrill") else "recovery"
-        if prod_id and prod_id not in members:
-            members[prod_id] = "source"
-        instances = []
-        for iid, role in members.items():
-            view = instance_view(iid, role, rec, iid == prod_id)
-            if view["state"] in ("terminated", "shutting-down") and not latest_wf.get(iid):
-                continue
-            # DRS keeps a recovery-instance record after EC2 has purged the instance: nothing to show (#71).
-            if view["state"] == "not-found" and role != "source":
-                continue
-            # The attach Automation only legitimately runs on DRS-launched instances. A run against a
-            # source/production instance is rejected by prepare (fail closed); it is reported as an event,
-            # not as that instance's pipeline or health.
-            view["workflow"] = _workflow(latest_wf.get(iid)) if role != "source" else None
-            instances.append(view)
+    sh = types.SimpleNamespace(records=records, stubs=stubs, progress=progress, snapshots=snapshots,
+                               backup_tests=backup_tests, ec2_by_id=ec2_by_id, rd_by_source=rd_by_source,
+                               rd_errors=rd_errors, servers=servers, ris=ris, unread=unread, raw=raw, cfg=cfg, now=now,
+                               volumes=volumes, luns_for_iqn=luns_for_iqn, instance_view=instance_view,
+                               latest_wf=latest_wf)
+    return [_host_entry(rec, sh) for rec in sorted(records, key=lambda r: r.get("hostname", ""))]
 
-        dri = (ss or {}).get("dataReplicationInfo") or {}
-        direction = ((ss or {}).get("replicationDirection") or "FAILOVER").lower()
-        replication = {
-            "sourceServerId": (ss or {}).get("sourceServerID"), "state": dri.get("dataReplicationState"),
-            "lagSeconds": iso_duration_seconds(dri.get("lagDuration")),
-            "lastSnapshot": _iso(dri.get("lastSnapshotDateTime")), "direction": direction,
-            "stagingAz": dri.get("stagingAvailabilityZone"),
-            # Failback (reverse replication) replicates the current production (recovery) instance.
-            "replicatingInstanceId": src_id if direction == "failover" else prod_id,
-        } if ss else None
 
-        live = [i for i in instances if i["state"] in LIVE_STATES]
-        # a drill is "started" in DRS for ~15 min (disk conversion) before its instance exists
-        drill_job = readiness_mod.active_drill(raw.get("jobs"), (ss or {}).get("sourceServerID"), now)
-        prod_role = members.get(prod_id)
-        if replication and direction == "failback":
-            state = "failback"
-        elif unread & {"DRS source servers", "DRS recovery instances"}:
-            state = "unknown"  # unprotected, recovered or drilling cannot be told apart without them
-        elif prod_role == "recovery":
-            state = "recovered"
-        elif any(i["role"] == "drill" for i in live) or drill_job:
-            state = "drill"
-        elif not ss:
-            state = "unprotected"
-        else:
-            state = "protected"
+def _host_entry(rec, sh):
+    """One host: its instances, DR state, alerts and readiness."""
+    host = rec.get("hostname", "?")
+    prod_id = rec.get("instanceId")
+    ss = _server_for(rec, sh.servers)
+    my_ris = [r for r in sh.ris if ss and r.get("sourceServerID") == ss.get("sourceServerID")]
+    my_ris += [r for r in sh.ris if r.get("ec2InstanceID") == prod_id and r not in my_ris]
+    members = {}
+    src_id = _source_instance_id(ss) if ss else None
+    if src_id:
+        members[src_id] = "source"
+    for r in my_ris:
+        if r.get("ec2InstanceID"):
+            members[r["ec2InstanceID"]] = "drill" if r.get("isDrill") else "recovery"
+    if prod_id and prod_id not in members:
+        members[prod_id] = "source"
+    instances = []
+    for iid, role in members.items():
+        view = sh.instance_view(iid, role, rec, iid == prod_id)
+        if view["state"] in ("terminated", "shutting-down") and not sh.latest_wf.get(iid):
+            continue
+        # DRS keeps a recovery-instance record after EC2 has purged the instance: nothing to show (#71).
+        if view["state"] == "not-found" and role != "source":
+            continue
+        # The attach Automation only legitimately runs on DRS-launched instances. A run against a
+        # source/production instance is rejected by prepare (fail closed); it is reported as an event,
+        # not as that instance's pipeline or health.
+        view["workflow"] = _workflow(sh.latest_wf.get(iid)) if role != "source" else None
+        instances.append(view)
 
-        alerts = []
-        if unread:
-            alerts.append(_alert("warn", f"status not fully known: could not read {', '.join(sorted(unread))}",
-                                 "unread"))
-        for i in live:
-            running = (i["workflow"] or {}).get("status") in ("InProgress", "Pending", "Waiting")
-            if (i["production"] or i["role"] == "drill") and not running:  # no sessions yet is expected mid-attach
-                up = sum(p["sessions"] for p in i["paths"] if p["state"] == "up")
-                exp = sum(p["expected"] for p in i["paths"])
-                if i["luns"] and up < exp:
-                    alerts.append(_alert("crit" if up == 0 else "warn",
-                                         f"{i['instanceId']}: MPIO {up}/{exp} paths", "mpio", i["instanceId"]))
-            if (i["workflow"] or {}).get("status") in ("Failed", "TimedOut"):
-                alerts.append(_alert("crit", f"{i['instanceId']}: post-launch failed (fail-closed)", "postlaunch",
-                                     i["instanceId"], since=i["workflow"].get("started")))
-        for i in live:
-            if i["fenced"]:
-                alerts.append(_alert("warn", f"{i['instanceId']}: old {i['role']} still running, "
-                                             "fenced by IQN rotation (no LUNs) - stop it", "fenced", i["instanceId"]))
-        if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
-            alerts.append(_alert("warn", f"replication lag {int(replication['lagSeconds'])}s", "lag",
-                                 focus="replication",
-                                 since=_iso((now - dt.timedelta(seconds=replication["lagSeconds"]))
-                                            .replace(second=0, microsecond=0).timestamp())))
-        expired_at = [v["expiresAt"] for v in volumes if v["kind"] == "clone" and v["host"] == host
-                      and v["expiresAt"] and v["expiresAt"] < now.isoformat()]
-        if expired_at:
-            alerts.append(_alert("warn", f"{len(expired_at)} drill clone(s) past TTL", "clones",
-                                 focus="clones", since=min(expired_at)))
-        sid = (ss or {}).get("sourceServerID")
-        settings = rd_by_source.get(sid) or {}
-        sid_failed = bool(sid) and (sid not in rd_by_source or any(f"readiness {sid} " in e for e in rd_errors))
-        # a failed existing read makes the checks that depend on it unknown, not false drift
-        base_unknown = set()
-        if raw.get("sourceServers") is None:
-            base_unknown |= {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}
-        if raw.get("instances") is None:
-            base_unknown.add("tag")
-        if raw.get("jobs") is None or raw.get("recoveryInstances") is None:
-            base_unknown.add("lastDrill")
-        if "ONTAP" in unread:  # #286: no LUNs means no volumes, which made these checks "not applicable"
-            base_unknown |= {"ladder", "backup"}
-        if raw.get("hostParams") is None:  # every host is then a stub: its record is unread, not missing
-            base_unknown |= {"record", "ladder", "verified", "anomaly"}
-        host_vols = sorted({l["volume"] for l in luns_for_iqn(rec.get("iqn")) if l["volume"]})
-        rd_inputs = {
-            "volumes": host_vols,
-            "snapshots": None if snapshots is None else {v: snapshots.get(v) for v in host_vols},
-            "backupTests": None if backup_tests is None else {v: backup_tests.get(v) for v in host_vols},
-            "host": host, "drState": state, "progress": progress.get(host.upper()),
-            "record": None if host.upper() in stubs else rec, "sourceServer": ss,
-            "productionInstance": ec2_by_id.get(prod_id),
-            "launchConfig": settings.get("launchConfig"), "launchActions": settings.get("launchActions"),
-            "launchTemplate": settings.get("launchTemplate"), "replicationConfig": settings.get("replicationConfig"),
-            "drillJobs": raw.get("jobs") or [],
-            "unknown": {k for k in ("launchConfig", "launchActions", "launchTemplate")
-                        if sid_failed and settings.get(k) is None},
-        }
-        # launchActions feeds the postLaunch check
-        if "launchActions" in rd_inputs["unknown"]:
-            rd_inputs["unknown"] = (rd_inputs["unknown"] - {"launchActions"}) | {"postLaunch"}
-        rd_inputs["unknown"] |= base_unknown
-        host_readiness = readiness_mod.evaluate(rd_inputs, cfg, now)
-        for c in host_readiness["checks"]:
-            if c["status"] == "crit":
-                alerts.append(_alert("crit", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
-                                     view="readiness", focus="check"))
-            elif c["status"] == "warn" and c["id"] == "lastDrill":
-                alerts.append(_alert("warn", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
-                                     view="readiness", focus="check"))
-        health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
+    dri = (ss or {}).get("dataReplicationInfo") or {}
+    direction = ((ss or {}).get("replicationDirection") or "FAILOVER").lower()
+    replication = {
+        "sourceServerId": (ss or {}).get("sourceServerID"), "state": dri.get("dataReplicationState"),
+        "lagSeconds": iso_duration_seconds(dri.get("lagDuration")),
+        "lastSnapshot": _iso(dri.get("lastSnapshotDateTime")), "direction": direction,
+        "stagingAz": dri.get("stagingAvailabilityZone"),
+        # Failback (reverse replication) replicates the current production (recovery) instance.
+        "replicatingInstanceId": src_id if direction == "failover" else prod_id,
+    } if ss else None
 
-        hosts.append({
-            "hostname": host, "iqn": rec.get("iqn"), "state": state, "health": health, "alerts": alerts,
-            "consistencyGroup": rec.get("consistencyGroup"), "productionInstanceId": prod_id,
-            # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
-            "volumes": host_vols,
-            "driveLetters": rec.get("volumes") or {},
-            "replication": replication, "instances": instances, "drillJob": drill_job, "readiness": host_readiness,
-        })
+    live = [i for i in instances if i["state"] in LIVE_STATES]
+    # a drill is "started" in DRS for ~15 min (disk conversion) before its instance exists
+    drill_job = readiness_mod.active_drill(sh.raw.get("jobs"), (ss or {}).get("sourceServerID"), sh.now)
+    prod_role = members.get(prod_id)
+    if replication and direction == "failback":
+        state = "failback"
+    elif sh.unread & {"DRS source servers", "DRS recovery instances"}:
+        state = "unknown"  # unprotected, recovered or drilling cannot be told apart without them
+    elif prod_role == "recovery":
+        state = "recovered"
+    elif any(i["role"] == "drill" for i in live) or drill_job:
+        state = "drill"
+    elif not ss:
+        state = "unprotected"
+    else:
+        state = "protected"
 
+    alerts = _host_alerts(host, live, replication, sh)
+    host_vols, host_readiness = _host_readiness(rec, ss, host, state, prod_id, alerts, sh)
+    health = "crit" if any(a["level"] == "crit" for a in alerts) else "warn" if alerts else "ok"
+
+    return {
+        "hostname": host, "iqn": rec.get("iqn"), "state": state, "health": health, "alerts": alerts,
+        "consistencyGroup": rec.get("consistencyGroup"), "productionInstanceId": prod_id,
+        # host record "volumes" is the label -> drive-letter map, not ONTAP volumes
+        "volumes": host_vols,
+        "driveLetters": rec.get("volumes") or {},
+        "replication": replication, "instances": instances, "drillJob": drill_job, "readiness": host_readiness,
+    }
+
+
+def _host_alerts(host, live, replication, sh):
+    """The host's alerts from its instances, replication and drill clones (readiness adds its own)."""
+    alerts = []
+    if sh.unread:
+        alerts.append(_alert("warn", f"status not fully known: could not read {', '.join(sorted(sh.unread))}",
+                             "unread"))
+    for i in live:
+        running = (i["workflow"] or {}).get("status") in ("InProgress", "Pending", "Waiting")
+        if (i["production"] or i["role"] == "drill") and not running:  # no sessions yet is expected mid-attach
+            up = sum(p["sessions"] for p in i["paths"] if p["state"] == "up")
+            exp = sum(p["expected"] for p in i["paths"])
+            if i["luns"] and up < exp:
+                alerts.append(_alert("crit" if up == 0 else "warn",
+                                     f"{i['instanceId']}: MPIO {up}/{exp} paths", "mpio", i["instanceId"]))
+        if (i["workflow"] or {}).get("status") in ("Failed", "TimedOut"):
+            alerts.append(_alert("crit", f"{i['instanceId']}: post-launch failed (fail-closed)", "postlaunch",
+                                 i["instanceId"], since=i["workflow"].get("started")))
+    for i in live:
+        if i["fenced"]:
+            alerts.append(_alert("warn", f"{i['instanceId']}: old {i['role']} still running, "
+                                         "fenced by IQN rotation (no LUNs) - stop it", "fenced", i["instanceId"]))
+    if replication and replication["lagSeconds"] and replication["lagSeconds"] > 300:
+        alerts.append(_alert("warn", f"replication lag {int(replication['lagSeconds'])}s", "lag",
+                             focus="replication",
+                             since=_iso((sh.now - dt.timedelta(seconds=replication["lagSeconds"]))
+                                        .replace(second=0, microsecond=0).timestamp())))
+    expired_at = [v["expiresAt"] for v in sh.volumes if v["kind"] == "clone" and v["host"] == host
+                  and v["expiresAt"] and v["expiresAt"] < sh.now.isoformat()]
+    if expired_at:
+        alerts.append(_alert("warn", f"{len(expired_at)} drill clone(s) past TTL", "clones",
+                             focus="clones", since=min(expired_at)))
+    return alerts
+
+
+def _host_readiness(rec, ss, host, state, prod_id, alerts, sh):
+    """(the host's ONTAP volumes, its readiness): the checks of readiness.py, with what could not be read marked
+    unknown. A crit check, and a warning on the last drill, are added to `alerts`."""
+    sid = (ss or {}).get("sourceServerID")
+    settings = sh.rd_by_source.get(sid) or {}
+    sid_failed = bool(sid) and (sid not in sh.rd_by_source or any(f"readiness {sid} " in e for e in sh.rd_errors))
+    # a failed existing read makes the checks that depend on it unknown, not false drift
+    base_unknown = set()
+    if sh.raw.get("sourceServers") is None:
+        base_unknown |= {"agent", "replication", "launchTemplate", "launchConfig", "postLaunch", "lastDrill"}
+    if sh.raw.get("instances") is None:
+        base_unknown.add("tag")
+    if sh.raw.get("jobs") is None or sh.raw.get("recoveryInstances") is None:
+        base_unknown.add("lastDrill")
+    if "ONTAP" in sh.unread:  # #286: no LUNs means no volumes, which made these checks "not applicable"
+        base_unknown |= {"ladder", "backup"}
+    if sh.raw.get("hostParams") is None:  # every host is then a stub: its record is unread, not missing
+        base_unknown |= {"record", "ladder", "verified", "anomaly"}
+    host_vols = sorted({l["volume"] for l in sh.luns_for_iqn(rec.get("iqn")) if l["volume"]})
+    rd_inputs = {
+        "volumes": host_vols,
+        "snapshots": None if sh.snapshots is None else {v: sh.snapshots.get(v) for v in host_vols},
+        "backupTests": None if sh.backup_tests is None else {v: sh.backup_tests.get(v) for v in host_vols},
+        "host": host, "drState": state, "progress": sh.progress.get(host.upper()),
+        "record": None if host.upper() in sh.stubs else rec, "sourceServer": ss,
+        "productionInstance": sh.ec2_by_id.get(prod_id),
+        "launchConfig": settings.get("launchConfig"), "launchActions": settings.get("launchActions"),
+        "launchTemplate": settings.get("launchTemplate"), "replicationConfig": settings.get("replicationConfig"),
+        "drillJobs": sh.raw.get("jobs") or [],
+        "unknown": {k for k in ("launchConfig", "launchActions", "launchTemplate")
+                    if sid_failed and settings.get(k) is None},
+    }
+    # launchActions feeds the postLaunch check
+    if "launchActions" in rd_inputs["unknown"]:
+        rd_inputs["unknown"] = (rd_inputs["unknown"] - {"launchActions"}) | {"postLaunch"}
+    rd_inputs["unknown"] |= base_unknown
+    host_readiness = readiness_mod.evaluate(rd_inputs, sh.cfg, sh.now)
+    for c in host_readiness["checks"]:
+        if c["status"] == "crit":
+            alerts.append(_alert("crit", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
+                                 view="readiness", focus="check"))
+        elif c["status"] == "warn" and c["id"] == "lastDrill":
+            alerts.append(_alert("warn", f"readiness: {c['label']}: {c['text']}", "readiness", c["id"],
+                                 view="readiness", focus="check"))
+    return host_vols, host_readiness
+
+
+def _events(raw, hosts, automations, now):
+    """The event feed: DRS jobs and attach Automations of the last 24 hours, newest first."""
     # ---- events
     events = []
     for j in raw.get("jobs") or []:
@@ -971,13 +1026,7 @@ def build_status(raw, cfg, now=None):
     day_ago = (now - dt.timedelta(hours=24)).isoformat()
     events = sorted([e for e in events if e["time"] and e["time"] >= day_ago],
                     key=lambda e: e["time"], reverse=True)[:25]
-    counts = {}
-    for h in hosts:
-        counts[h["readiness"]["state"]] = counts.get(h["readiness"]["state"], 0) + 1
-
-    return {"generatedAt": now.isoformat(), "source": "live", "region": cfg.get("region"),
-            "errors": errors, "fsxn": fsxn, "volumes": volumes, "hosts": hosts, "events": events,
-            "readiness": {"counts": counts}}
+    return events
 
 
 # ------------------------------------------------------------------ several file systems

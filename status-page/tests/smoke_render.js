@@ -18,7 +18,7 @@ const ctx = { document: doc, location: { search: "?demo=1", hash: "", pathname: 
 ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
 // keep the payload app.js rendered (wrapped before app.js loads), to check the bell against it
 let last = null, fixed = null;
-for (const f of ["demo.js", "summary.js", "drives.js", "app.js"]) {
+for (const f of ["demo.js", "summary.js", "drives.js", "diagram.js", "app.js"]) {
   vm.runInContext(fs.readFileSync(path.join(WEB, f), "utf8"), ctx, { filename: f });
   if (f === "demo.js") { const status = ctx.Demo.status; ctx.Demo.status = () => (last = fixed ? fixed() : status()); }
 }
