@@ -352,6 +352,21 @@ class ReadinessTest(unittest.TestCase):
         inp["drillJobs"] = [launched_job(20, "SUCCEEDED")]
         self.assertEqual(check(run(inp), "lastDrill")["status"], "pass")
 
+    def test_a_drs_action_failure_with_a_recorded_attach_passes(self):
+        """Lab run 12: DRS's run was ended by the restart after its post-launch conversion; the attach passed."""
+        inp = ready_inputs()
+        inp["drillJobs"] = [launched_job(20, "FAILED")]
+        inp["record"]["lastDrill"] = {"jobId": "drsjob-0eeeeeeeeeeeeeeee", "instanceId": "i-0bbbbbbbbbbbbbbbb",
+                                      "status": "Success", "at": iso(dt.timedelta(minutes=8))}
+        c = check(run(inp), "lastDrill")
+        self.assertEqual(c["status"], "pass")
+        self.assertIn("the attach passed", c["text"])
+        # another drill's record, or no record, keeps DRS's verdict
+        for noted in ({"jobId": "drsjob-0cccccccccccccccc", "status": "Success"},
+                      {"jobId": "drsjob-0eeeeeeeeeeeeeeee", "status": "Failed"}, "Success", None):
+            inp["record"]["lastDrill"] = noted
+            self.assertEqual(check(run(inp), "lastDrill")["status"], "crit", noted)
+
     def test_failed_drill_shows_the_reason(self):
         inp = ready_inputs()
         inp["drillJobs"] = [launched_job(20, "FAILED", reason="Command exited with 1: iSCSI login refused")]

@@ -164,6 +164,20 @@ EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
 [[ $RC -ne 0 ]] && grep -q 'post-launch action failed on i-0bbbbbbbbbbbbbbbb: FSxN attach LUNs: FAILED Automation failed' "$T/out" \
   && grep -q 'terminate i-0bbbbbbbbbbbbbbbb' "$T/out" && ok "failed post-launch action: rc $RC, names the instance" \
   || bad "failed post-launch (rc=$RC)"
+# lab run 12: DRS's run of the trigger was ended by the restart after its post-launch conversion; the attach Automation
+# for the instance decides then (another instance's Automation does not count)
+reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"FAILED"}] | .attach_execs=[
+  {"id":"e-other","instance":"i-0cccccccccccccccc","status":"Success"},
+  {"id":"e-attach","instance":"i-0bbbbbbbbbbbbbbbb","status":"Success"}]' <<<"$ONBOARDED")"
+EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -eq 0 ]] && grep -q 'attach Automation e-attach for i-0bbbbbbbbbbbbbbbb succeeded' "$T/out" \
+  && grep -q '^i-0bbbbbbbbbbbbbbbb$' "$T/out" && ok "DRS action failed, its attach succeeded: rc 0, says so" \
+  || bad "DRS action failed, attach succeeded (rc=$RC)"
+reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"FAILED"}] | .attach_execs=[
+  {"id":"e-attach","instance":"i-0bbbbbbbbbbbbbbbb","status":"Failed"}]' <<<"$ONBOARDED")"
+EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
+[[ $RC -ne 0 ]] && grep -q 'FSxN attach LUNs: FAILED ; attach Automation e-attach: Failed' "$T/out" \
+  && ok "DRS action and attach both failed: rc $RC, names the Automation" || bad "attach failed too (rc=$RC)"
 reset "$(jq -c '.runs=[{"action":"FSxN attach LUNs","status":"IN_PROGRESS"}]' <<<"$ONBOARDED")"; EXTRA_ENV="$DRS_ENV" run drs-test.sh drill
 [[ $RC -ne 0 ]] && grep -q 'did not finish in time' "$T/out" && ok "post-launch that never finishes: rc $RC" \
   || bad "post-launch never finishes (rc=$RC)"
@@ -346,7 +360,9 @@ fsx describe-storage-virtual-machines
 fsx tag-resource
 iam get-instance-profile
 lambda invoke
+ssm describe-automation-executions
 ssm describe-instance-information
+ssm get-automation-execution
 ssm get-command-invocation
 ssm get-parameter
 ssm list-associations
