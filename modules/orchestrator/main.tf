@@ -37,8 +37,13 @@ locals {
       manage_sg_rules         = true
     }
   })
-  # "default" first, then by name: the first backend keeps the single form's resource addresses and indexes
-  backend_keys  = concat([for k in keys(local.backends) : k if k == "default"], [for k in keys(local.backends) : k if k != "default"])
+  # The primary first, then by name: the primary keeps the single form's resource addresses and indexes. #314: it is
+  # primary_file_system, else "default", else the only entry; with several and neither, input_errors asks for one,
+  # because "first by name" moved its rules whenever a name sorting earlier was added.
+  # an unknown primary_file_system is not used here (every lookup by key would fail first); input_errors reports it
+  primary_key = (contains(keys(local.backends), var.primary_file_system) ? var.primary_file_system
+  : contains(keys(local.backends), "default") ? "default" : sort(keys(local.backends))[0])
+  backend_keys  = concat([local.primary_key], [for k in sort(keys(local.backends)) : k if k != local.primary_key])
   first_backend = local.backends[local.backend_keys[0]]
   other_backends = {
     for k in slice(local.backend_keys, 1, length(local.backend_keys)) : k => local.backends[k]
@@ -60,7 +65,12 @@ locals {
     length(distinct([for b in values(local.backends) : "${b.management_ip}|${b.svm_name}"])) != length(local.backends) ?
     "file_systems: two entries name the same management_ip and svm_name" : "",
     !local.first_backend.manage_sg_rules ?
-    "file_systems: the first file system (\"default\", else the first by name) must keep manage_security_group_rules = true" : "",
+    "file_systems: the primary file system (primary_file_system, else \"default\") must keep manage_security_group_rules = true" : "",
+    # #314: name the primary, or adding a file system whose name sorts first moves its rules to new addresses
+    local.registry_mode && length(local.backends) > 1 && var.primary_file_system == "" && !contains(keys(local.backends), "default") ?
+    "file_systems has no \"default\" entry: set primary_file_system to the file system whose rules keep their addresses (today: \"${sort(keys(local.backends))[0]}\", the first by name), so adding a file system never moves them" : "",
+    var.primary_file_system != "" && !contains(keys(local.backends), var.primary_file_system) ?
+    "primary_file_system \"${var.primary_file_system}\" is not a file_systems key" : "",
     length(distinct(local.rule_sg_ids)) != length(local.rule_sg_ids) ?
     "file_systems: two entries manage rules on the same security_group_id; set manage_security_group_rules = false on all but one" : "",
     # #317: an entry without rules gets none of its own, so its security group must get them from another entry

@@ -730,3 +730,76 @@ run "disk_reports_target_this_deployment_and_the_registry_can_grow" {
     error_message = "the registry parameter must be able to grow past 4 KB"
   }
 }
+
+# #314: without a "default" entry the primary is named, so adding a file system never moves its rules
+run "several_without_default_need_a_primary" {
+  command = plan
+
+  variables {
+    file_systems = {
+      prod = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+      archive = {
+        management_ip     = "198.51.100.20"
+        svm_name          = "svm2"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-b"
+        security_group_id = "sg-0dddddddddddddddd"
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
+}
+
+run "a_named_primary_keeps_its_rule_addresses" {
+  command = plan
+
+  variables {
+    primary_file_system = "prod"
+    file_systems = {
+      prod = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+      archive = {
+        management_ip     = "198.51.100.20"
+        svm_name          = "svm2"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-b"
+        security_group_id = "sg-0dddddddddddddddd"
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery[0].security_group_id == "sg-0cccccccccccccccc"
+    error_message = "the named primary (prod) keeps the unkeyed recovery rule, although archive sorts first"
+  }
+  assert {
+    condition     = keys(aws_vpc_security_group_ingress_rule.fsxn_iscsi_recovery_others) == ["archive/0", "archive/1"]
+    error_message = "the other file system's rules are keyed by name"
+  }
+}
+
+run "an_unknown_primary_is_refused" {
+  command = plan
+
+  variables {
+    primary_file_system = "nope"
+    file_systems = {
+      default = {
+        management_ip     = "198.51.100.10"
+        svm_name          = "svm1"
+        ontap_secret_arn  = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-a"
+        security_group_id = "sg-0cccccccccccccccc"
+      }
+    }
+  }
+
+  expect_failures = [aws_lambda_function.orchestrator]
+}

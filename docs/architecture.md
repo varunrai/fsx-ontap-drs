@@ -405,11 +405,13 @@ file_systems = {
 - `lab-down.sh` runs each per-file-system step once per registry name on the one Lambda and reads both teardown
   result shapes (`held`/`removed`, or `backends.<name>.held`/`.removed`).
 - Every file system's security group gets the drill and recovery iSCSI rules and ONTAP REST from the Lambda; the
-  drill-iSCSI SG may reach each of them. The first file system keeps the single form's resource addresses and the
-  others' rules are keyed by name. "First" is `default` when there is one, else the first name in sort order: with a
-  `default` entry, adding a file system never replaces another one's rules; without one, adding a name that sorts
-  first moves the previous first file system's rules to new addresses (Terraform replaces them). Give the file system
-  you start with the name `default`. Entries
+  drill-iSCSI SG may reach each of them. The primary file system keeps the single form's resource addresses and the
+  others' rules are keyed by name. The primary is `primary_file_system`, else `default`, else the only entry
+  ([#314](https://github.com/varunrai/fsx-ontap-drs/issues/314)). With several entries and no `default`, the plan
+  stops until `primary_file_system` names one (the one first by name, for a deployment that had this layout already),
+  because "first by name" moved its rules whenever a name sorting earlier was added. Give the file system you start
+  with the name `default`, or set `primary_file_system`. The recovery iSCSI rules are keyed by position in
+  `recovery_security_group_ids`: only append to that list. Entries
   that share a security group (two SVMs of one file system) set `manage_security_group_rules = false` on all but
   one, or the plan fails: AWS refuses a duplicate rule.
 - Disk reports stay under `/<name_prefix>/disks/` for every file system: the guest's DiskReport document knows only

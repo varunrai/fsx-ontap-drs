@@ -43,6 +43,7 @@ module "orchestrator" {
   ontap_verify_tls       = var.ontap_verify_tls
   secret_kms_key_arns    = var.secret_kms_key_arns # #315: only for secrets on a customer managed key
   file_systems           = var.file_systems        # #125: instead of the four lines above
+  primary_file_system    = var.primary_file_system # #314: with file_systems and no "default" entry
 
   drill_ttl_hours    = var.drill_ttl_hours
   drill_qos_max_iops = var.drill_qos_max_iops
