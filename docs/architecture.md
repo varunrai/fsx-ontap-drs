@@ -323,7 +323,9 @@ AWS adapter as arguments, so the unit tests run against in-memory fakes.
 | [recovery.py](../src/orchestrator/drs_fsxn/recovery.py) | Fencing, IQN rotation, clearing the old sessions |
 | [launch.py](../src/orchestrator/drs_fsxn/launch.py) | `early_trigger`, `open_network`, `verify_sessions`, containment, `finalize` |
 | [onboarding.py](../src/orchestrator/drs_fsxn/onboarding.py) | `register_source`, `inspect` |
-| [restore_points.py](../src/orchestrator/drs_fsxn/restore_points.py) | Locked restore points ([below](#locked-restore-points-the-ladder)): `ensure_ladder`, the verified mark after a passed drill, `ladder_check` (anomaly and drift), `clear_anomaly`, `restore_luns` |
+| [restore_points.py](../src/orchestrator/drs_fsxn/restore_points.py) | Locked restore points ([below](#locked-restore-points-the-ladder)): the shared helpers, `ensure_ladder`, the verified mark after a passed drill |
+| [ladder_check.py](../src/orchestrator/drs_fsxn/ladder_check.py) | `ladder_check` (anomaly, freeze and drift), `clear_anomaly` |
+| [restore.py](../src/orchestrator/drs_fsxn/restore.py) | `restore_luns` |
 | [lab.py](../src/orchestrator/drs_fsxn/lab.py) | `LabTools` (`lab_setup`, `lab_cleanup`, `lab_release_ladder`), reachable only with `ENABLE_LAB_ACTIONS=true` |
 | [config.py](../src/orchestrator/drs_fsxn/config.py), [logic.py](../src/orchestrator/drs_fsxn/logic.py) | Environment settings; the pure rules (mode, naming, ownership guards) |
 | [ontap.py](../src/orchestrator/drs_fsxn/ontap.py), [aws.py](../src/orchestrator/drs_fsxn/aws.py), [preflight_facts.py](../src/orchestrator/drs_fsxn/preflight_facts.py) | The ONTAP REST client, the boto3 adapter, the read-only preflight facts |

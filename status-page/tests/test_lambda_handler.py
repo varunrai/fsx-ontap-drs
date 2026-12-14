@@ -35,7 +35,7 @@ class HandlerCase(unittest.TestCase):
         self.web = self.tmp.name
         for name, body in {"index.html": "<html>hi</html>", "app.js": "var a=1;",
                            "demo.js": "var d=1;", "summary.js": "var s=1;",
-                           "drives.js": "var r=1;", "style.css": "body{}"}.items():
+                           "drives.js": "var r=1;", "diagram.js": "var g=1;", "style.css": "body{}"}.items():
             with open(os.path.join(self.web, name), "w") as f:
                 f.write(body)
         with open(os.path.join(os.path.dirname(self.web), "secret"), "w") as f:
@@ -183,7 +183,7 @@ class StaticTest(HandlerCase):
         h = self.handler()
         for path in ("/foo.json", "/notes.txt", "/logo.png"):
             self.assertEqual(h(event(path), None)["statusCode"], 404, path)
-        for path in ("/", "/index.html", "/app.js", "/demo.js", "/summary.js", "/drives.js", "/style.css"):
+        for path in ("/", "/index.html", "/app.js", "/demo.js", "/summary.js", "/drives.js", "/diagram.js", "/style.css"):
             self.assertEqual(h(event(path), None)["statusCode"], 200, path)
 
     def test_symlinked_allowlisted_file_404(self):
