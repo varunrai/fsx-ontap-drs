@@ -84,7 +84,8 @@ LADDER_JSON="$(jq -cn --arg l "$LADDER" '$l | split(",") | map(split(":") | {sch
   retentionHours: (.[2] | tonumber)})')"
 [[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
 [[ -n "$O_PREFIX" ]] && export DRS_FSXN_PREFIX="$O_PREFIX"
-[[ -z "$O_BACKEND" ]] || [[ "$O_BACKEND" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] \
+. "$(dirname "$0")/names.sh"
+[[ -z "$O_BACKEND" ]] || valid_backend_name "$O_BACKEND" \
   || bad "invalid --backend '$O_BACKEND' (a registry name: ^[a-z0-9][a-z0-9_-]{0,31}\$)"
 [[ -n "$O_BACKEND" ]] && export DRS_FSXN_BACKEND="$O_BACKEND"
 

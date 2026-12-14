@@ -23,6 +23,7 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 INSTANCE="$1"; shift
 [[ "$INSTANCE" =~ ^i-[0-9a-f]{8,17}$ ]] || { echo "invalid instance id '$INSTANCE'" >&2; usage >&2; exit 2; }
 FSX_ID="" CG="" IQN="" SVM=""
+. "$(dirname "$0")/names.sh"   # valid_backend_name, for the argument checks
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -32,7 +33,7 @@ while [[ $# -gt 0 ]]; do
   esac
   case "$1" in
     --fsx-id) FSX_ID="$2" ;; --cg) CG="$2" ;; --svm) SVM="$2" ;; --iqn) IQN="$2" ;; --region) REGION="$2" ;;
-    --backend) [[ "$2" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || bad "invalid --backend '$2' (a registry name)"
+    --backend) valid_backend_name "$2" || bad "invalid --backend '$2' (a registry name)"
                export DRS_FSXN_BACKEND="$2" ;;
   esac
   shift 2

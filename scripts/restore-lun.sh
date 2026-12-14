@@ -52,7 +52,8 @@ done
 [[ "$HOST" =~ ^[A-Za-z0-9-]{1,15}(\.[A-Za-z0-9-]+)*$ ]] || bad "invalid hostname '$HOST'"
 [[ -z "$SNAP" || "$SNAP" =~ ^[A-Za-z0-9_.:-]{1,255}$ ]] || bad "invalid snapshot name '$SNAP'"
 $DRY || $YES || bad "pass --dry-run to see the plan, or --yes to restore"
-HOST_KEY="${HOST%%.*}"; HOST_KEY="${HOST_KEY^^}"
+. "$(dirname "$0")/names.sh"
+HOST_KEY="$(host_key "$HOST")"
 [[ -n "$O_FN" ]] && export DRS_FSXN_FN="$O_FN"
 export DRS_FSXN_HOST="$HOST_KEY"
 

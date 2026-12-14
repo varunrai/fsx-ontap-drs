@@ -27,6 +27,7 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [[ $# -gt 0 ]] || { usage >&2; exit 2; }
 
 VOL_ID="" VAULT="" ROLE="" YES=false
+. "$(dirname "$0")/names.sh"   # valid_backend_name, for the argument checks
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -36,7 +37,7 @@ while [[ $# -gt 0 ]]; do
   esac
   case "$1" in
     --volume-id) VOL_ID="$2" ;; --vault) VAULT="$2" ;; --role-arn) ROLE="$2" ;; --region) REGION="$2" ;;
-    --backend) [[ "$2" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || bad "invalid --backend '$2' (a registry name)"
+    --backend) valid_backend_name "$2" || bad "invalid --backend '$2' (a registry name)"
                export DRS_FSXN_BACKEND="$2" ;;
   esac
   shift 2

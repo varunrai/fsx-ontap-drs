@@ -27,6 +27,11 @@ c=$(line_of '^lambda invoke.*lab_cleanup'); s=$(line_of '^ssm delete-parameters'
 if [[ $RC -eq 0 && -n "$t$d$x$c$s$g$f$l" ]] && (( t < d && d < x && x < c && c < s && s < g && g < f && f < l )); then
   ok "full teardown order a($t) b($d,$x) c($c) d($s) e($g) f($f) g($l)"
 else bad "full order (rc=$RC t=$t d=$d x=$x c=$c s=$s g=$g f=$f l=$l)"; fi
+# #328: a failed lab_cleanup is FAILED by its exit status, with the Lambda's message
+reset "$(jq -c '.lab_cleanup_error = "consistency group busy"' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -ne 0 ]] && grep -q '^FAILED: c) lab_cleanup.*consistency group busy' "$T/out" \
+  && ok "failed lab_cleanup: FAILED with the Lambda's message" || bad "failed lab_cleanup (rc=$RC)"
+reset "$FULL"; run lab-down.sh --yes
 grep -q 'lab_cleanup.*cg_app01' "$LOG" && grep -q 'terminate-recovery-instances --recovery-instance-ids i-0eeeeeeeeeeeeeee' "$LOG" \
   && grep -q 'disconnect-source-server --source-server-id s-0123456789abcdef0' "$LOG" && ok "lab_cleanup payload and scoped ids" || bad "scoping"
 [[ $(grep -c '^ec2 delete-security-group' "$LOG") -eq 2 ]] && grep -q 'sg-0222222222222222' "$LOG" && grep -q 'sg-0333333333333333' "$LOG" \
