@@ -63,15 +63,17 @@
       const hosts = (d.hosts || []).filter((h) => fsIdsOf(h, d).includes(fs.id) && sameSvm(h, lane));
       const dead = ports.filter(down).length, away = ports.filter((l) => l.home === false).length;
       const past = volumes.filter((v) => v.kind === "clone" && expired(v, now)).length;
+      const attention = hosts.filter((h) => h.health && h.health !== "ok").map((h) => h.hostname);
       const problems = [
         ...(s.readFailed ? ["could not be read"] : []),
         ...(dead ? [plural(dead, "endpoint down", "endpoints down")] : []),
         ...(away ? [plural(away, "endpoint away from home", "endpoints away from home")] : []),
         ...(past ? [plural(past, "clone past TTL", "clones past TTL")] : []),
-        ...hosts.filter((h) => h.health && h.health !== "ok").map((h) => `${h.hostname} needs attention`),
+        // hosts are one problem however many there are: a lane has room for a handful of lines
+        ...(attention.length ? [attention.length === 1 ? `${attention[0]} needs attention` : `${attention.length} hosts need attention`] : []),
       ];
       return { name: s.name, backend: s.backend, readFailed: !!s.readFailed, selected: s.name === mine, ports,
-        volumeCount: volumes.filter((v) => v.kind !== "clone").length, hostCount: hosts.length, problems };
+        volumeCount: volumes.filter((v) => v.kind !== "clone").length, hostCount: hosts.length, problems, attention };
     }).sort((a, b) => b.selected - a.selected);
   }
 

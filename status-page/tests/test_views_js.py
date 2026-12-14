@@ -126,6 +126,46 @@ class LaneDiagramTest(unittest.TestCase):
             for x2, y2 in spots[i + 1:]:
                 self.assertTrue(abs(float(x) - float(x2)) >= 90 or abs(float(y) - float(y2)) >= 100, (x, y, x2, y2))
 
+    def test_a_rows_clones_clear_the_row_below(self):
+        arch = html(APP, "#arch", """p.patch(d=>{const v=d.volumes.find(x=>x.svm==='svm_sql'&&x.kind==='prod');
+            const luns=[{lun:'/vol/x/lun0',name:'lun0',sizeGiB:1,usedGiB:0}];
+            for(let i=0;i<12;i++){d.volumes.push({...v,name:'extra_'+i,luns});
+              d.volumes.push({...v,name:'extra_'+i+'_drl_abcdef',kind:'clone',parent:'extra_'+i,luns})}return d});
+            await p.tick();p.click('#arch','lane','%s|svm_sql');""" % FS)
+        rows, boxes = {}, []
+        for chunk in arch.split('<g data-k="')[1:]:
+            name = re.match(r'vol-([^"]+)"', chunk)
+            if not name:
+                continue
+            tank = re.search(r'<ellipse class="vol [^"]*" cx="([\d.]+)" cy="([\d.]+)" rx="([\d.]+)" ry="([\d.]+)"', chunk)
+            cx, cy, rx, ry = map(float, tank.groups())
+            mine = [(cx - rx, cy - ry, cx + rx, cy + 34)]
+            for x, y, w in re.findall(r'<rect class="lunbadge [^"]*" x="([\d.]+)" y="([\d.]+)" width="(\d+)"', chunk):
+                mine.append((float(x), float(y), float(x) + float(w), float(y) + 13))
+            for x, y, size, text in re.findall(r'<text x="([\d.]+)" y="([\d.]+)" font-size="(10|9)" text-anchor="middle"(?: class="t-dim")?>([^<]*)</text>', chunk):
+                half, x, y, size = len(text) * float(size) * 0.3, float(x), float(y), float(size)
+                mine.append((x - half, y - 0.8 * size, x + half, y + 0.2 * size))
+            prod = re.fullmatch(r"extra_(\d+)(_drl_abcdef)?", name[1])
+            if prod:
+                if not prod[2]:
+                    rows[prod[1]] = cy
+                boxes += [(prod[1], name[1], box) for box in mine]
+        self.assertGreater(len(set(rows.values())), 1)  # they did wrap
+        for i, (a, na, (x1, y1, x2, y2)) in enumerate(boxes):
+            for b, nb, (u1, v1, u2, v2) in boxes[i + 1:]:
+                if rows[a] != rows[b]:  # neighbours in one row crowd each other with or without rows below
+                    self.assertFalse(x1 < u2 and u1 < x2 and y1 < v2 and v1 < y2, (na, nb))
+
+    def test_many_hosts_needing_attention_stay_inside_their_lane(self):
+        got = html(APP, "#arch", """p.patch(d=>{const h=d.hosts.find(x=>x.hostname==='APP01');
+            for(let i=0;i<12;i++)d.hosts.push({...h,hostname:'WEB'+i,key:'WEB'+i,health:'warn',instances:[],volumes:[]});
+            d.hosts.push({...h,hostname:'AVERYLONGHOSTNAMEINDEED',key:'long',svm:'svm_sql',health:'warn',instances:[],volumes:[]});return d});await p.tick();""")
+        top, height = map(float, re.search(r'<rect class="lane mine [^"]*" x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"', got).groups())
+        lines = [float(y) for y in re.findall(r'<text x="70" y="([\d.]+)" font-size="8.5" class="lp-\w+">', got)]
+        self.assertTrue(lines)
+        self.assertLess(max(lines), top + height)
+        self.assertRegex(got, r"<title>Need attention: [^<]*WEB11[^<]*</title>")
+
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class CloneStackTest(unittest.TestCase):
@@ -213,6 +253,19 @@ class DrillPanelTest(unittest.TestCase):
         for needle in ("Production", 'data-drill="%s"' % OLD, 'data-drill="%s"' % NEW, "past TTL", "ONTAP used"):
             self.assertIn(needle, panel)
         self.assertNotIn("sql01_data", panel)
+
+    def test_picking_another_host_brings_the_panel_back_to_its_file_system(self):
+        got = page("?demo=1&scenario=fleet", """
+            p.patch(d=>{const b=d.fileSystems[1];d.volumes.push({name:'orphan',svm:b.svms[0].name,fsId:b.id,kind:'prod',luns:[],sizeGiB:1,usedGiB:0});return d});
+            await p.tick();
+            const d=p.last, a=d.fileSystems[0], b=d.fileSystems[1], host=d.hosts.find(h=>(h.fsIds||[a.id]).join()===a.id);
+            p.click('#storage','open-vol',`${b.id}|${b.svms[0].name}|orphan`);await p.tick();
+            const before=p.html('#drills').includes('orphan');
+            // picking a host, here from a bell entry, which goes through the same selection as its card
+            p.el('#bell-panel')._l.click.forEach(fn=>fn({target:{closest:()=>({dataset:{setup:host.key||host.hostname},getAttribute:()=>null})},stopPropagation(){},preventDefault(){}}));
+            await p.tick();
+            console.log(JSON.stringify([before,p.html('#drills').includes('orphan')]));""")
+        self.assertEqual(got, [True, False])
 
     def test_all_on_this_file_system(self):
         panel = html(APP, "#drills", "p.click('#drills','scope','all');await p.tick();")

@@ -1339,6 +1339,22 @@ class OneFileSystemSeveralSvmsTest(unittest.TestCase):
         (fs,) = collector.build_fleet([(SVM_A, unread("svm1")), (SVM_B, unread("svm2"))], NOW)["fileSystems"]
         self.assertEqual(fs["health"], "unknown")
 
+    def test_a_failed_ontap_read_keeps_the_cloudwatch_used_figure(self):
+        raw = base_raw()
+        raw["volumes"] = None
+        (fs,) = collector.build_fleet([(SVM_A, {**collector.build_status(raw, CFG, NOW), "readFailed": True})], NOW)["fileSystems"]
+        self.assertEqual(fs["capacity"]["usedGiB"], 200.0)
+        self.assertEqual(fs["health"], "unknown")
+
+    def test_cloudwatch_read_by_an_unread_svm_still_counts(self):
+        a, b = base_raw(), second_raw(SAME, "APP02")
+        a["metrics"]["used"] = []
+        b["volumes"] = None
+        parts = [(SVM_A, collector.build_status(a, CFG, NOW)),
+                 (SVM_B, {**collector.build_status(b, CFG2, NOW), "readFailed": True})]
+        (fs,) = collector.build_fleet(parts, NOW)["fileSystems"]
+        self.assertEqual(fs["capacity"]["usedGiB"], 200.0)  # not the 41 GiB of the read SVM's volumes
+
     def test_masking_covers_the_new_fields_and_keeps_drills_matchable(self):
         import redact
         out = redact.redact(collector.build_fleet(two_svms(), NOW), b"k")

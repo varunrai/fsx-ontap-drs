@@ -9,7 +9,7 @@ window.Diagram = (h) => {
   // ------------------------------------------------------------ diagram
   const W = 1000, AZY = 44, AZH = 300, FSX = { x: 60, y: 372, w: 880 }, BASE_H = 70;  // BASE_H: the tier base under each file system box
   // a file system box is a header (node names), one lane per SVM and a footer: an open lane shows volumes, a shut one is a line
-  const HEAD = 52, OPEN = 192, SHUT = 40, GAP = 6, FOOT = 8, BOX_GAP = 46, PER_ROW = 7, ROW = 140;
+  const HEAD = 52, OPEN = 192, SHUT = 40, GAP = 6, FOOT = 8, BOX_GAP = 46, PER_ROW = 7, ROW = 160;  // ROW: a row's clones hang below it and clear the next row's badges
   const ONE = HEAD + OPEN + FOOT;  // the box of one SVM with no more than a row of volumes
   const COLS = [150, 520], COL_W = 330;  // the two node columns; SVM names go in the gutter to their left
   // the file systems a host uses, in payload order (one box each in the diagram)
@@ -49,7 +49,7 @@ window.Diagram = (h) => {
     const extra = boxes.reduce((a, b) => a + b.h, 0) + (boxes.length - 1) * (BASE_H + BOX_GAP) - ONE;  // height beyond one plain box
     $("#arch").setAttribute("viewBox", `0 0 1000 ${640 + BASE_H + extra}`);
     const sig = JSON.stringify([hk(host), host.state, boxes.map(({ fsxn: f, lanes }) => [[f.id, f.lifs, f.nodes, f.capacity],
-      lanes.map((l) => [l.key, l.open, l.problems, l.volumeCount, l.hostCount, l.others,
+      lanes.map((l) => [l.key, l.open, l.problems, l.attention, l.volumeCount, l.hostCount, l.others,
         l.vols.map((v) => [v.name, v.kind, v.tier, (v.luns || []).map((x) => Math.round(fullness(x).pct * 100))])])]),
       fileSystemsOf(d).length, host.instances.map((i) => [i.instanceId, i.state, i.network, i.fenced, i.production,
       i.role, i.az, i.iqn, i.paths, i.luns.map((l) => [l.volume, l.letter, Math.round(fullness(l).pct * 100)]), i.workflow?.status]),
@@ -103,7 +103,7 @@ window.Diagram = (h) => {
     const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
     // the gutter is narrow: a problem is wrapped, never cut off
     const wrap = (text) => text.split(" ").reduce((lines, word) => (lines.length && `${lines[lines.length - 1]} ${word}`.length <= 17
-      ? [...lines.slice(0, -1), `${lines[lines.length - 1]} ${word}`] : [...lines, word]), []);
+      ? [...lines.slice(0, -1), `${lines[lines.length - 1]} ${word}`] : [...lines, word]), []).map((line) => fit(line, 17));
 
     // volumes of an open lane: production in rows, each clone below-right of its parent, linked through a snapshot glyph
     const drawVolumes = (lane, top) => {
@@ -160,7 +160,9 @@ window.Diagram = (h) => {
         ? lane.problems.flatMap((p) => wrap(p).map((line) => [line, sev(p)])).map(([line, cls], i) => `<text x="${FSX.x + 10}" y="${top + 34 + i * 11}" font-size="8.5" class="${cls}">${esc(line)}</text>`).join("")
         : `<text x="${COLS[0] + 12}" y="${top + 33}" font-size="9.5" class="t-dim">${count(lane.volumeCount, "volume")} · ${count(lane.hostCount, "host")}${lane.problems.map((p) => ` · <tspan class="${sev(p)}">${esc(p)}</tspan>`).join("")}</text>`;
       out.push(`<g data-k="lane-${esc(lane.key)}"><rect class="lane ${lane.selected ? "mine" : ""} ${lane.problems.length ? "bad" : ""}" x="${FSX.x + 4}" y="${top}" width="${FSX.w - 8}" height="${lane.h}" rx="8"/></g>`);
-      out.push(`<g${head}><rect class="lane-hit" x="${FSX.x + 4}" y="${top}" width="${lane.open ? COLS[0] - FSX.x - 6 : FSX.w - 8}" height="${lane.h}" rx="8"/>
+      // the lane counts the hosts that need attention; hovering it names them
+      const who = lane.attention.length ? `<title>${esc(`Need attention: ${lane.attention.join(", ")}`)}</title>` : "";
+      out.push(`<g${head}>${who}<rect class="lane-hit" x="${FSX.x + 4}" y="${top}" width="${lane.open ? COLS[0] - FSX.x - 6 : FSX.w - 8}" height="${lane.h}" rx="8"/>
         <text x="${FSX.x + 10}" y="${top + 18}" font-size="11" font-weight="700">${lane.selected ? "" : lane.open ? "▾ " : "▸ "}${esc(fit(lane.name, 12))}<title>${esc(lane.name)}</title></text>
         ${about}${lane.open ? "" : ports}</g>`);
       if (lane.open) { out.push(ports); drawVolumes(lane, top); }

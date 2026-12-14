@@ -86,6 +86,12 @@ class LaneTest(unittest.TestCase):
         got = run("T.lanes(d,d.fsxn,d.hosts[0]).map(l=>[l.name,l.selected,l.problems])", d)
         self.assertEqual(got, [["svm2", True, ["1 endpoint down"]], ["svm1", False, ["could not be read"]]])
 
+    def test_hosts_needing_attention_are_one_problem_however_many(self):
+        many = payload(hosts=[host(f"H{i:02}", health="warn") for i in range(12)])
+        self.assertEqual(run("T.lanes(d,d.fsxn,null).map(l=>[l.problems,l.attention.length])", many)[0], [["12 hosts need attention"], 12])
+        one = payload(hosts=[host("APP01", health="crit"), host("APP02")])
+        self.assertEqual(run("T.lanes(d,d.fsxn,null)[0].problems", one), ["APP01 needs attention"])
+
 
 def model(d, scope="all", selected="APP01"):
     return run("T.panel(d,{selected:'%s',scope:'%s',fsId:null,now:%d})" % (selected, scope, MS), d)

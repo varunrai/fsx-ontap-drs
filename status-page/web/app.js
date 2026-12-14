@@ -659,6 +659,7 @@
   function selectHost(key, d) {
     ui.selected = key;
     ui.sig = "";
+    ui.panelFs = null;  // the drills panel follows the picked host's file system
     const picked = findHost(ui.data?.hosts || d?.hosts || [], key);
     if (picked) fsIdsOf(picked, ui.data || d).forEach((id) => { delete ui.fsOpen[id]; ui.fsCollapsed.delete(id); });  // its panels open again
     const p = new URLSearchParams(location.search);

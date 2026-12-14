@@ -31,7 +31,8 @@ reference (data schema, data sources, alert rules, IAM, pending items) is in
 - **SVM lanes:** each file system box holds one lane per SVM, drawn across the two nodes, with that SVM's iSCSI
   endpoint on each node and its volumes. The selected host's SVM is first and open; every other SVM is a one-line lane
   that opens on click (or Enter). A lane names its problems: an endpoint down or away from home, clones past their TTL,
-  a host that needs attention, or an SVM that could not be read. A volume cloned more than once is one stacked tank with
+  hosts that need attention (counted when there are several; hovering the lane names them), or an SVM that could not be
+  read. A volume cloned more than once is one stacked tank with
   a ×N badge; hovering it lists every clone with its drill, host, age, TTL, ONTAP used and QoS.
 - **Tiering:** each file system has a Storage tiers card. The SSD tier is a bar against its provisioned size with the 85%
   critical line marked (amber from 70%, the same lines as the file system health). The capacity pool has no provisioned

@@ -1079,12 +1079,13 @@ def _merge_file_system(group):
             seen["takeover"] = seen.get("takeover") or n.get("takeover")
     fsxn["nodes"] = [nodes[k] for k in sorted(nodes, key=str)]
     fsxn["lifs"] = [lif for view in views for lif in view.get("lifs") or []]
-    # CloudWatch figures are the file system's: from the first backend that got them. Without them `usedGiB` is the
-    # sum of one SVM's volumes, so the SVMs are added up.
-    measured = next((s["fsxn"] for s in read if ((s.get("fsxn") or {}).get("metrics") or {}).get("ssdUsed")), None)
+    # CloudWatch figures are the file system's, whether or not a backend could read its SVM: from the first that got
+    # them, the read ones first. Without them `usedGiB` is the sum of one SVM's volumes, so the read SVMs are added up.
+    unread = [s for _, s in group if s.get("readFailed")]
+    measured = next((s["fsxn"] for s in read + unread if ((s.get("fsxn") or {}).get("metrics") or {}).get("ssdUsed")), None)
     if measured:
         fsxn["capacity"], fsxn["metrics"] = measured.get("capacity"), measured["metrics"]
-    elif fsxn.get("capacity"):
+    elif read and fsxn.get("capacity"):
         used = sum(((s.get("fsxn") or {}).get("capacity") or {}).get("usedGiB") or 0 for s in read)
         fsxn["capacity"] = {**fsxn["capacity"], "usedGiB": round(used, 1)}
     fsxn["health"] = fs_health(fsxn, not read)
