@@ -203,8 +203,20 @@ class OntapGetTest(unittest.TestCase):
         out = cli.ontap_get(reqs)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["records"][0]["path"], "/storage/volumes")
-        self.assertEqual(fake.gets[1], ("/storage/luns", {"max_records": 1000}))
-        self.assertEqual(len(built), 1)
+        self.assertIn(("/storage/luns", {"max_records": 1000}), fake.gets)
+        self.assertEqual(len(built), 2)  # one client per worker
+
+    def test_many_reads_run_in_parallel_and_keep_their_order(self):  # #328
+        built = []
+        cli = cli_for(FakeSession(), ontap_factory=lambda: built.append(FakeOntap()) or built[-1])
+        reqs = [{"path": f"/storage/volumes/{i}/snapshots", "params": {}} for i in range(7)]
+        out = cli.ontap_get(reqs)
+        self.assertEqual([o["records"][0]["path"] for o in out], [r["path"] for r in reqs])
+        self.assertEqual(len(built), cli.ONTAP_CONCURRENCY)
+        self.assertEqual(sorted(len(c.gets) for c in built), [1, 2, 2, 2])
+        cli = cli_for(FakeSession(), ontap_factory=lambda: FakeOntap(fail=ValueError("HTTP 500")))
+        with self.assertRaisesRegex(ValueError, "HTTP 500"):
+            cli.ontap_get(reqs)
 
     def test_ontap_unreachable_surfaces_error(self):
         class OntapError(Exception):

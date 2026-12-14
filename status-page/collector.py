@@ -38,12 +38,15 @@ class AwsCli:
     """
 
     REFRESH_BEFORE = 300  # seconds before expiry
+    MAX_PROCESSES = 6  # aws CLI processes at once, whatever the thread pools ask for
 
     def __init__(self, region, run=subprocess.run, sleep=time.sleep, function=None):
         self.region, self.function = region, function
         self._run, self._sleep = run, sleep
         self._lock = threading.Lock()
         self._env, self._expires = None, 0.0
+        # #328: the collector's pools nest (backends x reads), so bound the aws processes running at once
+        self._slots = threading.BoundedSemaphore(self.MAX_PROCESSES)
 
     def _credentials_env(self):
         with self._lock:
@@ -68,7 +71,9 @@ class AwsCli:
     def call(self, service, op, *args):
         cmd = ["aws", service, op, "--region", self.region, "--output", "json", *args]
         for attempt in range(4):
-            res = self._run(cmd, capture_output=True, text=True, timeout=90, env=self._credentials_env())
+            env = self._credentials_env()
+            with self._slots:
+                res = self._run(cmd, capture_output=True, text=True, timeout=90, env=env)
             if not res.returncode:
                 return json.loads(res.stdout or "{}")
             if attempt < 3 and THROTTLED.search(res.stderr or ""):

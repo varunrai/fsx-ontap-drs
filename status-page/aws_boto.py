@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 # flag -> (boto3 kwarg, kind); kind: str | json | list (one or more values) | bool | time
 # (service, op) -> (boto3 method, paginated, flags)
@@ -182,7 +183,24 @@ class BotoCli:
                            verify_tls=os.environ.get("ONTAP_VERIFY_TLS", "false").lower() in ("1", "true", "yes"),
                            timeout=self.ontap_timeout, connect_wait=self.ontap_connect_wait)
 
+    ONTAP_CONCURRENCY = 4  # #328: parallel ONTAP reads; each worker has its own client (one kept-alive connection)
+
     def ontap_get(self, requests):
-        """GET-only ONTAP reads: [{"path", "params"}] -> [response, ...] (an ONTAP error propagates)."""
-        client = self._ontap_factory()
-        return [client.get(r["path"], **(r.get("params") or {})) for r in requests]
+        """GET-only ONTAP reads: [{"path", "params"}] -> [response, ...] in request order (an ONTAP error
+        propagates). Up to ONTAP_CONCURRENCY workers, each with its own client, take every n-th request."""
+        requests = list(requests)
+        workers = min(self.ONTAP_CONCURRENCY, len(requests))
+        if workers <= 1:
+            client = self._ontap_factory()
+            return [client.get(r["path"], **(r.get("params") or {})) for r in requests]
+        out = [None] * len(requests)
+
+        def work(first):
+            client = self._ontap_factory()
+            for i in range(first, len(requests), workers):
+                out[i] = client.get(requests[i]["path"], **(requests[i].get("params") or {}))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for future in [pool.submit(work, first) for first in range(workers)]:
+                future.result()  # re-raises a worker's ONTAP error
+        return out

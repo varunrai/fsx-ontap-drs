@@ -487,6 +487,30 @@ class AwsCliTest(unittest.TestCase):
             cli.call("drs", "describe-jobs")
         self.assertEqual(len(n), 1)
 
+    def test_aws_processes_are_bounded(self):  # #328: nested pools asked for about 16 at once
+        class Res:
+            returncode, stdout, stderr = 0, "{}", ""
+
+        lock, running, peak, gate = threading.Lock(), [0], [0], threading.Event()
+
+        def run(cmd, **kw):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            gate.wait(0.2)  # hold the slot a moment so the callers overlap
+            with lock:
+                running[0] -= 1
+            return Res()
+
+        cli = collector.AwsCli("r", run=run, sleep=lambda s: None)
+        cli._env, cli._expires = {}, time.time() + 3600
+        threads = [threading.Thread(target=cli.call, args=("drs", "describe-jobs")) for _ in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(peak[0], collector.AwsCli.MAX_PROCESSES)
+
 
 class TtlCacheTest(unittest.TestCase):
     def test_second_get_within_ttl_does_not_reproduce(self):
