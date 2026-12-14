@@ -160,5 +160,19 @@ class CloneStackTest(unittest.TestCase):
         self.assertIn("12 GiB of 100 GiB", tip)
 
 
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class EndpointTableTest(unittest.TestCase):
+    def test_marks_the_hosts_svm_and_the_down_cells(self):
+        panel = html(DOWN, "#storage")
+        self.assertRegex(panel, r'<tr class="sel"><th[^>]*>svm_sql')
+        self.assertIn(">svm_dr<", panel)
+        self.assertEqual(panel.count('<td class="down"'), 2)
+        self.assertIn("10.20.2.88 down", panel)  # said in words, not by colour alone
+
+    def test_an_unread_svm_says_so(self):
+        panel = html(APP, "#storage", "p.patch(d=>{d.fsxn.svms[1].readFailed=true;d.fsxn.lifs=d.fsxn.lifs.slice(0,2);return d});await p.tick();")
+        self.assertRegex(panel, r"svm_sql</th><td[^>]*>could not be read")
+
+
 if __name__ == "__main__":
     unittest.main()

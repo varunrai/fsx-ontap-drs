@@ -776,6 +776,15 @@
       <div class="frow">${t.poolUsedGiB != null ? `<span class="k">Capacity pool</span><span class="v">${gib(t.poolUsedGiB)} <small>${t.poolCount} of ${t.count} file systems</small></span>` : ""}
         ${ui.fsSel.size ? `<span class="dim">${t.count} selected</span>` : ""}${t.over.length ? `<button type="button" class="fsq over" data-fleet-over="${esc(t.over.join(","))}">${t.over.length} over ${Math.round(Drives.SSD_CRIT * 100)}%</button>` : ""}</div></div>`;
   }
+  // the iSCSI LIFs as SVM rows by node columns: each SVM has its own pair, and a LIF sits under the node it is on now
+  function endpointTile(d, host, f) {
+    const { nodes, rows } = Topology.endpoints(f);
+    const mine = host && fsIdsOf(host, d).includes(f.id) ? host.svm : null;
+    const lif = (l) => `<div><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)}${l.state === "up" ? "" : " down"}${l.home ? "" : ' <span title="away from its home node">⇄</span>'}</div>`;
+    const cell = (lifs) => (lifs.length ? `<td class="${lifs.every((l) => l.state === "up") ? "up" : "down"}">${lifs.map(lif).join("")}</td>` : "<td>—</td>");
+    return `<div class="tile eps"><div class="k">iSCSI endpoints</div><table class="eptable"><thead><tr><th>SVM</th>${nodes.map((n) => `<th title="${esc(n.name)}">node ${esc(String(n.name).slice(-2))}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((r) => `<tr${r.svm && r.svm === mine ? ' class="sel"' : ""}><th>${esc(r.svm || "—")}</th>${r.readFailed ? `<td colspan="${Math.max(1, nodes.length)}">could not be read</td>` : r.cells.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`;
+  }
   function fsPanelBody(d, host, f, volumes) {
     const m = f.metrics || {};
     const vols = [...volumes].sort((a, b) => (a.parent || a.name).localeCompare(b.parent || b.name) || (a.kind === "clone") - (b.kind === "clone"));
@@ -786,7 +795,7 @@
         ${[["tp", "Throughput", m.throughput, (x) => x.toFixed(1), "MBps", f.throughputCapMBps, "#7f9bc4"], ["io", "IOPS", m.iops, (x) => Math.round(x), "", 0, "#7f9bc4"], ["lat", "Latency", m.latency, (x) => x.toFixed(2), "ms", 0, "#7f9bc4"]]
           .map(([k, label, vals, fmt, unit, capv, color]) => { const hv = hovRead(`${f.id}|${k}`, vals, fmt);
             return `<div class="tile"><div class="k">${label}</div><div class="v">${hv ? hv.val : last(vals) != null ? fmt(last(vals)) : "—"} <small>${hv ? esc(hv.ago) : esc(unit)}</small></div>${spark(vals, color, capv, { id: `${f.id}|${k}`, label, unit })}</div>`; }).join("")}
-        <div class="tile"><div class="k">iSCSI endpoints</div>${(f.lifs || []).map((l) => `<div class="mono" style="font-size:11px;margin-top:3px"><span class="dot ${l.state === "up" ? "up" : "down"}"></span>${esc(l.ip)} <span class="dim">${esc((l.node || "").slice(-2))}${l.home ? "" : " ⇄"}</span></div>`).join("") || "—"}</div>
+        ${endpointTile(d, host, f)}
       </div>
       <div class="list">${vols.map((v) => {
         const ttl = v.kind === "clone" && v.expiresAt && v.createdAt
