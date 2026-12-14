@@ -57,6 +57,7 @@ echo "lab-up 1/4: terraform init"
 terraform -chdir="$TF_DIR" init -input=false
 echo "lab-up 2/4: terraform apply"
 if $YES; then terraform -chdir="$TF_DIR" apply -auto-approve; else terraform -chdir="$TF_DIR" apply; fi
+tf_out_reload   # the outputs common.sh read before the apply are stale now
 
 # Resolve outputs only now: common.sh read them (region) before apply when sourced above.
 REGION="${EXPLICIT_REGION:-$(tf_out region)}"; export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"

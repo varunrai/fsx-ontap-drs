@@ -253,6 +253,16 @@ reset "$(jq -c '.no_igroup = true' <<<"$ONBOARDED")"; run preflight.sh "$INST" -
 [[ $RC -eq 1 ]] && grep -q 'igroup_luns *FAIL' "$T/out" && ok "preflight: no igroup for the IQN fails igroup_luns" || bad "no igroup (rc=$RC)"
 reset "$(jq -c '.ontap_fail = ["interfaces"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
 grep -q 'lif_reachable *WARN' "$T/out" && ! grep -q 'Test-NetConnection' "$STATE" && ok "preflight: LIF lookup failure leaves reachability unknown" || bad "lif failure"
+# #328: two SSM commands in all (the four guest facts in one, every LIF in the other)
+reset "$ONBOARDED"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -eq 0 && $(jq '.cmds | length' "$STATE") -eq 2 ]] && grep -q 'mpio_claimed *PASS' "$T/out" \
+  && grep -q 'iscsi_sessions *PASS' "$T/out" && grep -q 'lif_reachable *PASS *2 LIF' "$T/out" \
+  && ok "preflight: guest facts and LIF reachability in two SSM commands" || bad "two commands (rc=$RC, $(jq '.cmds | length' "$STATE"))"
+reset "$(jq -c '.guest_facts = {"iqn": null}' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --iqn "$IQN"
+grep -q 'host_iqn *WARN' "$T/out" && grep -q 'mpio_claimed *PASS' "$T/out" \
+  && ok "preflight: an unreadable guest fact is unknown, the others still count" || bad "one guest fact unreadable"
+reset "$(jq -c '.lif_reachable = false' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa
+[[ $RC -ne 0 ]] && grep -q 'lif_reachable *FAIL' "$T/out" && ok "preflight: an unreachable LIF fails" || bad "unreachable LIF (rc=$RC)"
 reset "$(jq -c '.cg_vols = ["data", "log"]' <<<"$ONBOARDED")"; run preflight.sh "$INST" --fsx-id fs-0aaaaaaaaaaaaaaaa --cg cg_app01
 grep -q 'consistency_group *PASS *cg_app01' "$T/out" && grep -q 'consistency-groups' "$LOG.ontap" && ok "preflight: explicit --cg is looked up and passes when it covers the volumes" || bad "preflight --cg"
 # M-6: an unknown --cg fails; a CG covering only some of the volumes fails (explicit or discovered)

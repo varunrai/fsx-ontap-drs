@@ -8,6 +8,7 @@ sees the result. Unknown calls exit 99 so a test notices them.
 """
 import json
 import os
+import re
 import sys
 
 HOST = os.environ.get("FAKE_HOST", "APP01")
@@ -215,6 +216,13 @@ def main(argv):
             out(json.dumps(st.get("bootlogin", {"instanceId": "i-0123456789abcdef0", "targets": ["10.0.1.10", "10.0.2.10"],
                                                   "sessionsPerTarget": 2, "removedPersistent": 4, "persistentLeft": 0,
                                                   "taskRegistered": True, "connections": 4})))
+        elif "# preflight guest facts" in text:  # #328: one command for the four guest facts
+            facts = {"mpio": "claimed", "iqn": IQN, "hostname": HOST, "sessions": st.get("sessions", "2,2")}
+            facts.update(st.get("guest_facts", {}))  # a test can change or drop (null) a fact
+            out(json.dumps({k: v for k, v in facts.items() if v is not None}))
+        elif "# preflight LIF reachability" in text:
+            n = len(re.findall(r"'\d+\.\d+\.\d+\.\d+'", text))
+            out(json.dumps([st.get("lif_reachable", True)] * n))
         elif "Multipath-IO" in text:
             out("claimed")
         elif "Get-InitiatorPort" in text:
