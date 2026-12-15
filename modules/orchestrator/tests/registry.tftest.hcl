@@ -828,3 +828,23 @@ run "functions_cannot_create_log_groups" {
     error_message = "the status page role must deny logs:CreateLogGroup"
   }
 }
+
+# DRS launches the drill and recovery instances with the caller's credentials, so an operator who is not an
+# administrator needs to pass the recovery role to EC2 (lab run 13, T-17c).
+run "operator_may_pass_the_recovery_role" {
+  command = apply
+
+  variables {
+    fsxn_security_group_id = "sg-0cccccccccccccccc"
+    fsxn_management_ip     = "198.51.100.10"
+    svm_name               = "svm1"
+    ontap_secret_arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:ontap-admin"
+  }
+
+  assert {
+    condition = length([for s in data.aws_iam_policy_document.drs_operator.statement : s
+      if contains(s.actions, "iam:PassRole") && toset(s.resources) == toset([aws_iam_role.recovery.arn]) &&
+    anytrue([for c in s.condition : c.variable == "iam:PassedToService" && toset(c.values) == toset(["ec2.amazonaws.com"])])]) == 1
+    error_message = "the operator policy must allow passing the recovery role to EC2, and only that"
+  }
+}

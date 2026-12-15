@@ -362,6 +362,16 @@ data "aws_iam_policy_document" "drs_operator" {
       "arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/*",
     ]
   }
+  statement {
+    # DRS launches the instance with the caller's credentials, with the recovery instance profile
+    actions   = ["iam:PassRole"]
+    resources = [aws_iam_role.recovery.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["ec2.amazonaws.com"]
+    }
+  }
 }
 
 resource "aws_iam_policy" "drs_operator" {
