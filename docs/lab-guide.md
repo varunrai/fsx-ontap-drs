@@ -221,8 +221,9 @@ AWS Backup is what is left. The lab makes it only with `enable_backup = true`: a
 Terraform can delete, plus a logically air-gapped vault with `backup_air_gapped = true`, which `lab-down.sh` leaves to
 expire (see [Tear it down](#tear-it-down)). The plan backs up every FSx volume tagged `drs-fsxn:protect=true`.
 The air-gapped vault stays for at least 7 days after `lab-down.sh`, so a new lab with `backup_air_gapped = true` and the
-same `name_prefix` fails until then (the vault name is taken): use another `name_prefix`. Its copy jobs most likely need
-the file system on a customer managed KMS key; the lab uses the AWS managed key, so check the copy jobs first.
+same `name_prefix` fails until then (the vault name is taken): use another `name_prefix`. Its copy jobs **fail in this
+lab**: an air-gapped copy needs the file system on a customer managed KMS key, and the lab uses the AWS managed key
+([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)).
 
 **Prove the copy restores** (production is not touched):
 
