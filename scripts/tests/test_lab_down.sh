@@ -581,7 +581,7 @@ reset "$(jq -c --argjson j "$JOB" '.jobs=$j' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_J
 [[ $RC -eq 1 ]] && grep -q '^FAILED: a).*drsjob-9' "$T/out" && ! grep -qE '^drs (terminate|disconnect|delete)' "$LOG" \
   && ok "#126 a job that does not finish is named and its server left alone" || bad "#126 stuck job (rc=$RC)"
 
-reset "$(jq -c --argjson j "$JOB" '.jobs=($j | .[0].participatingServers[0].sourceServerID="s-0fffffffffffffff0")' <<<"$FULL")"; run lab-down.sh --yes
+reset "$(jq -c --argjson j "$JOB" '.jobs=($j | .[0].participatingServers[0].sourceServerID="s-0eeeeeeeeeeeeeeee")' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && [[ $(grep -c '^drs describe-jobs' "$LOG") -eq 1 ]] && ok "#126 another server's job is ignored" || bad "#126 other job (rc=$RC)"
 
 reset "$(jq -c '.recovery_instances=[] | .late_instances=["i-0eeeeeeeeeeeeeeee"] | .delete_conflicts=1' <<<"$FULL")"; run lab-down.sh --yes
