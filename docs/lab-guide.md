@@ -105,7 +105,7 @@ The test driver is `scripts/drs-test.sh`:
 
 | Command | What it does |
 |---|---|
-| `scripts/drs-test.sh drill` | Start a DRS drill and wait for the launch and the post-launch action. About 28 minutes in the first lab runs ([L-29](validation/evidence.md#l-29)): DRS conversion about 15, boot about 5, trigger and reboot about 5, attach about 2.5. That was before the early trigger and boot login, which cut the trigger and reboot part ([L-38](validation/evidence.md#l-38), [L-39](validation/evidence.md#l-39)); DRS's recovery mode sets the rest ([#149](https://github.com/varunrai/fsx-ontap-drs/issues/149)) |
+| `scripts/drs-test.sh drill` | Start a DRS drill and wait for the launch and the post-launch action. About 28 minutes in the first lab runs ([L-29](validation/evidence.md#l-29)): DRS conversion about 15, boot about 5, trigger and reboot about 5, attach about 2.5. That was before the early trigger and boot login, which cut the trigger and reboot part ([L-38](validation/evidence.md#l-38), [L-39](validation/evidence.md#l-39)); DRS's recovery mode sets the rest (FAST took 12.5 minutes in one run; see [Operational notes](#operational-notes)) |
 | `scripts/drs-test.sh inspect [instance]` | iSCSI sessions on the SVM and drill resources |
 | `scripts/drs-test.sh verify <instance>` | Guest view: IQN, sessions, MPIO paths, disks, marker files, guest log |
 | `scripts/drs-test.sh prod-check` | The source is still healthy: sessions, write and read a marker |
@@ -320,6 +320,8 @@ can be rerun. The steps one by one, with their letters: [workflow.md](./workflow
 - `--extra-host <instance-id>[:<consistency-group>]` (repeatable) also tears down another onboarded server: its
   recovery instances, source server, snapshots and consistency group. Only the instances you name are touched.
   FSx volumes you created outside Terraform must be deleted by hand first, or `terraform destroy` stops at the SVM.
+  `lab-down.sh` also does not know EBS volumes or a second DRS source made by hand next to the lab: list them before
+  the teardown.
   Drill clones (`drl_*`) are the exception: `lab-down.sh` tears down each drill whose instance is gone through the
   orchestrator and waits for its clones, and does not run `terraform destroy` while one is still there.
   FSx keeps listing a clone deleted through ONTAP for 20 minutes or more, so after `LAB_DOWN_STALE_AFTER` polls
@@ -360,6 +362,17 @@ Lessons from the validation runs that matter when you run drills or a recovery.
 - **Source reboots** put DRS replication into a rescan of about 8 minutes for 35 GiB ([L-30](validation/evidence.md#l-30)). Schedule patching
   outside drill windows.
 - **If ONTAP was unreachable** because FSxN had not yet failed over ([L-33](validation/evidence.md#l-33)), re-run the post-launch action once it has.
+- **DRS recovery mode FAST is faster and works with the post-launch action** (one lab run on 2026-11-20, single runs).
+  `aws drs update-launch-configuration --source-server-id <id> --recovery-mode FAST` skips the DRS conversion step: a
+  drill took 12 min 29 s from job start to LUNs attached, against 29 min 46 s with the default OPTIMAL. The
+  post-launch action and the isolated reboot still ran. A real recovery with the old server running also worked, in
+  18 min 19 s, which includes about 3 min waiting for a fresh snapshot and about 4 min to fence and stop the old
+  server. A real recovery or a failback launch waited about 3 minutes for a snapshot every time; drills did not.
+- **The recovery instance needs the recovery instance profile** for reverse replication
+  (`AWSElasticDisasterRecoveryRecoveryInstancePolicy`). With the source profile, `reverse-replication` failed for 15
+  minutes with "Recovery instance has not finished initializing".
+- **Keep unrelated LUNs off the host's initiator, and size test volumes for snapshots.** The default hourly snapshot
+  policy keeps deleted data on a test volume and can fill it.
 - **Change FSxN settings through Terraform variables.** A targeted apply can revert a manual change ([L-35](validation/evidence.md#l-35)).
 
 ### Fault injection that worked
