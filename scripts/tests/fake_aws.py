@@ -438,6 +438,9 @@ def main(argv):
             rc = 254
         else:
             out(state)
+    elif (svc, op) == ("ec2", "terminate-instances"):  # #376: the instance is gone from now on
+        st.setdefault("instance_states", {})[opt(a, "--instance-ids")] = "terminated"
+        out({})
     elif (svc, op) == ("ec2", "describe-instances"):
         out("t3.large")
     elif (svc, op) == ("ec2", "describe-launch-template-versions"):

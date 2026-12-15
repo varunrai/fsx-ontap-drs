@@ -146,7 +146,9 @@ LUNs never move, so failback is a recovery in the other direction:
    subnet and security group, and a marker file written on D: in AZ-B was there.
 
 `lab-down.sh` finds the source server by the lab instance, which after a failback is no longer the instance DRS lists. It
-then takes the one live server with the host's name whose instance is tagged `drs-fsxn:host=<host>`.
+then takes the one live server with the host's name whose instance is tagged `drs-fsxn:host=<host>`. It also terminates
+that instance (DRS launched it at the failback and no longer treats it as a recovery instance), so the lab VPC can be
+deleted. Its data volume stays; `--purge-orphan-volumes` removes it, or step g lists it.
 
 ## Adding a LUN to a protected host
 

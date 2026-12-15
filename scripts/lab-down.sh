@@ -15,6 +15,7 @@
 #      ConflictException in step b runs a again (at most LAB_DOWN_CONFLICT_RETRIES times)
 #   b) disconnect + delete the DRS source server of the lab instance, then remove the post-launch action id that
 #      configure-drs.sh saved for it (scripts/.launch-action-id-<source-server-id>, #226)
+#   b2) (#376) a server found by host name after a failback: terminate the instance DRS launched, so the lab VPC can go
 #   a2) (#145) drill clones drl_<instance>_* on the lab file systems: the orchestrator tears a drill down when its
 #      instance terminates, but that is event driven and asynchronous, and a clone still in the SVM makes the SVM
 #      delete in terraform destroy fail. For each drill whose instance is gone (terminated, shutting down or not
@@ -454,6 +455,7 @@ elif $CAN_AWS; then
 fi
 
 SNAPS=() ALL_SIDS=() SERVER_LEFT=false
+FB_INSTS=()   # instances DRS launched at a failback (found by host name): terminated after step b (#376)
 # job_wait <source-server-id>: (#126) wait (at most LAB_DOWN_JOB_POLLS polls; a launch can take 30 minutes) until no DRS
 # job of the server is PENDING or STARTED. Returns 1, naming the jobs, when they do not finish.
 job_wait() {
@@ -529,7 +531,7 @@ drs_teardown() {
             --query 'Tags[0].Value' --output text
           ctag="$(tr '[:lower:]' '[:upper:]' <<<"$AOUT")"
           if [[ $ARC -eq 0 && "$ctag" == "$(tr '[:lower:]' '[:upper:]' <<<"${host%%.*}")" ]]; then
-            SID="${cand%%$'\t'*}"
+            SID="${cand%%$'\t'*}"; FB_INSTS+=("${cand#*$'\t'}")
             echo "b) no DRS source server for $SRC; $SID is the one for $host (a failback moves it to the instance it was failed back to)"
           else
             skipped "b) a DRS server named $host exists but its instance is not tagged drs-fsxn:host=$host; left alone"
@@ -870,6 +872,24 @@ sg_cleanup() {
   done <<<"$sgs"
 }
 sg_cleanup
+
+# b2) (#376) the instance DRS launched at a failback is not a recovery instance of the server any more: terminate it (its
+#     subnet and security group could not be deleted otherwise), then wait until it is gone. Only an instance that
+#     the host-name lookup matched is here, so it carries drs-fsxn:host=<host>. Its non-root volumes stay (DRS keeps
+#     them on termination) and are removed by step i with --purge-orphan-volumes, or listed by step g.
+for fb in "${FB_INSTS[@]+"${FB_INSTS[@]}"}"; do
+  [[ -n "$fb" ]] || continue
+  case "$(instance_state "$fb")" in
+    terminated|not-found) skipped "b2) failback instance $fb is already gone"; continue ;;
+  esac
+  aws_try aws ec2 terminate-instances --instance-ids "$fb"
+  if step_result "b2) terminate-instances $fb" b2 "terminated the failback instance $fb"; then
+    for _ in $(seq 1 "${LAB_DOWN_JOB_POLLS:-240}"); do
+      case "$(instance_state "$fb")" in terminated|not-found) break ;; esac
+      sleep "${LAB_DOWN_SLEEP:-10}"
+    done
+  fi
+done
 
 # f) terraform destroy
 # lab_volume_note: (#145) name the non-root volumes still in the lab file systems, so a rejected SVM delete

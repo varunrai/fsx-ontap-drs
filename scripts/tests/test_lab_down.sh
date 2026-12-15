@@ -620,6 +620,14 @@ reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeeee" | .tag="APP01"' <<<"$FULL")"; 
 [[ $RC -eq 0 ]] && grep -q 'disconnect-source-server --source-server-id s-0123456789abcdef0' "$LOG" \
   && grep -q '^drs delete-source-server --source-server-id s-0123456789abcdef0' "$LOG" && grep -q 'is the one for APP01' "$T/out" \
   && ok "failback: the server is found by host name when its instance is tagged for the host" || bad "failback lookup (rc=$RC)"
+# #376: the instance DRS launched at the failback is terminated, after the server is deleted
+reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeeee" | .tag="APP01" | .instance_states={"i-0eeeeeeeeeeeeeeee":"stopped"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q '^ec2 terminate-instances --instance-ids i-0eeeeeeeeeeeeeeee' "$LOG" \
+  && [[ "$(grep -E '^drs delete-source-server|^ec2 terminate-instances' "$LOG" | cut -d' ' -f1,2 | paste -sd,)" == "drs delete-source-server,ec2 terminate-instances" ]] \
+  && ok "#376 failback: the launched instance is terminated after the server is deleted" || bad "#376 terminate (rc=$RC)"
+# not tagged for the host: nothing is terminated either
+reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeee"' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -q '^ec2 terminate-instances' "$LOG" && ok "#376 a same-named server not tagged for the host is not terminated" || bad "#376 untagged terminate (rc=$RC)"
 # not tagged for the host: another deployment's server of that name is left alone
 reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeee"' <<<"$FULL")"; run lab-down.sh --yes
 [[ $RC -eq 0 ]] && ! grep -qE '^drs (disconnect|delete)-source-server' "$LOG" && grep -q 'left alone' "$T/out" \
