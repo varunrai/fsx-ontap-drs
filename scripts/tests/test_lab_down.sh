@@ -615,4 +615,14 @@ reset "$(jq -c '.agent=false | .recovery_instances=[] | .tagged_snapshots=[["sna
 [[ $RC -eq 1 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && grep -q '^FAILED: h2)' "$T/out" \
   && ok "#112 servers unreadable: tagged snapshots are kept" || bad "#112 unreadable servers (rc=$RC)"
 
+# --- after a failback DRS knows the server by the instance it was failed back to ---
+reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeeee" | .tag="APP01"' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q 'disconnect-source-server --source-server-id s-0123456789abcdef0' "$LOG" \
+  && grep -q '^drs delete-source-server --source-server-id s-0123456789abcdef0' "$LOG" && grep -q 'is the one for APP01' "$T/out" \
+  && ok "failback: the server is found by host name when its instance is tagged for the host" || bad "failback lookup (rc=$RC)"
+# not tagged for the host: another deployment's server of that name is left alone
+reset "$(jq -c '.server_iid="i-0eeeeeeeeeeeeeee"' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -qE '^drs (disconnect|delete)-source-server' "$LOG" && grep -q 'left alone' "$T/out" \
+  && ok "failback: a same-named server whose instance is not tagged for the host is left alone" || bad "untagged same name (rc=$RC)"
+
 exit $fail
