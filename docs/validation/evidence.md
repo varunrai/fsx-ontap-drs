@@ -80,7 +80,7 @@ Lab: ap-southeast-1, two accounts, 2026-11-14/15. ✅ passed in the lab, 🧪 un
 | <a id="t-14"></a>T-14 | No credentials on guests | ✅ secret absent from 79 SSM records and from guests |
 | <a id="t-15"></a>T-15 | Teardown and sweep | ✅ 6 teardowns, about 40 s each |
 | <a id="t-16"></a>T-16 | Capacity | ✅ a clone grew by exactly what was written |
-| <a id="t-17"></a>T-17 | DRS post-launch behaviour | ✅ a/b/d; ⏳ c (operator without `ssm:SendCommand`) |
+| <a id="t-17"></a>T-17 | DRS post-launch behaviour | ✅ a/b/d; ✅ c ([run 13](#p-a3)) |
 | <a id="t-18"></a>T-18 | MPIO under failure | ✅ a: active-path loss, ~34 s pause, no errors; b: node-by-node HA failover under 50 min of I/O, 0 errors |
 | <a id="t-19"></a>T-19 | Recovery: fail closed, fence, old source | ✅ a fail closed; b stop and rotate; c old source sees 0 LUNs |
 | <a id="t-20"></a>T-20 | AZ partition, source keeps running | ✅ fail closed while ONTAP listed its sessions (~12 min), then rotation without stopping it; after healing the old source sees 0 LUNs |
@@ -171,10 +171,10 @@ Live runs of the refactored repository (module, `examples/lab`, `scripts/`), fro
 | <a id="f-4"></a>F-4 | After a failed destroy the leftover listing was skipped for lack of a Region | Fixed ([#40](https://github.com/varunrai/fsx-ontap-drs/issues/40)), confirmed live |
 | <a id="f-5"></a>F-5 | `lab-down` does not delete DRS snapshots by design | Fixed ([#40](https://github.com/varunrai/fsx-ontap-drs/issues/40)): exact snapshots deleted, `--purge-orphan-snapshots` for the rest |
 | <a id="f-6"></a>F-6 | The status page had not been exercised against a live lab | Closed by run 3; failover, large clusters and other FSxN versions still untested |
-| <a id="f-7"></a>F-7 | The drill QoS cap was not confirmed after the refactor | Not covered |
+| <a id="f-7"></a>F-7 | The drill QoS cap was not confirmed after the refactor | Covered in run 13 ([P-A1](#p-a1)) |
 | <a id="f-8"></a>F-8 | A real recovery needs `allowFenceStop=true` beforehand | Documented ([#43](https://github.com/varunrai/fsx-ontap-drs/issues/43)), confirmed live |
 | <a id="f-9"></a>F-9 | One DRS-tagged EBS volume stayed `available` after teardown | Not a defect: DRS removes it itself after a delay; `lab-down --purge-orphan-volumes` ([#51](https://github.com/varunrai/fsx-ontap-drs/issues/51)) deletes unattached ones under the snapshot-purge guard |
-| <a id="f-10"></a>F-10 | The trigger guard, mode override and igroup checks passed on real runs, but no live test tried to make them refuse | Partly covered (run 6, [#70](https://github.com/varunrai/fsx-ontap-drs/issues/70)): `prepare` on a non-DRS instance (auto and both overrides), `open_network`/`verify_sessions` on a source, an invalid override and a contradicting override on a live drill were all refused (FailClosed) and changed nothing. The two igroup refusals (foreign initiator in a drill igroup; drill IQN in another igroup) were not run live: they need ONTAP write access, and the management endpoint is not reachable from the hosts. Unit-tested only |
+| <a id="f-10"></a>F-10 | The trigger guard, mode override and igroup checks passed on real runs, but no live test tried to make them refuse | Partly covered (run 6, [#70](https://github.com/varunrai/fsx-ontap-drs/issues/70)): `prepare` on a non-DRS instance (auto and both overrides), `open_network`/`verify_sessions` on a source, an invalid override and a contradicting override on a live drill were all refused (FailClosed) and changed nothing. The two igroup refusals (foreign initiator in a drill igroup; drill IQN in another igroup) were not run live: they need ONTAP write access, and the management endpoint is not reachable from the hosts. Unit-tested only until run 13, which ran both live ([P-A2](#p-a2)) |
 | <a id="f-11"></a>F-11 | `ModifyNetworkInterfaceAttribute` unrestricted, `CreateTags` limited by key only, igroup rotation read-then-write | Mitigated ([#52](https://github.com/varunrai/fsx-ontap-drs/issues/52)): `CreateTags` is scoped to DRS-managed instances; the ENI carries no tags, so `ModifyNetworkInterfaceAttribute` cannot be tag-scoped; rotation re-checks before and after each add and rolls back on a concurrent writer. ONTAP REST has no atomic compare-and-set, so a very small window remains and the post-rotation check catches it |
 
 Run 3 and 4 details worth keeping:
@@ -379,3 +379,20 @@ deployed at 01:51Z; this section covers it until 12:02Z.
 Not covered: #290 step 2 (a drill during a Multi-AZ failover), the #200 takeover live, the air-gapped vault copy (a
 vault was created and deleted while still empty: AWS's minimum retention is 7 days) and keyboard handling on the
 status page's host cards. The lab was not torn down in this run, so `lab-down.sh` (#319, #285) is still to be run.
+
+## 10. Lab run 13: the tests that were never run, and the open lab checks (2026-12)
+
+2026-12-15, ap-southeast-1, one Multi-AZ file system with two SVMs: APP01 in `svm_drs`, APP05 in `svm_test`.
+
+| ID | Test | Result |
+|----|------|--------|
+| <a id="p-a1"></a>P-A1 | The drill QoS cap ([F-7](#f-7), [#80](https://github.com/varunrai/fsx-ontap-drs/issues/80)) | Pass: the clone had `drs_drill_qos` (5000 IOPS, 50 MB/s). A 1500 MiB write-through write from the drill instance ran at 53 MB/s; with the policy taken off the clone, 150 MB/s; with it back, 53 MB/s |
+| <a id="p-a2"></a>P-A2 | The two igroup refusals ([F-10](#f-10)) | Pass: `prepare` on a live drill failed closed with the drill IQN in a second igroup, and with a foreign initiator in the drill igroup, naming each |
+| <a id="p-a3"></a>P-A3 | An operator without `ssm:SendCommand` ([T-17](#t-17) c) | DRS's post-launch command was refused (`AccessDenied` in CloudTrail) and the job showed no post-launch status at all. The early trigger ([#150](https://github.com/varunrai/fsx-ontap-drs/issues/150)) attached anyway, so the drill's disks came up |
+| <a id="p-a4"></a>P-A4 | The same operator, set up as the docs said | **Fail**: with the DRS console policy and `drs-operator`, the launch failed at `RunInstances`: not authorized for `iam:PassRole` on the recovery role. With that permission added it launched. Fixed in [#371](https://github.com/varunrai/fsx-ontap-drs/pull/371) |
+| <a id="p-b1"></a>P-B1 | A multi-volume drill with a LUN outside the consistency group ([#148](https://github.com/varunrai/fsx-ontap-drs/issues/148)) | Pass: the attach failed closed naming the volume, with no snapshot or clone made. The group held a scratch volume and the message named `app05_data`: ONTAP refuses a group for a volume with snapshot locking ([R-F5](#r-f5)) |
+| <a id="p-b2"></a>P-B2 | The air-gapped vault copy ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)) | The copy of a recovery point from a file system on the AWS managed key failed: "it is not Customer KMS key Encrypted". The failed job raised the backup alert |
+| <a id="p-c1"></a>P-C1 | Status page alerts on live data ([#144](https://github.com/varunrai/fsx-ontap-drs/issues/144)) | Pass for MPIO degraded on a drill, replication lag over 300 s, a drill clone past its TTL, a failed post-launch and one grouped row for two hosts: level, text, time and deep link, and the cleared list. The page's own code ran on the live payloads in a simulated browser, so scrolling and highlighting were not seen. Not covered: the fenced alert and the checks that need a person |
+
+Not covered: the fenced-server alert, and [#126](https://github.com/varunrai/fsx-ontap-drs/issues/126) (a teardown with a
+drill still launching).
