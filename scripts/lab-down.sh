@@ -130,6 +130,7 @@ print_plan() {
   echo "   an air-gapped backup vault is left out of Terraform first (it cannot be deleted before its minimum"
   echo "   retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
+  echo "h2) delete DRS snapshots and unattached volumes tagged drs-fsxn:deployment=<name_prefix> whose source server is gone"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs" \
     "only if the region has no DRS source servers and no recovery instances"
   $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available" \
@@ -227,6 +228,7 @@ while IFS=$'\t' read -r _n _pf _fs; do
   [[ -z "$_fs" ]] || FS_TGT["$_fs"]="$FN|$_n"
 done < <(jq -r 'to_entries[] | [.key, (.value.param_prefix // ""), (.value.file_system_id // "")] | @tsv' <<<"$LAB_BACKENDS")
 unset _n _pf _fs
+declare -A EXTRA_HOST=()   # instance id -> host name, for the lab sources found in Terraform
 register_host_backend() { # <host> <consistency-group>
   local hb fn pf fs be; hb="$(host_backend "$1")"; [[ -n "$hb" ]] || return 0
   fn="$(jq -r '.function' <<<"$hb")"; pf="$(jq -r '.param_prefix' <<<"$hb")"; pf="${pf%/}"
@@ -241,7 +243,7 @@ if jq -e 'type == "object"' <<<"$LAB_SOURCES" >/dev/null 2>&1; then
     register_host_backend "$xh" "$(cg_name_of "$xh")"
     [[ "$xi" =~ ^i-[0-9a-f]{8,17}$ && "$xi" != "$SRC" ]] || continue
     [[ " ${EXTRA_INSTS[*]+"${EXTRA_INSTS[*]}"} " == *" $xi "* ]] && continue
-    EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("$(cg_name_of "$xh")")
+    EXTRA_INSTS+=("$xi"); EXTRA_CGS+=("$(cg_name_of "$xh")"); EXTRA_HOST["$xi"]="$xh"
   done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$LAB_SOURCES")
 fi
 # lab_targets: TARGETS = every target of the lab, once each: FN with each registry name of the backends output
@@ -503,18 +505,40 @@ recovery_down() {
 }
 # drs_teardown <instance-id>: steps a (recovery instances), b (source server) and the snapshot collection for h.
 # It runs for the lab source and for each extra host, so SRC is local here.
+# A second argument names the host. After a failback DRS knows the server by the instance it was failed back to, not
+# by the lab instance, so a lookup by instance finds nothing: the one live server with the host's short name, whose
+# instance carries drs-fsxn:host=<host>, is taken then. Anything less certain is left alone.
 drs_teardown() {
-  local SRC="$1" SID="" SERVER_STATE="" LOOKUP_OK=true    # SID: DRS source server of the instance (any state)
+  local SRC="$1" SID="" SERVER_STATE="" LOOKUP_OK=true host="${2:-}" cand="" ctag="" servers=""   # SID: DRS source server (any state)
   if $CAN_AWS && [[ -n "$SRC" ]]; then
     aws_try aws drs describe-source-servers --filters '{}' --output json
     if [[ $ARC -ne 0 ]] && ! is_notfound; then
       failed "drs describe-source-servers ($AERR)" "lookup"; LOOKUP_OK=false
     elif [[ $ARC -eq 0 ]]; then
+      servers="$AOUT"   # the next aws_try calls overwrite AOUT
       SID="$(jq -r --arg i "$SRC" '[.items[]? | select(.sourceProperties.identificationHints.awsInstanceID == $i)]
-        | .[0].sourceServerID // empty' <<<"$AOUT")"
+        | .[0].sourceServerID // empty' <<<"$servers")"
+      if [[ -z "$SID" && -n "$host" ]]; then
+        cand="$(jq -r --arg h "$(tr '[:upper:]' '[:lower:]' <<<"${host%%.*}")" '
+          [.items[]? | select(((.sourceProperties.identificationHints.hostname // "") | ascii_downcase | split(".")[0]) == $h)
+            | select(.dataReplicationInfo.dataReplicationState != "DISCONNECTED")]
+          | if length == 1 then [.[0].sourceServerID, (.[0].sourceProperties.identificationHints.awsInstanceID // "")] | @tsv
+            else empty end' <<<"$servers")"
+        if [[ -n "$cand" ]]; then
+          aws_try aws ec2 describe-tags --filters "Name=resource-id,Values=${cand#*$'\t'}" "Name=key,Values=drs-fsxn:host" \
+            --query 'Tags[0].Value' --output text
+          ctag="$(tr '[:lower:]' '[:upper:]' <<<"$AOUT")"
+          if [[ $ARC -eq 0 && "$ctag" == "$(tr '[:lower:]' '[:upper:]' <<<"${host%%.*}")" ]]; then
+            SID="${cand%%$'\t'*}"
+            echo "b) no DRS source server for $SRC; $SID is the one for $host (a failback moves it to the instance it was failed back to)"
+          else
+            skipped "b) a DRS server named $host exists but its instance is not tagged drs-fsxn:host=$host; left alone"
+          fi
+        fi
+      fi
       if [[ -n "$SID" ]]; then
         SERVER_STATE="$(jq -r --arg s "$SID" \
-          '.items[] | select(.sourceServerID == $s) | .dataReplicationInfo.dataReplicationState // ""' <<<"$AOUT")"
+          '.items[] | select(.sourceServerID == $s) | .dataReplicationInfo.dataReplicationState // ""' <<<"$servers")"
       fi
     fi
   fi
@@ -581,8 +605,8 @@ drs_teardown() {
   fi
   [[ -z "$SID" ]] || ALL_SIDS+=("$SID")
 }
-drs_teardown "$SRC"
-for x in "${EXTRA_INSTS[@]+"${EXTRA_INSTS[@]}"}"; do echo "extra host $x"; drs_teardown "$x"; done
+drs_teardown "$SRC" "$LAB_HOST"
+for x in "${EXTRA_INSTS[@]+"${EXTRA_INSTS[@]}"}"; do echo "extra host $x"; drs_teardown "$x" "${EXTRA_HOST[$x]:-}"; done
 
 # The lab file systems (Terraform output fsx_file_system_ids). Steps a2, c2 and the volume list before f look only here.
 FSX_IDS="$( { [[ -d "$TF_DIR" ]] && tf_out_json fsx_file_system_ids 2>/dev/null | jq -r '.[]' 2>/dev/null; } || true)"
@@ -995,6 +1019,44 @@ else
       "no DRS-tagged snapshots in $REGION" describe-snapshots --owner-ids self \
       --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" --query 'Snapshots[].SnapshotId'
   fi
+fi
+
+# h2) #112: what DRS tagged for this deployment (onboard.sh sets the staging tag). Unlike step h it needs no source
+# server ID, so it also finds the leftovers of an interrupted teardown. A snapshot of a source server that still
+# exists is kept, as is any volume in use.
+if $CAN_AWS && [[ -n "${DEPLOY_PREFIX#/}" ]]; then
+  TAG="Name=tag:drs-fsxn:deployment,Values=${DEPLOY_PREFIX#/}" n=0
+  aws_try aws drs describe-source-servers --filters '{}' --query 'items[].sourceServerID' --output text
+  if [[ $ARC -ne 0 ]]; then
+    step_result "h2) source servers (no tagged snapshot deleted)" h2 "" || true
+  else
+    live=" ${AOUT//$'\t'/ } "
+    aws_try aws ec2 describe-snapshots --owner-ids self --filters "$TAG" --output text --query \
+      'Snapshots[].[SnapshotId, Tags[?Key==`AWSElasticDisasterRecovery-SourceServerID`]|[0].Value]'
+    if [[ $ARC -ne 0 ]]; then
+      step_result "h2) describe-snapshots" h2 "" || true
+    else
+      while read -r sn sid; do
+        [[ "$sn" =~ ^snap-[0-9a-f]+$ && "$sid" =~ ^s-[0-9a-f]+$ && "$live" != *" $sid "* ]] || continue
+        n=$((n + 1))
+        aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
+        step_result "h2) delete-snapshot $sn" h2 "deleted tagged snapshot $sn" || true
+      done <<<"${AOUT//None/}"
+    fi
+  fi
+  aws_try aws ec2 describe-volumes --filters "$TAG" Name=status,Values=available \
+    Name=tag-key,Values=AWSElasticDisasterRecoveryManaged --query 'Volumes[].VolumeId' --output text
+  if [[ $ARC -ne 0 ]]; then
+    step_result "h2) describe-volumes" h2 "" || true
+  else
+    for v in ${AOUT//None/}; do
+      [[ "$v" =~ ^vol-[0-9a-f]+$ ]] || continue
+      n=$((n + 1))
+      aws_try aws ec2 delete-volume --volume-id "$v"
+      step_result "h2) delete-volume $v" h2 "deleted tagged volume $v" || true
+    done
+  fi
+  [[ $n -gt 0 ]] || skipped "h2) no DRS leftovers tagged for this deployment"
 fi
 
 # i) orphan DRS volumes, only on request and under the same guard as the snapshot purge

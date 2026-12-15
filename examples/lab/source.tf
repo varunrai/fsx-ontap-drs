@@ -98,7 +98,7 @@ resource "aws_drs_replication_configuration_template" "lab" {
   replication_servers_security_groups_ids = []
   staging_area_subnet_id                  = aws_subnet.private[1].id
   use_dedicated_replication_server        = false
-  staging_area_tags                       = { project = "drs-fsxn-iscsi-dr" }
+  staging_area_tags                       = { project = "drs-fsxn-iscsi-dr", "drs-fsxn:deployment" = var.name_prefix }
 
   pit_policy {
     enabled            = true
