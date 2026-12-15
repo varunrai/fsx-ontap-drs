@@ -136,9 +136,17 @@ LUNs never move, so failback is a recovery in the other direction:
 1. Reverse the replication: `aws drs reverse-replication --recovery-instance-id <AZ-B instance>`.
 2. **Reinstall the agent on the AZ-B instance with the boot disk only** (`scripts/install-drs-agent.sh <instance>`)
    and check that exactly one disk replicates. Otherwise the iSCSI LUNs are replicated too ([L-23](validation/evidence.md#l-23), [G-31](validation/evidence.md#g-31)).
-3. Wait for the recovery snapshots (DRS may keep showing `INITIATING`), point the launch settings at the
-   production subnet (`LAUNCH_SUBNET_ID=<prod subnet> scripts/configure-drs.sh`) and start a recovery.
+3. Wait until the server shows `FAILBACK_READY_FOR_LAUNCH` (`aws drs describe-recovery-instances`; about 15 minutes
+   for a 35 GiB boot disk in lab run 13), point the launch settings at the production subnet
+   (`LAUNCH_SUBNET_ID=<prod subnet> scripts/configure-drs.sh`) and start a recovery:
+   `CONFIRM=yes CONFIRM_REPLACE=yes scripts/drs-test.sh recovery`. `CONFIRM_REPLACE` is needed because the AZ-B instance
+   is itself a real recovery, and `drs-test.sh` refuses a second one without it.
 4. The post-launch action fences the AZ-B instance and rotates the IQN again. If that instance still has iSCSI sessions the fence is a stop, so `allowFenceStop` must be true.
+   In lab run 13 the AZ-B instance was left stopped (DRS did not terminate it), the new instance came up in the production
+   subnet and security group, and a marker file written on D: in AZ-B was there.
+
+`lab-down.sh` finds the source server by the lab instance, which after a failback is no longer the instance DRS lists. It
+then takes the one live server with the host's name whose instance is tagged `drs-fsxn:host=<host>`.
 
 ## Adding a LUN to a protected host
 
