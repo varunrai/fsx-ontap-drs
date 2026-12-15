@@ -296,7 +296,12 @@ can be rerun. The steps one by one, with their letters: [workflow.md](./workflow
 
 - The lab source's snapshot ids are collected **before** its server is deleted (DRS cannot name them afterwards),
   and exactly those are deleted.
-- DRS-tagged EBS volumes and snapshots that remain are **listed, never deleted**, unless you pass a purge flag.
+- Onboarding tags each source server's DRS staging area `drs-fsxn:deployment=<name_prefix>`, and DRS copies the tag
+  onto its replication server, staging volumes and snapshots. Without any flag, `lab-down.sh` deletes the tagged
+  snapshots whose source server no longer exists and the tagged volumes that are not attached, so an interrupted
+  teardown leaves nothing to identify by hand ([#112](https://github.com/varunrai/fsx-ontap-drs/issues/112)). Recovery
+  and drill instances do not get this tag.
+- Other DRS-tagged EBS volumes and snapshots that remain are **listed, never deleted**, unless you pass a purge flag.
   The list covers the whole Region, not only the lab. DRS usually removes an unattached volume itself after a
   delay ([F-9](validation/evidence.md#f-9)).
 - `--purge-orphan-snapshots` and `--purge-orphan-volumes` also delete such snapshots and unattached (`available`)

@@ -278,7 +278,9 @@ def main(argv):
                      "dataReplicationInfo": {"dataReplicationState": "CONTINUOUS",
                                              "replicatedDisks": [{"deviceName": "\\\\?\\PhysicalDrive0"}]}}
                     for x in st.get("extra_servers", [])]
-        if q == "length(items)":
+        if q == "items[].sourceServerID":
+            out("\t".join([x["sourceServerID"] for x in servers] + st.get("live_sids", [])))
+        elif q == "length(items)":
             out(str(len(servers) + st.get("other_servers", 0)))
         elif q == "items[0].dataReplicationInfo.dataReplicationState":
             out(servers[0]["dataReplicationInfo"]["dataReplicationState"] if servers else "None")
@@ -378,6 +380,10 @@ def main(argv):
         else:
             st["volumes"] = [x for x in st["volumes"] if x[0] != vid]
             out({})
+    elif (svc, op) == ("ec2", "describe-volumes") and "tag:drs-fsxn:deployment" in " ".join(a):
+        out(" ".join(st.get("tagged_volumes", [])))  # #112: the deployment's unattached DRS volumes
+    elif (svc, op) == ("ec2", "describe-snapshots") and "tag:drs-fsxn:deployment" in " ".join(a):
+        out("\n".join("\t".join(x) for x in st.get("tagged_snapshots", [])))  # #112: [snapshot, source server]
     elif (svc, op) == ("ec2", "describe-volumes"):
         rows = st.get("volumes", [])
         out(" ".join(v[0] for v in rows if v[2] == "available") if q == "Volumes[].VolumeId"
@@ -393,6 +399,8 @@ def main(argv):
         out({**st["repl"], "sourceServerID": SID})
     elif (svc, op) == ("drs", "update-replication-configuration"):
         r = st["repl"]
+        if "--staging-area-tags" in a:
+            r["stagingAreaTags"] = json.loads(opt(a, "--staging-area-tags", "{}"))
         r["stagingAreaSubnetId"] = opt(a, "--staging-area-subnet-id", r["stagingAreaSubnetId"])
         r["dataPlaneRouting"] = opt(a, "--data-plane-routing", r["dataPlaneRouting"])
         if "--no-create-public-ip" in a:

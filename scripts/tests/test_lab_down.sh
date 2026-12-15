@@ -596,4 +596,23 @@ EXTRA_ENV="LAB_DOWN_CONFLICT_RETRIES=2 LAB_DOWN_POLLS=5" run lab-down.sh --yes
   && [[ $(grep -c '^ec2 delete-security-group --group-id sg-0222222222222222' "$LOG") -le 2 ]] && grep -q 'source server is still' "$T/out" \
   && ok "#126 a server that stays: bounded retries, and step e does not poll" || bad "#126 stuck server (rc=$RC)"
 
+# --- #112: what the deployment tagged is found by its tag, also when the source server IDs are lost ---
+# an interrupted teardown: the DRS server is gone, its tagged snapshot and volume stayed; another server's stays
+reset "$(jq -c '.agent=false | .recovery_instances=[] | .live_sids=["s-0bbbbbbbbbbbbbbbb"]
+  | .tagged_snapshots=[["snap-0aaaaaaaaaaaaaaaa","s-0123456789abcdef0"],["snap-0bbbbbbbbbbbbbbbb","s-0bbbbbbbbbbbbbbbb"]]
+  | .tagged_volumes=["vol-0aaaaaaaaaaaaaaaa"] | .volumes=[["vol-0aaaaaaaaaaaaaaaa",8,"available"]]' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && grep -q '^ec2 describe-snapshots --owner-ids self --filters Name=tag:drs-fsxn:deployment,Values=drs-fsxn' "$LOG" \
+  && grep -q '^ec2 delete-snapshot --snapshot-id snap-0aaaaaaaaaaaaaaaa' "$LOG" && ! grep -q 'delete-snapshot --snapshot-id snap-0bbbbbbbbbbbbbbbb' "$LOG" \
+  && grep -q '^ec2 delete-volume --volume-id vol-0aaaaaaaaaaaaaaaa' "$LOG" \
+  && ok "#112 tagged leftovers of a gone source server are deleted without a flag; a live server's snapshot stays" \
+  || bad "#112 tagged leftovers (rc=$RC)"
+# nothing tagged: nothing deleted
+reset "$FULL"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && ! grep -qE "$DELETES" "$LOG" && grep -q '^skipped: h2)' "$T/out" && ok "#112 nothing tagged: nothing deleted" || bad "#112 nothing tagged (rc=$RC)"
+# the server list cannot be read: no snapshot is deleted
+reset "$(jq -c '.agent=false | .recovery_instances=[] | .tagged_snapshots=[["snap-0aaaaaaaaaaaaaaaa","s-0123456789abcdef0"]]
+  | .errors={"drs describe-source-servers":"AccessDeniedException) not authorized"}' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 1 ]] && ! grep -q '^ec2 delete-snapshot' "$LOG" && grep -q '^FAILED: h2)' "$T/out" \
+  && ok "#112 servers unreadable: tagged snapshots are kept" || bad "#112 unreadable servers (rc=$RC)"
+
 exit $fail

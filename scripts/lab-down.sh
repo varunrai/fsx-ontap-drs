@@ -130,6 +130,7 @@ print_plan() {
   echo "   an air-gapped backup vault is left out of Terraform first (it cannot be deleted before its minimum"
   echo "   retention) and named"
   echo "h) delete the EBS snapshots DRS reported for the lab source server (collected before step b)"
+  echo "h2) delete DRS snapshots and unattached volumes tagged drs-fsxn:deployment=<name_prefix> whose source server is gone"
   $PURGE && echo "h) --purge-orphan-snapshots: delete DRS-tagged snapshots of earlier runs" \
     "only if the region has no DRS source servers and no recovery instances"
   $PURGE_VOL && echo "i) --purge-orphan-volumes: delete DRS-tagged EBS volumes in state available" \
@@ -995,6 +996,44 @@ else
       "no DRS-tagged snapshots in $REGION" describe-snapshots --owner-ids self \
       --filters "Name=tag-key,Values=AWSElasticDisasterRecoveryManaged" --query 'Snapshots[].SnapshotId'
   fi
+fi
+
+# h2) #112: what DRS tagged for this deployment (onboard.sh sets the staging tag). Unlike step h it needs no source
+# server ID, so it also finds the leftovers of an interrupted teardown. A snapshot of a source server that still
+# exists is kept, as is any volume in use.
+if $CAN_AWS && [[ -n "${DEPLOY_PREFIX#/}" ]]; then
+  TAG="Name=tag:drs-fsxn:deployment,Values=${DEPLOY_PREFIX#/}" n=0
+  aws_try aws drs describe-source-servers --filters '{}' --query 'items[].sourceServerID' --output text
+  if [[ $ARC -ne 0 ]]; then
+    step_result "h2) source servers (no tagged snapshot deleted)" h2 "" || true
+  else
+    live=" ${AOUT//$'\t'/ } "
+    aws_try aws ec2 describe-snapshots --owner-ids self --filters "$TAG" --output text --query \
+      'Snapshots[].[SnapshotId, Tags[?Key==`AWSElasticDisasterRecovery-SourceServerID`]|[0].Value]'
+    if [[ $ARC -ne 0 ]]; then
+      step_result "h2) describe-snapshots" h2 "" || true
+    else
+      while read -r sn sid; do
+        [[ "$sn" =~ ^snap-[0-9a-f]+$ && "$sid" =~ ^s-[0-9a-f]+$ && "$live" != *" $sid "* ]] || continue
+        n=$((n + 1))
+        aws_try aws ec2 delete-snapshot --snapshot-id "$sn"
+        step_result "h2) delete-snapshot $sn" h2 "deleted tagged snapshot $sn" || true
+      done <<<"${AOUT//None/}"
+    fi
+  fi
+  aws_try aws ec2 describe-volumes --filters "$TAG" Name=status,Values=available \
+    Name=tag-key,Values=AWSElasticDisasterRecoveryManaged --query 'Volumes[].VolumeId' --output text
+  if [[ $ARC -ne 0 ]]; then
+    step_result "h2) describe-volumes" h2 "" || true
+  else
+    for v in ${AOUT//None/}; do
+      [[ "$v" =~ ^vol-[0-9a-f]+$ ]] || continue
+      n=$((n + 1))
+      aws_try aws ec2 delete-volume --volume-id "$v"
+      step_result "h2) delete-volume $v" h2 "deleted tagged volume $v" || true
+    done
+  fi
+  [[ $n -gt 0 ]] || skipped "h2) no DRS leftovers tagged for this deployment"
 fi
 
 # i) orphan DRS volumes, only on request and under the same guard as the snapshot purge

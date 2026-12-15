@@ -214,7 +214,8 @@ as it is now: a `consistencyGroup` in the host record that the host's volumes ar
 `volumes` (drive letters) stay until you pass new values. The steps:
 
 1. **Preflight**, aborting on any `FAIL` before anything is changed.
-2. **DRS agent**, boot disk only, installed over SSM, with per-server replication settings (staging in the DR
+2. **DRS agent**, boot disk only, installed over SSM, with the staging tag `drs-fsxn:deployment=<name_prefix>` (kept
+   next to any tags you set) and per-server replication settings (staging in the DR
    subnet, private routing, no public IP, and automatic replication of new disks turned off so a LUN added later is
    not copied, [L-36](validation/evidence.md#l-36)). An existing source server for this instance is reused. It stops if that
    server replicates more than one disk.

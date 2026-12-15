@@ -276,16 +276,22 @@ source_server_by_instance() { # by EC2 instance id (unique), excluding disconnec
 # autoReplicateNewDisks must be off: "boot disk only" is just a choice made when the agent is installed. With the DRS
 # default (on) the agent adopts any disk attached later, and a LUN added to a protected host was replicated like a
 # boot disk (issue 131: 20 iSCSI LUNs, replication stalled).
+# #112: it also keeps the staging tag drs-fsxn:deployment=<name_prefix> (next to the server's own tags). DRS copies it
+# onto its replication server, staging volumes and snapshots, so lab-down.sh finds them without the server's ID.
 ensure_replication_settings() {
-  local cur
+  local cur tags
   cur="$(aws drs get-replication-configuration --source-server-id "$1" --output json)"
-  if jq -e --arg s "$2" '.stagingAreaSubnetId == $s and .dataPlaneRouting == "PRIVATE_IP"
-      and .createPublicIP == false and .autoReplicateNewDisks == false' <<<"$cur" >/dev/null; then
+  tags="$(jq -c --arg d "${FN%-orchestrator}" \
+    '(.stagingAreaTags // {}) + (if $d == "" then {} else {"drs-fsxn:deployment": $d} end)' <<<"$cur")"
+  if jq -e --arg s "$2" --argjson t "$tags" '.stagingAreaSubnetId == $s and .dataPlaneRouting == "PRIVATE_IP"
+      and .createPublicIP == false and .autoReplicateNewDisks == false and (.stagingAreaTags // {}) == $t' \
+      <<<"$cur" >/dev/null; then
     log "replication settings already set ($1: staging $2, private routing, new disks not replicated)"; return 0
   fi
-  log "per-server replication settings: staging in the DR subnet, private routing, new disks not replicated ($1)"
+  log "per-server replication settings: staging in the DR subnet, private routing, new disks not replicated," \
+    "deployment staging tag ($1)"
   aws drs update-replication-configuration --source-server-id "$1" \
     --staging-area-subnet-id "$2" --data-plane-routing PRIVATE_IP --no-create-public-ip --no-auto-replicate-new-disks \
     --associate-default-security-group --replication-server-instance-type t3.medium \
-    --default-large-staging-disk-type GP3 --query '{staging:stagingAreaSubnetId,routing:dataPlaneRouting}' --output json
+    --default-large-staging-disk-type GP3 --staging-area-tags "$tags" --query '{staging:stagingAreaSubnetId,routing:dataPlaneRouting}' --output json
 }

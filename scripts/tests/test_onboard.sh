@@ -40,7 +40,7 @@ ONBOARDED='{"deploy":"MULTI_AZ_1","cmds":[],"agent":true,"tag":"APP01","deploy_t
     "IamInstanceProfile":{"Name":"drs-fsxn-recovery"},"MetadataOptions":{"HttpTokens":"required"}},
   "lt_version":2,"actions":[{"actionId":"0f0f0f0f-aaaa-4aaa-8aaa-aaaaaaaaaaaa","actionCode":"drs-fsxn-post-launch","actionVersion":"$DEFAULT",
     "active":true,"optional":false,"order":2000,"category":"CONFIGURATION","name":"FSxN attach LUNs","type":"SSM_COMMAND","parameters":{}}],
-  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false,"autoReplicateNewDisks":false},
+  "repl":{"stagingAreaSubnetId":"subnet-0aaaaaaaaaaaaaaaa","dataPlaneRouting":"PRIVATE_IP","createPublicIP":false,"autoReplicateNewDisks":false,"stagingAreaTags":{"drs-fsxn:deployment":"drs-fsxn"}},
   "cg_vols":[]}'
 MUTATING='^(drs (update-launch-configuration|update-replication-configuration|put-launch-action|initialize-service|start-replication|start-recovery)|ec2 (create-launch-template-version|modify-launch-template)|lambda invoke .*register_source|ec2 create-tags|ssm send-command .*AwsReplicationWindowsInstaller)'
 
@@ -301,6 +301,11 @@ run onboard.sh "${ARGS[@]}"
 reset "$ONBOARDED"; run onboard.sh "${ARGS[@]}"
 [[ $RC -eq 0 ]] && grep -q '^drs get-replication-configuration' "$LOG" && ! grep -q '^drs update-replication-configuration' "$LOG" \
   && ok "replication settings already correct: read, no update" || bad "replication already correct (rc=$RC)"
+# #112: the staging tag that lets lab-down find DRS's resources is added, keeping the server's other tags
+reset "$(jq -c '.repl.stagingAreaTags = {team:"dr"}' <<<"$ONBOARDED")"; run onboard.sh "${ARGS[@]}"
+[[ $RC -eq 0 && $(grep -c '^drs update-replication-configuration' "$LOG") -eq 1 ]] \
+  && grep -q 'update-replication-configuration .*--staging-area-tags {"team":"dr","drs-fsxn:deployment":"drs-fsxn"}' "$LOG" \
+  && ok "#112 staging tag added next to the server's own tags" || bad "#112 staging tag (rc=$RC)"
 
 # Issue 131: DRS adopts disks attached after the agent install while autoReplicateNewDisks is on, which replicated 20 iSCSI LUNs in the
 # lab. Everything else is right here and only that flag is on: the server must still be fixed (an early return would leave it exposed).
