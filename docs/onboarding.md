@@ -116,9 +116,12 @@ endpoint and to the AWS APIs (NAT or VPC endpoints, see [cost.md](./cost.md)).
 
 **The operator**
 - Whoever starts drills and recoveries (in the console or with `drs-test.sh`) needs the module's operator policy,
-  the output `drs_operator_policy_arn`. DRS sends the post-launch command with the caller's credentials, and the
-  policy allows `ssm:SendCommand` with the `PostLaunchTrigger` document ([G-26](validation/evidence.md#g-26)).
-  Without it the launch action fails.
+  the output `drs_operator_policy_arn`. DRS launches the instance and sends the post-launch command with the caller's
+  credentials, so the policy allows `iam:PassRole` of the recovery role to EC2 and `ssm:SendCommand` with the
+  `PostLaunchTrigger` document ([G-26](validation/evidence.md#g-26)). Add it to the DRS console or launch
+  permissions the operator already has. Without `iam:PassRole` every launch fails. Without `ssm:SendCommand` DRS does
+  not send its post-launch command and shows no post-launch status for the job; the orchestrator's early trigger
+  still attaches.
 - The scripts call the AWS CLI with your credentials: `lambda:InvokeFunction` on the orchestrator, SSM Run Command
   and parameters under the deployment's prefix, DRS, EC2 (describe, tags, launch template versions, reboot for
   `--verify-reboot`) and FSx (describe, `fsx:TagResource` on the host's volumes). The narrower grants the
