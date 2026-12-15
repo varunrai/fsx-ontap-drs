@@ -10,7 +10,9 @@
 #      Before it waits or goes on, it disables the hourly ladder-check rule (an anomaly would extend a lock, #187) and
 #      the lab-only action lab_release_ladder detaches the locked snapshot ladder (#183),
 #      which would otherwise keep taking new locked snapshots.
-#   a) terminate DRS recovery instances of the lab source server
+#   a) terminate DRS recovery instances of the lab source server. First (#126) wait for the server's DRS jobs (at most
+#      LAB_DOWN_JOB_POLLS x LAB_DOWN_SLEEP, default 40 min): a drill still launching has no recovery instance yet. A
+#      ConflictException in step b runs a again (at most LAB_DOWN_CONFLICT_RETRIES times)
 #   b) disconnect + delete the DRS source server of the lab instance, then remove the post-launch action id that
 #      configure-drs.sh saved for it (scripts/.launch-action-id-<source-server-id>, #226)
 #   a2) (#145) drill clones drl_<instance>_* on the lab file systems: the orchestrator tears a drill down when its
@@ -109,7 +111,7 @@ print_plan() {
     "a running lock stops here unless --wait-locks;"
   echo "   then it disables the hourly ladder-check rule, lab_release_ladder detaches the locked snapshot ladder and"
   echo "   lab-down waits out the remaining locks"
-  echo "a) terminate DRS recovery instances of the lab source server"
+  echo "a) wait for running DRS jobs of the lab source server, then terminate its recovery instances"
   echo "b) disconnect and delete the DRS source server of the lab instance" \
     "(and its saved launch action id, .launch-action-id-<source-server-id>)"
   echo "a2) drill clones drl_* on the lab file systems: orchestrator teardown for each drill whose instance is gone,"
@@ -449,7 +451,56 @@ elif $CAN_AWS; then
   skipped "0) lock check: no orchestrator function known"
 fi
 
-SNAPS=() ALL_SIDS=()
+SNAPS=() ALL_SIDS=() SERVER_LEFT=false
+# job_wait <source-server-id>: (#126) wait (at most LAB_DOWN_JOB_POLLS polls; a launch can take 30 minutes) until no DRS
+# job of the server is PENDING or STARTED. Returns 1, naming the jobs, when they do not finish.
+job_wait() {
+  local n=0 jobs=""
+  while :; do
+    aws_try aws drs describe-jobs --output json
+    if [[ $ARC -eq 0 ]]; then
+      jobs="$(jq -r --arg s "$1" '[.items[]? | select(.status == "PENDING" or .status == "STARTED")
+        | select(any(.participatingServers[]?; .sourceServerID == $s)) | .jobID] | join(" ")' <<<"$AOUT" 2>/dev/null)" \
+        || { ARC=1 AERR="unreadable answer: $(head -c 200 <<<"$AOUT")"; }
+    fi
+    if [[ $ARC -ne 0 ]]; then
+      is_notfound || failed "a) drs describe-jobs ($AERR)" a
+      return 0
+    fi
+    [[ -n "$jobs" ]] || return 0
+    (( n < ${LAB_DOWN_JOB_POLLS:-240} )) || break
+    (( n > 0 )) || echo "a) waiting for DRS job $jobs on $1 to finish (a drill or recovery still launching)"
+    n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"
+  done
+  failed "a) DRS job $jobs on $1 is still running; rerun lab-down when it has finished" a
+  return 1
+}
+# recovery_down <source-server-id>: step a, terminate the server's recovery instances and wait until they are gone
+recovery_down() {
+  aws_try aws drs describe-recovery-instances --filters "sourceServerIDs=$1" \
+    --query 'items[].recoveryInstanceID' --output json
+  if [[ $ARC -eq 0 ]] && ! aout_list RID_ARR; then
+    ARC=1 AERR="unreadable answer: $(head -c 200 <<<"$AOUT")"
+  fi
+  if [[ $ARC -ne 0 ]]; then
+    step_result "a) describe-recovery-instances" a "" || true
+  else
+    if [[ ${#RID_ARR[@]} -eq 0 ]]; then
+      skipped "a) recovery instances: none for $1"
+    else
+      aws_try aws drs terminate-recovery-instances --recovery-instance-ids "${RID_ARR[@]}"
+      if step_result "a) terminate-recovery-instances" a "requested (${#RID_ARR[@]})"; then
+        # Wait (at most LAB_DOWN_POLLS polls) until they are gone, so step b can delete the source server.
+        for _ in $(seq 1 "${LAB_DOWN_POLLS:-30}"); do
+          left="$(aws drs describe-recovery-instances --filters "sourceServerIDs=$1" \
+            --query 'items[].recoveryInstanceID' --output text 2>/dev/null || true)"
+          [[ -z "${left//None/}" ]] && break
+          sleep "${LAB_DOWN_SLEEP:-10}"
+        done
+      fi
+    fi
+  fi
+}
 # drs_teardown <instance-id>: steps a (recovery instances), b (source server) and the snapshot collection for h.
 # It runs for the lab source and for each extra host, so SRC is local here.
 drs_teardown() {
@@ -480,35 +531,18 @@ drs_teardown() {
     fi
   fi
 
+  # #126: a drill or recovery still launching has no recovery instance yet, so wait for the server's DRS jobs
+  if $CAN_AWS && $LOOKUP_OK && [[ -n "$SID" ]] && ! job_wait "$SID"; then
+    SERVER_LEFT=true; ALL_SIDS+=("$SID"); return 0
+  fi
+
   # a) recovery instances
   if ! $LOOKUP_OK; then
     skipped "a) recovery instances: source-server lookup failed"
   elif [[ -z "$SID" ]]; then
     skipped "a) recovery instances: no DRS source server for the lab instance"
   else
-    aws_try aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
-      --query 'items[].recoveryInstanceID' --output json
-    if [[ $ARC -eq 0 ]] && ! aout_list RID_ARR; then
-      ARC=1 AERR="unreadable answer: $(head -c 200 <<<"$AOUT")"
-    fi
-    if [[ $ARC -ne 0 ]]; then
-      step_result "a) describe-recovery-instances" a "" || true
-    else
-      if [[ ${#RID_ARR[@]} -eq 0 ]]; then
-        skipped "a) recovery instances: none for $SID"
-      else
-        aws_try aws drs terminate-recovery-instances --recovery-instance-ids "${RID_ARR[@]}"
-        if step_result "a) terminate-recovery-instances" a "requested (${#RID_ARR[@]})"; then
-          # Wait (at most LAB_DOWN_POLLS polls) until they are gone, so step b can delete the source server.
-          for _ in $(seq 1 "${LAB_DOWN_POLLS:-30}"); do
-            left="$(aws drs describe-recovery-instances --filters "sourceServerIDs=$SID" \
-              --query 'items[].recoveryInstanceID' --output text 2>/dev/null || true)"
-            [[ -z "${left//None/}" ]] && break
-            sleep "${LAB_DOWN_SLEEP:-10}"
-          done
-        fi
-      fi
-    fi
+    recovery_down "$SID"
   fi
 
   # b) source server
@@ -517,15 +551,32 @@ drs_teardown() {
   elif [[ -z "$SID" ]]; then
     skipped "b) DRS source server: none for the lab instance"
   else
-    if [[ "$SERVER_STATE" != DISCONNECTED ]]; then
-      aws_try aws drs disconnect-source-server --source-server-id "$SID"
-      step_result "b) disconnect-source-server $SID" b "disconnected $SID" || true
-    else
-      skipped "b) $SID already disconnected"
-    fi
-    aws_try aws drs delete-source-server --source-server-id "$SID"
+    # #126: a ConflictException means a job or a recovery instance still holds the server: run step a again and
+    # retry, at most LAB_DOWN_CONFLICT_RETRIES times
+    local retries=0 max="${LAB_DOWN_CONFLICT_RETRIES:-6}"
+    while :; do
+      if [[ "$SERVER_STATE" != DISCONNECTED ]]; then
+        aws_try aws drs disconnect-source-server --source-server-id "$SID"
+        if [[ $ARC -eq 0 ]]; then
+          ok "b) disconnect-source-server $SID disconnected $SID"; SERVER_STATE=DISCONNECTED
+        elif ! grep -q ConflictException <<<"$AERR" || (( retries >= max )); then
+          step_result "b) disconnect-source-server $SID" b "disconnected $SID" || true
+        fi
+      else
+        skipped "b) $SID already disconnected"
+      fi
+      aws_try aws drs delete-source-server --source-server-id "$SID"
+      { [[ $ARC -ne 0 ]] && grep -q ConflictException <<<"$AERR" && (( retries < max )); } || break
+      retries=$((retries + 1))
+      echo "b) $SID is still in use (ConflictException); looking for jobs and recovery instances again ($retries/$max)"
+      sleep "${LAB_DOWN_SLEEP:-10}"
+      job_wait "$SID" || { SERVER_LEFT=true; ALL_SIDS+=("$SID"); return 0; }
+      recovery_down "$SID"
+    done
     if step_result "b) delete-source-server $SID" b "deleted source server $SID"; then
       forget_launch_action "$SID"
+    else
+      SERVER_LEFT=true
     fi
   fi
   [[ -z "$SID" ]] || ALL_SIDS+=("$SID")
@@ -777,11 +828,15 @@ sg_cleanup() {
     [[ "$sg" =~ ^sg-[0-9a-f]+$ ]] || continue
     aws_try aws ec2 delete-security-group --group-id "$sg"
     n=0
-    while [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR" && (( n < ${LAB_DOWN_POLLS:-30} )); do
+    # #126: a server still in DRS keeps its replication interfaces, so there is nothing to wait for
+    while ! $SERVER_LEFT && [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR" && (( n < ${LAB_DOWN_POLLS:-30} )); do
       n=$((n + 1)); sleep "${LAB_DOWN_SLEEP:-10}"
       aws_try aws ec2 delete-security-group --group-id "$sg"
     done
-    if [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
+    if $SERVER_LEFT && [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
+      echo "retry later: e) security group $sg is in use and a source server is still in DRS; not waiting for it"
+      RETRY=true
+    elif [[ $ARC -ne 0 ]] && grep -q 'DependencyViolation' <<<"$AERR"; then
       echo "retry later: e) security group $sg still has dependencies (replication ENIs draining);" \
         "rerun lab-down in a few minutes"
       RETRY=true

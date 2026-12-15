@@ -324,7 +324,14 @@ def main(argv):
         out({})
     elif (svc, op) == ("drs", "delete-source-server"):
         sid = opt(a, "--source-server-id")
-        if sid in {x[0] for x in st.get("extra_servers", [])}:
+        if st.get("delete_conflicts", 0) > 0:
+            # #126: a drill still launching: the server cannot be deleted, and its instance appears meanwhile
+            st["delete_conflicts"] -= 1
+            st["recovery_instances"] = st.get("late_instances", st.get("recovery_instances", []))
+            print("An error occurred (ConflictException) when calling DeleteSourceServer: it must be disconnected first",
+                  file=sys.stderr)
+            rc = 254
+        elif sid in {x[0] for x in st.get("extra_servers", [])}:
             st["extra_servers"] = [x for x in st["extra_servers"] if x[0] != sid]
         else:
             st["agent"] = False
@@ -449,7 +456,15 @@ def main(argv):
         out("drsjob-0")
     elif (svc, op) == ("drs", "describe-jobs"):
         # #282: "job_status", "launch_status", "runs" and "launch_instance" let a test make the launch fail
-        if q == "items[0].status":
+        if not q:
+            # #126: lab-down.sh lists every job; "jobs" stay as given until they have been listed "job_polls" times
+            jobs = st.get("jobs", [])
+            if "job_polls" in st:
+                if st["job_polls"] <= 0:
+                    jobs = [dict(j, status="COMPLETED") for j in jobs]
+                st["job_polls"] -= 1
+            out({"items": jobs})
+        elif q == "items[0].status":
             out(st.get("job_status", "COMPLETED"))
         elif q.endswith(".launchStatus"):
             out(st.get("launch_status", "LAUNCHED"))
