@@ -1,17 +1,7 @@
 # fsx-ontap-drs
 
-[![CI](https://github.com/varunrai/fsx-ontap-drs/actions/workflows/ci.yml/badge.svg)](https://github.com/varunrai/fsx-ontap-drs/actions/workflows/ci.yml)
-
 Disaster recovery drills and recovery for Windows EC2 servers whose **C: drive is on EBS** and whose
 **data disks are iSCSI LUNs on a Multi-AZ Amazon FSx for NetApp ONTAP (FSxN) file system**.
-
-> **Do not modify or skip the reboot-while-isolated step of the post-launch trigger.**
-> In the lab, a drill instance that reached the iSCSI network before this reboot **mounted the production
-> LUNs and corrupted NTFS** (findings [L-17](docs/validation/evidence.md#l-17) and [L-18](docs/validation/evidence.md#l-18) in [docs/validation/evidence.md](docs/validation/evidence.md#4-lab-findings)).
-> The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
-> still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
-> A source onboarded with `--boot-login` keeps no saved logins, so its copies have nothing to remove and skip the
-> reboot; the step stays in place for every other source ([docs/onboarding.md](docs/onboarding.md#boot-login)).
 
 ## See it
 
@@ -69,12 +59,20 @@ Every DRS-launched instance boots in an isolated security group (HTTPS only). iS
 instance has its own unique IQN. Details: [docs/architecture.md](docs/architecture.md) and
 [docs/safety-model.md](docs/safety-model.md).
 
+> **Do not modify or skip the reboot-while-isolated step of the post-launch trigger.**
+> In the lab, a drill instance that reached the iSCSI network before this reboot **mounted the production
+> LUNs and corrupted NTFS** (findings [L-17](docs/validation/evidence.md#l-17) and [L-18](docs/validation/evidence.md#l-18) in [docs/validation/evidence.md](docs/validation/evidence.md#4-lab-findings)).
+> The step removes the iSCSI logins inherited from the source server and reboots the instance while it is
+> still network-isolated. Any change to it needs a test that proves the drill still cannot reach production.
+> A source onboarded with `--boot-login` keeps no saved logins, so its copies have nothing to remove and skip the
+> reboot; the step stays in place for every other source ([docs/onboarding.md](docs/onboarding.md#boot-login)).
+
 ## Three ways to use it
 
-| Purpose | Entry point | Guide |
-|---|---|---|
-| **Lab**: VPC, Multi-AZ FSxN, a Windows source with LUNs, DRS, drills, recovery, failback in a fresh account | `scripts/lab-up.sh`, and `scripts/lab-down.sh --yes` when done | [docs/lab-guide.md](docs/lab-guide.md) |
-| **Existing server**: reuse your Multi-AZ FSxN, VPC and Windows server | apply `examples/existing`, then `scripts/preflight.sh`, then `scripts/onboard.sh` | [docs/onboarding.md](docs/onboarding.md) |
+| Purpose                                                                                                                                                                                                            | Entry point                                                                                                                                                                              | Guide                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| **Lab**: VPC, Multi-AZ FSxN, a Windows source with LUNs, DRS, drills, recovery, failback in a fresh account                                                                                                        | `scripts/lab-up.sh`, and `scripts/lab-down.sh --yes` when done                                                                                                                           | [docs/lab-guide.md](docs/lab-guide.md)     |
+| **Existing server**: reuse your Multi-AZ FSxN, VPC and Windows server                                                                                                                                              | apply `examples/existing`, then `scripts/preflight.sh`, then `scripts/onboard.sh`                                                                                                        | [docs/onboarding.md](docs/onboarding.md)   |
 | **Status page**: read-only view of hosts, MPIO/iSCSI paths, drill clones, the launch pipeline and FSxN health, plus live onboarding progress and readiness checks that flag drift, for one or several file systems | `python3 status-page/server.py --demo` (simulated data, no AWS needed). An optional hosted page (off by default; no authentication in this phase, data redacted) is described in the doc | [docs/status-page.md](docs/status-page.md) |
 
 The lab consumes the same Terraform module (`modules/orchestrator`) as a real deployment, and onboards its
@@ -82,30 +80,26 @@ source server with the same `onboard.sh`.
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `modules/orchestrator/` | Terraform module: Lambda, SSM documents, EventBridge rules, IAM, SNS, isolated / drill-iSCSI / Lambda security groups |
-| `modules/backup/` | Optional Terraform module: the AWS Backup copy of the protected volumes, outside the file system ([onboarding](docs/onboarding.md#backup-copy-aws-backup)) |
-| `examples/lab/` | VPC, Multi-AZ FSxN, Windows source, DRS replication template; calls the module |
-| `examples/existing/` | The module only, wired to your existing FSxN, VPC, subnets and secret |
-| `src/orchestrator/` | Lambda source (package `drs_fsxn`) and its unit tests |
-| `src/guest/` | `FsxnDr.ps1` Windows library and Pester tests |
-| `src/onboarding/` | Preflight evaluation logic and tests |
-| `scripts/` | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/` |
-| `status-page/` | Read-only status page (Python stdlib server plus a vanilla JS page), with tests; also the code of the optional hosted status Lambda (off by default, unauthenticated in this phase, redacted; see [docs/status-page.md](docs/status-page.md)) |
-| `assets/` | Media used in this README (status page demo) |
-| `docs/` | Architecture, workflow (what Terraform deploys, what each script does), safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log |
+| Path                    | Contents                                                                                                                                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `modules/orchestrator/` | Terraform module: Lambda, SSM documents, EventBridge rules, IAM, SNS, isolated / drill-iSCSI / Lambda security groups                                                                                                                         |
+| `modules/backup/`       | Optional Terraform module: the AWS Backup copy of the protected volumes, outside the file system ([onboarding](docs/onboarding.md#backup-copy-aws-backup))                                                                                    |
+| `examples/lab/`         | VPC, Multi-AZ FSxN, Windows source, DRS replication template; calls the module                                                                                                                                                                |
+| `examples/existing/`    | The module only, wired to your existing FSxN, VPC, subnets and secret                                                                                                                                                                         |
+| `src/orchestrator/`     | Lambda source (package `drs_fsxn`) and its unit tests                                                                                                                                                                                         |
+| `src/guest/`            | `FsxnDr.ps1` Windows library and Pester tests                                                                                                                                                                                                 |
+| `src/onboarding/`       | Preflight evaluation logic and tests                                                                                                                                                                                                          |
+| `scripts/`              | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/`                                                                                                                          |
+| `status-page/`          | Read-only status page (Python stdlib server plus a vanilla JS page), with tests; also the code of the optional hosted status Lambda (off by default, unauthenticated in this phase, redacted; see [docs/status-page.md](docs/status-page.md)) |
+| `assets/`               | Media used in this README (status page demo)                                                                                                                                                                                                  |
+| `docs/`                 | Architecture, workflow (what Terraform deploys, what each script does), safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log                                                                 |
 
 ## Not supported
 
 - **Single-AZ FSxN.** Multi-AZ is mandatory; `preflight` fails on anything else.
 - **Cross-Region DR and FSxN-level failure** (for example SnapMirror to another file system). Multi-AZ FSxN
   covers the loss of an Availability Zone only. This is a scope decision, not a gap
-  ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)): cross-Region DR is planned as separate work.
-- **Automatic recovery from a corrupted or deleted LUN.** A DRS recovery attaches the production LUNs as they are.
-  An operator restores them in place from a locked snapshot with `scripts/restore-lun.sh`
-  ([lab guide](docs/lab-guide.md#restore-a-lun-from-a-locked-snapshot)). The AWS Backup copy outside the file system
-  is still in progress under [#180](https://github.com/varunrai/fsx-ontap-drs/issues/180).
+  ([#180](https://github.com/varunrai/fsx-ontap-drs/issues/180)).
 - **VSS-consistent snapshots.** Drill clones are crash-consistent (consistency-group snapshots for several volumes).
 - **WSFC and shared igroups.** One host per IQN.
 - **A server whose LUNs span file systems.** One orchestrator can serve several file systems, and several servers can
@@ -137,10 +131,6 @@ source server with the same `onboard.sh`.
   was validated in lab run 10, and drills and a recovery on DRS's OPTIMAL launch mode in lab run 11
   ([#244](https://github.com/varunrai/fsx-ontap-drs/issues/244)); records in
   [evidence sections 7 and 8](docs/validation/evidence.md#7-several-file-systems-and-svms-on-one-orchestrator-2026-12).
-- **Tested in CI** on every pull request: Python unit tests (orchestrator, status page, onboarding), hermetic
-  shell tests for `scripts/`, Pester tests for the guest library, `terraform fmt -check` and
-  `terraform validate` for both modules and both examples, `terraform test` with mock providers for the module and
-  the lab, and an identifier scrub gate.
 - **Open work** is tracked as [GitHub issues](https://github.com/varunrai/fsx-ontap-drs/issues), including the
   hardening items (CHAP for production initiators, CA-signed TLS for ONTAP, a narrower orchestrator ONTAP role).
   See also [SECURITY.md](SECURITY.md).
