@@ -205,18 +205,23 @@ class DrillMixin:
             return name  # a retry: it is there already
         if len(volumes) > 1:
             if record.get("consistencyGroup"):
-                return self._create_cg_snapshot(record["consistencyGroup"], name)
+                return self._create_cg_snapshot(record["consistencyGroup"], name, volumes)
             self._require_inconsistent_snapshots_allowed(record, volumes)
         for volume in volumes:
             if not self._has_snapshot(vols[volume], name):
                 self.ontap.create_snapshot(vols[volume]["uuid"], name, logic.DRILL_MARKER)
         return name
 
-    def _create_cg_snapshot(self, cg_name, name):
+    def _create_cg_snapshot(self, cg_name, name, volumes):
         """G-09: one snapshot of every volume in the consistency group, at the same point in time."""
         cg = self.ontap.cg(self.cfg.svm, cg_name)
         if not cg:
             raise FailClosed(f"consistency group {cg_name} not found")
+        outside = sorted(set(volumes) - self._cg_members(cg))
+        if outside:  # #148: otherwise the clone of that volume fails later with "snapshot not found"
+            raise FailClosed(f"G-09: consistency group {cg_name} does not hold {outside}, where LUNs are mapped to "
+                             "the host's initiator: its snapshot cannot cover them. Add the volumes to the group, or "
+                             "unmap those LUNs from the host")
         self.ontap.create_cg_snapshot(cg["uuid"], name, logic.DRILL_MARKER)
         self._note(f"G-09: CG snapshot {cg_name}@{name}")
         return name

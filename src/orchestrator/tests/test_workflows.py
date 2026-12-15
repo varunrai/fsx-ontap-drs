@@ -1003,6 +1003,15 @@ class DrillTests(unittest.TestCase):
         self.assertIn(("create_cg_snapshot", "cg_app01", logic.drill_tag(DR)), ontap.calls)
         self.assertFalse([c for c in ontap.calls if c[0] == "create_snapshot"])
 
+    def test_cg_that_does_not_hold_every_volume_is_named_before_anything_is_taken(self):
+        # #148: a LUN mapped to the host from a volume outside its consistency group
+        orch, ontap, _ = build(drill=True, volumes=("app01_data", "app01_log", "scratch"), locked=False,
+                               rec_extra={"consistencyGroup": "cg_app01", "snapshotSelection": "latest"})
+        ontap.create_cg("svm1", "cg_app01", ["app01_data", "app01_log"])
+        with self.assertRaisesRegex(FailClosed, r"consistency group cg_app01 does not hold \['scratch'\]"):
+            orch.prepare(DR)
+        self.assertFalse([c for c in ontap.calls if c[0] in ("create_cg_snapshot", "create_flexclone")])
+
     def test_match_drs_pit_single_volume_ignores_unlocked_snapshots(self):
         orch, ontap, _ = build(drill=True, rec_extra={"snapshotSelection": "matchDrsPit"})
         ontap.snaps[ontap.vols["app01_data"]["uuid"]].append(
