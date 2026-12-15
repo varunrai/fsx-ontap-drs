@@ -348,10 +348,11 @@ module "backup" {
 - Never set `force_destroy` outside a test environment: a destroy would take the recovery points with it.
 - An air-gapped vault cannot be deleted before its recovery points reach their minimum retention, and it bills
   until then.
-- The copy to an air-gapped vault (and to a vault in another account) most likely needs the file system encrypted
-  with a customer managed KMS key; FSx for ONTAP is not fully managed by AWS Backup. A file system on the AWS
-  managed key may fail every copy job. This is still to be confirmed in a lab run
-  ([#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)); check the copy jobs after the first backup.
+- **The copy to an air-gapped vault needs the file system encrypted with a customer managed KMS key.** FSx for ONTAP
+  is not fully managed by AWS Backup, and on the AWS managed key every copy job fails with "Cannot share backup …, it
+  is not Customer KMS key Encrypted" (seen in the lab, 2026-12-15,
+  [#205](https://github.com/varunrai/fsx-ontap-drs/issues/205)). A file system's key is chosen when it is created and
+  cannot be changed. A copy to a vault in another account may need the same; that is not tested.
 - Prove the copy restores: `scripts/backup-restore-test.sh --volume-id <fsvol-id> --vault <vault_name>
   --role-arn <restore_role_arn> --yes` restores the newest recovery point to a scratch volume, compares the LUNs and
   deletes it (only the scratch volume of that run, by its exact name). The script reads `--vault` and `--role-arn`
