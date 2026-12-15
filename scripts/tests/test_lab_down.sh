@@ -570,4 +570,30 @@ EXTRA_ENV="FAKE_TF_FAIL_ONCE=$T/failonce FAKE_TF_FAIL_MSG=Cannot_delete_storage_
 # #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
 if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
 else echo "PASS no call the fake aws does not handle"; fi
+# --- #126: a drill still launching while the teardown runs ---
+JOB='[{"jobID":"drsjob-9","status":"STARTED","participatingServers":[{"sourceServerID":"s-0123456789abcdef0"}]}]'
+reset "$(jq -c --argjson j "$JOB" '.jobs=$j | .job_polls=2' <<<"$FULL")"; run lab-down.sh --yes
+w=$(grep -n '^drs describe-jobs' "$LOG" | tail -1 | cut -d: -f1); t=$(line_of '^drs terminate-recovery-instances')
+[[ $RC -eq 0 && -n "$w" && -n "$t" ]] && (( w < t )) && [[ $(grep -c '^drs describe-jobs' "$LOG") -eq 3 ]] && grep -q 'waiting.*drsjob-9' "$T/out" \
+  && ok "#126 a running DRS job is waited out before step a" || bad "#126 job wait (rc=$RC w=$w t=$t)"
+
+reset "$(jq -c --argjson j "$JOB" '.jobs=$j' <<<"$FULL")"; EXTRA_ENV="LAB_DOWN_JOB_POLLS=3" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: a).*drsjob-9' "$T/out" && ! grep -qE '^drs (terminate|disconnect|delete)' "$LOG" \
+  && ok "#126 a job that does not finish is named and its server left alone" || bad "#126 stuck job (rc=$RC)"
+
+reset "$(jq -c --argjson j "$JOB" '.jobs=($j | .[0].participatingServers[0].sourceServerID="s-0fffffffffffffff0")' <<<"$FULL")"; run lab-down.sh --yes
+[[ $RC -eq 0 ]] && [[ $(grep -c '^drs describe-jobs' "$LOG") -eq 1 ]] && ok "#126 another server's job is ignored" || bad "#126 other job (rc=$RC)"
+
+reset "$(jq -c '.recovery_instances=[] | .late_instances=["i-0eeeeeeeeeeeeeeee"] | .delete_conflicts=1' <<<"$FULL")"; run lab-down.sh --yes
+t=$(line_of '^drs terminate-recovery-instances'); x=$(grep -n '^drs delete-source-server' "$LOG" | tail -1 | cut -d: -f1)
+[[ $RC -eq 0 && -n "$t" && -n "$x" ]] && (( t < x )) && [[ $(grep -c '^drs delete-source-server' "$LOG") -eq 2 ]] \
+  && ok "#126 an instance that appears late: terminated, then the delete is retried" || bad "#126 late instance (rc=$RC t=$t x=$x)"
+
+DEP='An error occurred (DependencyViolation) when calling DeleteSecurityGroup: has a dependent object'
+reset "$(jq -c --arg e "$DEP" '.delete_conflicts=99 | .errors={"ec2 delete-security-group":$e}' <<<"$FULL")"
+EXTRA_ENV="LAB_DOWN_CONFLICT_RETRIES=2 LAB_DOWN_POLLS=5" run lab-down.sh --yes
+[[ $RC -eq 1 ]] && grep -q '^FAILED: b)' "$T/out" && [[ $(grep -c '^drs delete-source-server' "$LOG") -eq 3 ]] \
+  && [[ $(grep -c '^ec2 delete-security-group --group-id sg-0222222222222222' "$LOG") -le 2 ]] && grep -q 'source server is still' "$T/out" \
+  && ok "#126 a server that stays: bounded retries, and step e does not poll" || bad "#126 stuck server (rc=$RC)"
+
 exit $fail

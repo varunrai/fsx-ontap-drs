@@ -280,6 +280,9 @@ ladder from the ONTAP CLI (`volume modify -vserver <svm> -volume <vol> -snapshot
 any consistency group), wait out the last lock (at most `lock_max_hours`) and rerun.
 
 `CONFIRM=yes` works instead of `--yes`. It tears down every lab source (Terraform output `sources`). In order, it
+waits for DRS jobs still running on those sources (a drill still launching has no recovery instance yet; at most
+`LAB_DOWN_JOB_POLLS` polls, 40 min by default, then it names the job and leaves that server alone,
+[#126](https://github.com/varunrai/fsx-ontap-drs/issues/126)), then
 terminates the DRS recovery instances of the lab sources, disconnects and deletes their DRS source servers, tears
 down drills still in the SVMs, runs the Lambda `lab_cleanup` (a consistency group would block FSx volume deletion,
 and so would a deleted drill clone still in the recovery queue, so it purges `drl_*` and `drsfsxn_rt_*` entries,
