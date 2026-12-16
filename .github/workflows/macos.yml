@@ -28,7 +28,4 @@ jobs:
           B="$(brew --prefix)/bin"
           export PATH="$(brew --prefix coreutils)/libexec/gnubin:$B:$PATH"
           export TEST_PATH="$B:$(dirname "$(command -v python3)"):/usr/bin:/bin"
-          for t in scripts/tests/test_*.sh; do
-            echo "=== $t"
-            "$B/bash" "$t"
-          done
+          "$B/bash" scripts/tests/run.sh

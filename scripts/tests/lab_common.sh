@@ -1,4 +1,4 @@
-# Shared fixtures for test_lab_down.sh / test_lab_up.sh (sourced). Needs $ROOT, $T, $LOG, $STATE.
+# Shared fixtures for test_lab_down*.sh / test_lab_up.sh (sourced). Needs $ROOT, $T, $LOG, $STATE.
 mkdir -p "$T/bin" "$T/tf" "$T/actions"   # actions: ACTION_ID_DIR, never the real scripts/ folder
 ln -s "$ROOT/scripts/tests/fake_aws.py" "$T/bin/aws"
 # Fake terraform: logs every call to $FAKE_AWS_LOG; outputs exist while $T/tfstate exists; destroy removes it.
@@ -48,3 +48,18 @@ fail=0
 ok() { echo "PASS $1"; }
 bad() { echo "FAIL $1"; sed 's/^/    | /' "$T/out" | tail -n 25; fail=1; }
 line_of() { grep -nE -m1 -- "$1" "$LOG" | cut -d: -f1; }
+
+# Shared by the test_lab_down*.sh files.
+DELETES='delete-volume|delete-snapshot|--force'  # the default run never deletes these
+AID="$T/actions/.launch-action-id-"
+X='i-0bbbbbbbbbbbbbbbb'; XS='s-0bbbbbbbbbbbbbbbb'
+EXTRA_STATE() { jq -c --arg x "$X" --arg s "$XS" '.extra_servers=[[$s,$x]] | .extra_recovery_snapshots=["snap-0bbbbbbbbbbbbbbbb"] | .snapshots += [["snap-0bbbbbbbbbbbbbbbb",100,"completed"]]' <<<"$FULL"; }
+HB3='{"APP01":{"backend":"default","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn","fsx_file_system_id":"fs-0aaaaaaaaaaaaaaaa"},"APP02":{"backend":"secondary","function":"drs-fsxn-orchestrator","param_prefix":"/drs-fsxn-secondary","fsx_file_system_id":"fs-0bbbbbbbbbbbbbbbb"}}'
+BK='{"default":{"param_prefix":"/drs-fsxn","file_system_id":"fs-0aaaaaaaaaaaaaaaa","svm_name":"svm1"},"secondary":{"param_prefix":"/drs-fsxn-secondary","file_system_id":"fs-0bbbbbbbbbbbbbbbb","svm_name":"svm2"}}'
+TWO_FS="FAKE_TF_SOURCES={\"APP01\":\"i-0123456789abcdef0\",\"APP02\":\"$X\"} FAKE_TF_HOST_BACKENDS=$HB3 FAKE_TF_BACKENDS=$BK FAKE_TF_FSX_IDS={\"primary\":\"fs-0aaaaaaaaaaaaaaaa\",\"secondary\":\"fs-0bbbbbbbbbbbbbbbb\"}"
+finish() { # the last line of each test_lab_down*.sh
+  # #328: the fake aws records every call it does not know; scripts often hide its exit code with || true
+  if [[ -s "$LOG.unhandled" ]]; then echo "FAIL calls the fake aws does not handle:"; sort -u "$LOG.unhandled" | sed 's/^/    | /'; fail=1
+  else echo "PASS no call the fake aws does not handle"; fi
+  exit $fail
+}

@@ -32,7 +32,7 @@ python3 -m unittest discover -s src/onboarding/tests
 
 # Shell: syntax check of every script, then the hermetic tests (no AWS calls)
 for f in scripts/*.sh scripts/tests/*.sh; do bash -n "$f" || echo "syntax error: $f"; done
-(set -e; for t in scripts/tests/test_*.sh; do echo "=== $t"; bash "$t"; done)
+bash scripts/tests/run.sh   # every test_*.sh, one per CPU at a time (JOBS=1 to run them in turn)
 
 # Pester (Pester 5+)
 pwsh -c "Invoke-Pester src/guest/tests -CI"
