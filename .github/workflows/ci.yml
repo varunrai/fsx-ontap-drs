@@ -13,11 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether the change can affect the hermetic shell tests, so shell and shell-macos (the costly macOS runner) are
-  # skipped otherwise. They run on changes to scripts/ (scripts and their tests), the orchestrator module's .tf files
-  # (test_status_page_iam.sh lints every one of them) and its ssm/ documents (test_post_launch_guard.sh), and to this
-  # workflow. With no base to compare against (a new branch, a force push past fetched history) they always run.
+  # Whether a pull request can affect the hermetic shell tests, so shell is skipped otherwise. They run on changes to
+  # scripts/ (scripts and their tests), the orchestrator module's .tf files (test_status_page_iam.sh lints every one of
+  # them) and its ssm/ documents (test_post_launch_guard.sh), and to this workflow. They run on pull requests only, not
+  # again on the push to main; macOS runs nightly (macos.yml).
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       shell: ${{ steps.diff.outputs.shell }}
@@ -27,9 +28,9 @@ jobs:
           fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "no base commit: running the shell tests"; echo "shell=true" >>"$GITHUB_OUTPUT"; exit 0
           fi
           # --no-renames: a file moved out of a watched path counts as a change there too
@@ -54,8 +55,7 @@ jobs:
 
   shell:
     needs: changes
-    # Temporarily disabled. To re-enable: if: needs.changes.outputs.shell == 'true'
-    if: false
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.2.2
@@ -74,32 +74,6 @@ jobs:
           for t in scripts/tests/test_*.sh; do
             echo "=== $t"
             bash "$t"
-          done
-
-  # #328: the scripts claim macOS support (with a newer bash), so the hermetic tests run there too. The scripts under
-  # test see macOS's own (BSD) tools through TEST_PATH, plus bash 5, jq and python3; the test harness itself uses
-  # GNU timeout from coreutils.
-  shell-macos:
-    needs: changes
-    # Temporarily disabled. To re-enable: if: needs.changes.outputs.shell == 'true'
-    if: false
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-python@v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Tools
-        run: brew install bash jq coreutils
-      - name: Run hermetic shell tests
-        run: |
-          set -e
-          B="$(brew --prefix)/bin"
-          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$B:$PATH"
-          export TEST_PATH="$B:$(dirname "$(command -v python3)"):/usr/bin:/bin"
-          for t in scripts/tests/test_*.sh; do
-            echo "=== $t"
-            "$B/bash" "$t"
           done
 
   pester:

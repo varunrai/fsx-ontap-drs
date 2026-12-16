@@ -13,9 +13,8 @@ reviewed strictly (see "Safety controls" below).
 ## Run the tests
 
 The scripts need bash >= 4.4 (macOS ships 3.2; `scripts/common.sh` stops with a clear message on older versions),
-`jq` and LF line endings. The CI jobs for the hermetic shell tests (`shell` and `shell-macos`) are temporarily disabled, so run
-those tests
-locally when you change `scripts/`. When enabled, CI runs them on Ubuntu and on macOS (Homebrew bash, the scripts on
+`jq` and LF line endings. CI runs the hermetic shell tests on Ubuntu for pull requests that can affect them, and on
+macOS nightly and on demand (the `macOS` workflow; Homebrew bash, the scripts on
 macOS's own tools). The tests run the scripts with `PATH=$T/bin:$TEST_PATH` (default `/usr/bin:/bin`); set
 `TEST_PATH` when bash 5, `jq` or `python3` live elsewhere. `.gitattributes` checks every text file out with LF on any OS, also with
 `core.autocrlf=true` ([#322](https://github.com/varunrai/fsx-ontap-drs/issues/322)), so a Windows clone can be run from
