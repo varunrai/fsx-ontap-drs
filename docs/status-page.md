@@ -263,7 +263,8 @@ Demo mode serves simulated scenarios (steady state, drill, recovery, failback, i
 cycle through them or `&scenario=...` to pick one.
 
 Live mode reads its settings from the Terraform outputs in `--tf-dir` (default `examples/lab`; use
-`--tf-dir examples/existing` for your own deployment), or from flags:
+`--tf-dir examples/existing` for your own deployment), or from flags. The Region is `--region`, the Terraform output
+`region`, `AWS_REGION` or `AWS_DEFAULT_REGION`; there is no default, and live mode stops when none is set.
 
 ```bash
 python3 status-page/server.py --no-terraform --region <region> --function <orchestrator-lambda> \

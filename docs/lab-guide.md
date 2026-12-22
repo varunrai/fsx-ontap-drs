@@ -33,7 +33,9 @@ cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars    # git-
 ```
 
 - `creator_tag` (required): the value of the mandatory creator tag.
-- `region`: defaults to `ap-southeast-1`.
+- `region` (required): the AWS Region for the lab. There is no default: `terraform apply` stops (or asks) until it
+  is set, and every script then reads it from the Terraform output `region`. The example file uses
+  `ap-southeast-1`, the Region of the validation runs; change it to yours.
 - `extra_tags`: the governance tags your account requires on all resources. Use it where governance stops or
   deletes untagged instances, for example `extra_tags = { "owner-name" = "you" }`.
 - `additional_source_hostnames`: more Windows source servers next to `source_hostname` (default `APP01`), for
