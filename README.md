@@ -78,6 +78,106 @@ instance has its own unique IQN. Details: [docs/architecture.md](docs/architectu
 The lab consumes the same Terraform module (`modules/orchestrator`) as a real deployment, and onboards its
 source server with the same `onboard.sh`.
 
+## Quick start
+
+Pick the path that matches what you have. Each one links to the guide that owns the details.
+
+### Requirements
+
+**Run pre-requisites** `scripts/check-prereqs.sh` reports what exists and what is missing on the operator
+machine and in the AWS account (tools and versions, credentials, the IAM actions your identity is allowed, DRS
+state, `terraform.tfvars`), offers to install the missing tools, and re-checks:
+
+```bash
+scripts/check-prereqs.sh --region us-east-1                                                           # asks which path you are on (lab, existing server, operator)
+scripts/check-prereqs.sh --region us-east-1 --mode existing --instance-id <i-...> --fsx-id <fs-...>   # also checks your server and FSxN
+scripts/check-prereqs.sh --region us-east-1 --mode lab --print-policy                                 # the IAM actions the mode needs, as policy JSON
+```
+
+It changes nothing except installs you confirm, and you can rerun it after each fix. Details:
+[docs/onboarding.md](docs/onboarding.md#check-the-prerequisites-first).
+
+### A. Try the status page (2 minutes, no AWS needed)
+
+```bash
+python3 status-page/server.py --demo        # open http://127.0.0.1:8787/?demo=1 ; add &tour to cycle scenarios
+```
+
+Python 3 standard library only. Live mode (`python3 status-page/server.py`) uses your AWS credentials and reads the
+Terraform outputs in `--tf-dir` (default `examples/lab`; `--tf-dir examples/existing` for your own deployment).
+See [docs/status-page.md](docs/status-page.md#run-it).
+
+### B. Build the lab in a fresh account
+
+```bash
+scripts/check-prereqs.sh --region us-east-1 --mode lab  # what exists, what is missing; offers to install tools, rerun after each fix
+cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars   # set region and creator_tag (both required)
+scripts/lab-up.sh --dry-run          # print the stages, call nothing
+scripts/lab-up.sh                    # terraform apply, MPIO + LUNs, DRS agent (boot disk only), onboarding
+```
+
+Multi-AZ FSxN takes about 45 minutes to create and the first DRS sync about 55 minutes: **wait until replication is
+`CONTINUOUS`**, then:
+
+```bash
+scripts/drs-test.sh drill                    # start a drill, wait for the post-launch action; prints the drill instance id
+scripts/drs-test.sh verify <instance-id>     # guest view: IQN, sessions, MPIO paths, disks
+scripts/drs-test.sh prod-check               # production source is still healthy
+scripts/drs-test.sh terminate <instance-id>  # end the drill; the FlexClones are removed
+scripts/lab-down.sh --yes                    # tear everything down
+```
+
+A real recovery is `CONFIRM=yes scripts/drs-test.sh recovery`. It modifies the production igroup: read the
+[safety model](docs/safety-model.md) first, and set `allowFenceStop` (`scripts/drs-test.sh settings
+'{"allowFenceStop":true}'`) if the old source may still be running. Failback is in the
+[lab guide](docs/lab-guide.md#failback). Watch any of this with the status page.
+Full guide: [docs/lab-guide.md](docs/lab-guide.md) and [cost](docs/cost.md).
+
+### C. Protect an existing Windows server
+
+Before you start, check the server meets the [prerequisites](docs/onboarding.md#prerequisites): C: on EBS, every data
+disk an iSCSI LUN on a **Multi-AZ** FSxN file system, SSM-managed, MPIO claiming iSCSI, two sessions per LIF, and the
+host IQN mapped to its LUNs in an ONTAP igroup. You also need a Secrets Manager secret with the ONTAP credentials
+(JSON with `username` and `password`).
+
+```bash
+# 0. What exists, what is missing (machine, permissions, DRS); offers to install tools, rerun after each fix
+scripts/check-prereqs.sh --region us-east-1 --mode existing --instance-id <instance-id> --fsx-id <fs-id>
+
+# 1. Deploy the orchestrator module (edit terraform.tfvars: vpc, subnets, FSxN management IP, SVM, secret ARN ...)
+cd examples/existing
+cp terraform.tfvars.example terraform.tfvars
+terraform init && terraform apply
+cd ../..
+
+# 2. Read-only checks; stops on any FAIL
+export TF_DIR=examples/existing
+scripts/preflight.sh <instance-id> --fsx-id <fs-id>
+
+# 3. Onboard: DRS agent (boot disk only), host record, locked snapshot ladder, launch settings
+scripts/onboard.sh --instance-id <instance-id> --hostname <HOSTNAME> --iqn <iqn> --fsx-id <fs-id> --boot-login
+
+# 4. Once DRS replication is CONTINUOUS, run a drill
+export DRS_FSXN_HOST=<HOSTNAME> DRS_FSXN_SRC=<instance-id>
+scripts/drs-test.sh drill
+```
+
+The operator who starts drills needs the module's `drs_operator_policy_arn` output attached. Several servers or file
+systems on one orchestrator need `--backend <name>`. Follow the progress on the status page
+(`python3 status-page/server.py --tf-dir examples/existing`, **Onboarding & readiness** tab).
+Full guide: [docs/onboarding.md](docs/onboarding.md).
+
+### Run the tests (contributors)
+
+```bash
+python3 -m unittest discover -s src/orchestrator/tests
+python3 -m unittest discover -s status-page/tests
+python3 -m unittest discover -s src/onboarding/tests
+bash scripts/tests/run.sh            # hermetic shell tests, no AWS calls
+```
+
+Terraform, Pester and the scrub gate (`scripts/check-no-ids.sh`) are in [CONTRIBUTING.md](CONTRIBUTING.md#run-the-tests).
+
 ## Layout
 
 | Path                    | Contents                                                                                                                                                                                                                                      |
@@ -89,7 +189,7 @@ source server with the same `onboard.sh`.
 | `src/orchestrator/`     | Lambda source (package `drs_fsxn`) and its unit tests                                                                                                                                                                                         |
 | `src/guest/`            | `FsxnDr.ps1` Windows library and Pester tests                                                                                                                                                                                                 |
 | `src/onboarding/`       | Preflight evaluation logic and tests                                                                                                                                                                                                          |
-| `scripts/`              | `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/`                                                                                                                          |
+| `scripts/`              | `check-prereqs`, `lab-up`, `lab-down`, `preflight`, `onboard`, and the lab and DRS helper scripts; hermetic tests in `scripts/tests/`                                                                                                         |
 | `status-page/`          | Read-only status page (Python stdlib server plus a vanilla JS page), with tests; also the code of the optional hosted status Lambda (off by default, unauthenticated in this phase, redacted; see [docs/status-page.md](docs/status-page.md)) |
 | `assets/`               | Media used in this README (status page demo)                                                                                                                                                                                                  |
 | `docs/`                 | Architecture, workflow (what Terraform deploys, what each script does), safety model, onboarding, lab guide, status page, cost; `docs/validation/` holds the lab evidence log                                                                 |
