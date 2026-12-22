@@ -31,6 +31,40 @@ account. The scripts reach the server through SSM Run Command. Use Linux, macOS 
 Git Bash is not supported (it has no `uuidgen`, and it rewrites `/drs-fsxn/...` arguments into Windows paths). The
 shell scripts need LF line endings; the repository's `.gitattributes` checks them out that way on every OS.
 
+## Check the prerequisites first
+
+```bash
+scripts/check-prereqs.sh --region <region> --mode existing --instance-id <instance-id> --fsx-id <fs-id> \
+  --ontap-secret-arn <arn>
+```
+
+It prints `PASS` for what exists, `WARN` for what is recommended or could not be checked, and `FAIL` for what is
+required and missing, then a summary. It checks:
+
+- **The operator machine:** bash >= 4.4, AWS CLI v2, `jq`, Python 3, `uuidgen`, Terraform (>= 1.5, or >= 1.9 for the
+  lab), LF line endings in every script, and that it is not Git Bash. For a missing tool it shows the exact install command (a
+  package manager command, or the official AWS CLI and HashiCorp downloads, the Terraform one checked against its
+  published SHA-256) and asks before running it; `--yes` answers for you, `--no-install` only reports. It then
+  checks the machine again.
+- **AWS access:** the Region and working credentials.
+- **AWS permissions:** each group of actions the mode needs (running drills and onboarding; deploying the module;
+  building the lab), simulated against your identity's IAM policies with `iam:SimulatePrincipalPolicy`. It reports the
+  missing actions by name. The simulation covers identity policies and permission boundaries, not SCPs or
+  resource-level conditions, and it needs `iam:SimulatePrincipalPolicy` (and `iam:GetRole` for SSO roles); without
+  it the result is a `WARN` and you check by hand. `scripts/check-prereqs.sh --mode existing --list-actions`
+  lists the actions, and `--print-policy` prints them as IAM policy JSON (Resource `*`: scope it down). The list is
+  built from the AWS calls in `scripts/` and the resource types in `modules/`, so a Terraform provider upgrade can
+  need more; `terraform plan` is the final test.
+- **AWS DRS:** initialised in the Region, an account-level replication template, and the DRS service roles inside
+  their instance profiles.
+- **Your inputs:** `terraform.tfvars` exists and its `region` is the Region being checked, and with `--instance-id`, `--fsx-id` and `--ontap-secret-arn` that the
+  server is a running Windows instance online in SSM, the file system is Multi-AZ, and the secret exists (its
+  content is never read).
+
+Run it again after each fix: in a terminal it waits for you to press Enter and evaluates everything again (`--once`
+exits instead). Exit code 0 means nothing required is missing, 1 that something is, 2 a usage error. It does not
+replace `preflight.sh`, which judges the server and ONTAP once the module is deployed.
+
 ## Before you onboard
 
 Answer these with the customer first. Each answer decides something below; a **Stop** means this design does not

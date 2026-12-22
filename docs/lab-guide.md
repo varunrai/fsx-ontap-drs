@@ -26,6 +26,10 @@ CIDR, which must not be copied into production. It costs money while it runs ([c
   `manage_drs_replication_template = true` (default `false`) if DRS is initialised and no template exists yet.
 - Room in the VPCs-per-Region quota: the lab creates one VPC.
 
+Check all of this, and install what is missing on your machine, with `scripts/check-prereqs.sh --region us-east-1 --mode lab`
+(what it checks: [onboarding](./onboarding.md#check-the-prerequisites-first)). It also simulates the IAM actions the
+lab needs against your identity; `--print-policy` prints them as policy JSON for an administrator.
+
 ## Configure
 
 ```bash
