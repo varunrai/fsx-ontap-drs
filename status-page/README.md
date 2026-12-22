@@ -28,10 +28,13 @@ python3 server.py --demo        # simulated scenarios, no AWS needed → http://
 python3 server.py               # live: reads ../examples/lab outputs (override with --tf-dir), uses your AWS credentials
 ```
 
+The Region comes from `--region`, the Terraform output `region`, `AWS_REGION` or `AWS_DEFAULT_REGION`, in that order.
+There is no default: with none of them set, live mode stops and says so.
+
 Live mode without the lab Terraform state:
 
 ```bash
-python3 server.py --no-terraform --region ap-southeast-1 --function <orchestrator-lambda> \
+python3 server.py --no-terraform --region <region> --function <orchestrator-lambda> \
   --fsx-id fs-... --svm <svm> --automation-doc <attach-automation-doc> \
   [--param-prefix /drs-fsxn] [--isolated-sg sg-...] [--drill-sg sg-...] [--prod-sg sg-...] \
   [--dr-subnet subnet-...] [--recovery-profile <profile>] [--post-launch-doc <post-launch-doc>]

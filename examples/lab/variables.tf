@@ -1,7 +1,6 @@
 variable "region" {
-  description = "AWS Region for the lab."
+  description = "AWS Region for the lab. Required: there is no default, so the lab never lands in a Region you did not choose."
   type        = string
-  default     = "ap-southeast-1"
 }
 
 variable "creator_tag" {

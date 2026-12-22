@@ -3,9 +3,25 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import server  # noqa: E402
+
+
+def with_region(cls):
+    """Run a test class with AWS_REGION set: build_config has no built-in Region, so these tests (which are about
+    other settings) must not depend on the Region of whoever runs them."""
+    orig_set_up = cls.setUp if "setUp" in cls.__dict__ else None
+
+    def set_up(self):
+        patcher = mock.patch.dict(os.environ, {"AWS_REGION": "us-east-1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        if orig_set_up:
+            orig_set_up(self)
+    cls.setUp = set_up
+    return cls
 
 
 class DefaultsTest(unittest.TestCase):
@@ -22,6 +38,47 @@ class RedactFlagTest(unittest.TestCase):
         self.assertIs(server.make_parser().parse_args([]).redact, False)
 
 
+class RegionTest(unittest.TestCase):
+    """There is no built-in Region: --region, the Terraform output, AWS_REGION, AWS_DEFAULT_REGION, else missing."""
+
+    def build(self, argv=(), outs=None, env=None):
+        args = server.make_parser().parse_args(["--tf-dir", "/nonexistent", *argv])
+        with mock.patch.dict(os.environ, env or {}, clear=True), \
+                mock.patch.object(server, "terraform_outputs", lambda d: outs or {}):
+            return server.build_config(args)
+
+    def test_no_region_anywhere_is_reported_missing_and_never_guessed(self):
+        cfg, missing = self.build()
+        self.assertIsNone(cfg["region"])
+        self.assertEqual(missing[0], "region")
+        self.assertNotIn("southeast", repr(cfg))
+
+    def test_missing_region_is_reported_with_the_other_missing_values(self):
+        _, missing = self.build(argv=["--no-terraform"])
+        self.assertEqual(missing, ["region", "function", "fsxId", "svm", "automationDoc"])
+
+    def test_precedence(self):
+        env = {"AWS_REGION": "eu-west-1", "AWS_DEFAULT_REGION": "eu-central-1"}
+        self.assertEqual(self.build(["--region", "us-west-2"], {"region": "ap-south-1"}, env)[0]["region"], "us-west-2")
+        self.assertEqual(self.build([], {"region": "ap-south-1"}, env)[0]["region"], "ap-south-1")
+        self.assertEqual(self.build([], {}, env)[0]["region"], "eu-west-1")
+        self.assertEqual(self.build([], {}, {"AWS_DEFAULT_REGION": "eu-central-1"})[0]["region"], "eu-central-1")
+
+    def test_a_region_clears_the_missing_entry(self):
+        _, missing = self.build(["--region", "us-west-2"])
+        self.assertNotIn("region", missing)
+
+    def test_main_stops_with_the_region_hint(self):
+        argv = ["server.py", "--tf-dir", "/nonexistent", "--no-browser"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(server, "terraform_outputs", lambda d: {}):
+            with self.assertRaises(SystemExit) as stop:
+                server.main()
+        self.assertIn("no default Region", str(stop.exception))
+        self.assertIn("--region", str(stop.exception))
+
+
+@with_region
 class ReadinessConfigTest(unittest.TestCase):
     def test_build_config_maps_readiness_outputs(self):
         args = server.make_parser().parse_args(["--tf-dir", "/nonexistent"])
@@ -62,6 +119,7 @@ class ReadinessConfigTest(unittest.TestCase):
         self.assertEqual((cfg["ladderStaleHours"], cfg["verifiedWarnHours"], cfg["backupTestMaxAgeDays"]), (4, 1, 7))
 
 
+@with_region
 class BackendsConfigTest(unittest.TestCase):
     def cfg(self, *argv):
         args = server.make_parser().parse_args(["--no-terraform", *argv])
@@ -105,6 +163,7 @@ class BackendsConfigTest(unittest.TestCase):
         self.assertEqual(self.cfg("--discovery-prefix", "x")[0]["discoveryPrefix"], "x")
 
 
+@with_region
 class RegistryConfigTest(unittest.TestCase):
     """#125 phase 3: one orchestrator with several file systems (Terraform output backends)."""
     OUTS = {"orchestrator_function": "drs-fsxn-orchestrator", "param_prefix": "/drs-fsxn",

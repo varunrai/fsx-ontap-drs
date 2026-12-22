@@ -50,10 +50,18 @@ def verified_warn_hours(hours, lock_max_hours):
     return min(hours, cap / 2) if cap > 0 else hours
 
 
+def resolve_region(args, tf):
+    """The Region to read: --region, the Terraform output, AWS_REGION, then AWS_DEFAULT_REGION (the order the
+    scripts use). There is no built-in default: a page that read a Region nobody chose would show another
+    deployment's state, or nothing, without saying why. None when none is set."""
+    return (args.region or tf.get("region") or os.environ.get("AWS_REGION")
+            or os.environ.get("AWS_DEFAULT_REGION") or None)
+
+
 def build_config(args):
     tf = {} if args.no_terraform else terraform_outputs(args.tf_dir)
     cfg = {
-        "region": args.region or tf.get("region") or os.environ.get("AWS_REGION") or "ap-southeast-1",
+        "region": resolve_region(args, tf),
         "function": args.function or tf.get("orchestrator_function"),
         "fsxId": args.fsx_id or tf.get("fsx_file_system_id"),
         "svm": args.svm or tf.get("svm_name"),
@@ -90,6 +98,8 @@ def build_config(args):
             cfg[k] = first.get(k) or cfg.get(k)
     else:
         missing = [k for k in ("function", "fsxId", "svm", "automationDoc") if not cfg[k]]
+    if not cfg["region"]:
+        missing.insert(0, "region")
     cfg["discover"] = bool(args.discover)
     cfg["discoveryPrefix"] = args.discovery_prefix
     return cfg, missing
@@ -300,7 +310,9 @@ def main():
     if not args.demo:
         cfg, missing = build_config(args)
         if missing:
-            sys.exit(f"missing live config {missing}: deploy ../examples/lab, pass flags, or use --demo")
+            hint = ("; there is no default Region: pass --region <region> or set AWS_REGION"
+                    if "region" in missing else "")
+            sys.exit(f"missing live config {missing}: deploy ../examples/lab, pass flags, or use --demo{hint}")
         cache = Cache(cfg, args.ttl, LOCAL_REDACT_KEY if args.redact else None)
         if args.dump:
             print(json.dumps(cache.get(), indent=2))

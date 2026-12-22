@@ -1,4 +1,4 @@
-region      = "ap-southeast-1"
+region      = "ap-southeast-1" # required, no default: set the Region you want the lab in
 creator_tag = "your-username"
 # alert_email = "you@example.com"
 # admin_cidr  = "203.0.113.10/32"

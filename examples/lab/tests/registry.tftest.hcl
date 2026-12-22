@@ -30,6 +30,7 @@ mock_provider "random" {}
 mock_provider "archive" {}
 
 variables {
+  region      = "us-east-1"
   creator_tag = "test"
 }
 
