@@ -89,9 +89,9 @@ machine and in the AWS account (tools and versions, credentials, the IAM actions
 state, `terraform.tfvars`), offers to install the missing tools, and re-checks:
 
 ```bash
-scripts/check-prereqs.sh --region us-east-1                                                           # asks which path you are on (lab, existing server, operator)
-scripts/check-prereqs.sh --region us-east-1 --mode existing --instance-id <i-...> --fsx-id <fs-...>   # also checks your server and FSxN
-scripts/check-prereqs.sh --region us-east-1 --mode lab --print-policy                                 # the IAM actions the mode needs, as policy JSON
+scripts/check-prereqs.sh --region <region>                                                            # asks which path you are on (lab, existing server, operator)
+scripts/check-prereqs.sh --region <region> --mode existing --instance-id <i-...> --fsx-id <fs-...>    # also checks your server and FSxN
+scripts/check-prereqs.sh --region <region> --mode lab --print-policy                                  # the IAM actions the mode needs, as policy JSON
 ```
 
 It changes nothing except installs you confirm, and you can rerun it after each fix. Details:
@@ -110,7 +110,7 @@ See [docs/status-page.md](docs/status-page.md#run-it).
 ### B. Build the lab in a fresh account
 
 ```bash
-scripts/check-prereqs.sh --region us-east-1 --mode lab  # what exists, what is missing; offers to install tools, rerun after each fix
+scripts/check-prereqs.sh --region <region> --mode lab   # what exists, what is missing; offers to install tools, rerun after each fix
 cp examples/lab/terraform.tfvars.example examples/lab/terraform.tfvars   # set region and creator_tag (both required)
 scripts/lab-up.sh --dry-run          # print the stages, call nothing
 scripts/lab-up.sh                    # terraform apply, MPIO + LUNs, DRS agent (boot disk only), onboarding
@@ -142,7 +142,7 @@ host IQN mapped to its LUNs in an ONTAP igroup. You also need a Secrets Manager 
 
 ```bash
 # 0. What exists, what is missing (machine, permissions, DRS); offers to install tools, rerun after each fix
-scripts/check-prereqs.sh --region us-east-1 --mode existing --instance-id <instance-id> --fsx-id <fs-id>
+scripts/check-prereqs.sh --region <region> --mode existing --instance-id <instance-id> --fsx-id <fs-id>
 
 # 1. Deploy the orchestrator module (edit terraform.tfvars: vpc, subnets, FSxN management IP, SVM, secret ARN ...)
 cd examples/existing
